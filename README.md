@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="media/banner.webp" width="960" alt="path · Файлы. Всё по местам.">
+  <img src="media/banner.gif" width="920" alt="path · Файлы. Всё по местам.">
 </p>
 
 <h1 align="center">path</h1>
