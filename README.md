@@ -1,27 +1,46 @@
 <p align="center">
-  <img src="media/banner.gif" width="920" alt="path · Файлы. Всё по местам.">
+  <a href="media/banner.gif">
+    <picture>
+      <source media="(prefers-reduced-motion: no-preference)" srcset="media/cover-motion.webp" type="image/webp">
+      <img src="media/cover.png" alt="Path · Файлы, с которыми работаешь каждый день" width="920" height="306">
+    </picture>
+  </a>
 </p>
 
-<h1 align="center">path</h1>
-
-<p align="center">Открой рабочую папку, найди нужный файл и разложи остальные. Файловый менеджер для повседневной работы в Windows.</p>
+<h1 align="center">Path · Файлы, с которыми работаешь каждый день</h1>
 
 <p align="center">
-  <a href="https://github.com/native-rs"><img src="media/action-1.png" width="149" height="37" alt="Открыть native."></a>
-  <a href="https://github.com/native-rs/path/issues"><img src="media/action-2.png" width="195" height="37" alt="Идеи и обратная связь"></a>
+  Открой рабочую папку, найди нужный файл и разложи остальные. Файловый менеджер для повседневной работы в Windows.
 </p>
 
 <p align="center">
-  <img src="media/badge-1.png" width="72" height="27" alt="Windows">
-  <img src="media/badge-2.png" width="97" height="27" alt="В разработке">
+  <a href="https://github.com/native-rs/path/issues/new"><img src="media/cta-1.png" width="192" height="39" alt="Предложить сценарий"></a>
+  <a href="https://github.com/native-rs#компоненты"><img src="media/cta-2.png" width="152" height="39" alt="Все компоненты"></a>
 </p>
 
-> Проект в работе. Здесь описано, что готовится для первой версии.
+<p align="center">
+  <img src="media/status-1.png" width="80" height="27" alt="Windows">
+  <img src="media/status-2.png" width="108" height="27" alt="В разработке">
+</p>
+
+<p align="center">
+  <a href="#что-готовим">Что готовим</a> · <a href="#пример">Сценарий</a> · <a href="media/banner.gif">Открыть анимацию</a>
+</p>
+
+> Готовится первый выпуск.
 
 ## Что готовим
 
-- **Меньше ходить по папкам.** Быстро возвращаться к местам, где лежат рабочие файлы, загрузки и архивы.
-- **Чаще оставаться на клавиатуре.** Переходить между папками и выполнять привычные действия с файлами с клавиатуры.
-- **Понимать, что происходит с копированием.** Видеть ход передачи прямо из файлового менеджера. Для этой части в native. задуман Flow.
+<table>
+  <tr><td width="33%" valign="top"><strong>Меньше ходить по папкам</strong><br>Быстро возвращаться к местам, где лежат рабочие файлы, загрузки и архивы.</td><td width="33%" valign="top"><strong>Чаще оставаться на клавиатуре</strong><br>Переходить между папками и выполнять привычные действия с файлами с клавиатуры.</td><td width="33%" valign="top"><strong>Понимать, что происходит с копированием</strong><br>Видеть ход передачи прямо из файлового менеджера. Для этой части в native. задуман Flow.</td></tr>
+</table>
 
-<p align="center"><a href="https://github.com/native-rs">native. · Windows, refined.</a></p>
+## Пример
+
+**Две папки и один рабочий процесс.** Открыть папку проекта, найти вчерашний файл и переместить его в архив. Отдельно продумываем навигацию с клавиатуры и связь с Flow для переноса.
+
+## В составе native.
+
+[Flow](https://github.com/native-rs/flow)
+
+[Весь каталог](https://github.com/native-rs#компоненты)
