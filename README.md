@@ -2,7 +2,7 @@
   <a href="media/banner.gif">
     <picture>
       <source media="(prefers-reduced-motion: no-preference)" srcset="media/cover-motion.webp" type="image/webp">
-      <img src="media/cover.png" alt="Path · Файлы, с которыми работаешь каждый день" width="920" height="306">
+      <img src="media/cover.png" alt="Path · Файлы, с которыми работаешь каждый день" width="920">
     </picture>
   </a>
 </p>
