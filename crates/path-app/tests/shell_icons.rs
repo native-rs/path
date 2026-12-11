@@ -8,15 +8,37 @@ mod shell_icons;
 use shell_icons::{IconKey, load_folder_thumbnail, load_icon, load_thumbnail};
 use std::path::Path;
 
+fn list(directory: &Path) -> Vec<native_fs::Entry> {
+    let mut entries = Vec::new();
+    native_fs::scan(directory, 512, || false, |batch| entries.extend(batch)).unwrap();
+    entries
+}
+
 #[test]
 fn ordinary_extensions_share_an_icon_but_shortcuts_and_places_do_not() {
-    let key = |name| IconKey::file(Path::new(name), false, 16);
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["Notes.TXT", "Readme.txt", "Path.lnk", "Archive.lnk"] {
+        std::fs::write(dir.path().join(name), []).unwrap();
+    }
+    for name in ["One", "Two", "Personalized", "OtherStyle"] {
+        std::fs::create_dir(dir.path().join(name)).unwrap();
+    }
+    for name in ["Personalized", "OtherStyle"] {
+        let path = dir.path().join(name);
+        let mut permissions = std::fs::metadata(&path).unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(path, permissions).unwrap();
+    }
+    let entries = list(dir.path());
+    let key = |name| {
+        let entry = entries.iter().find(|entry| entry.name == name).unwrap();
+        IconKey::file(&dir.path().join(name), entry, 16)
+    };
     assert_eq!(key("Notes.TXT"), key("Readme.txt"));
     assert_ne!(key("Path.lnk"), key("Archive.lnk"));
-    assert_ne!(
-        IconKey::file(Path::new("One"), true, 16),
-        IconKey::file(Path::new("Two"), true, 16)
-    );
+    assert_eq!(key("One"), key("Two"));
+    assert_ne!(key("One"), key("Personalized"));
+    assert_ne!(key("Personalized"), key("OtherStyle"));
 }
 
 #[test]
@@ -24,9 +46,11 @@ fn list_icons_follow_the_requested_size_instead_of_sharing_a_blurred_raster() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("Заметки.txt");
     std::fs::write(&file, "Path").unwrap();
+    let entries = list(dir.path());
+    let entry = &entries[0];
     assert_ne!(
-        IconKey::file(&file, false, 16),
-        IconKey::file(&file, false, 24)
+        IconKey::file(&file, entry, 16),
+        IconKey::file(&file, entry, 24)
     );
     for pixels in [16, 20, 24, 32] {
         let icon = load_icon(&file, pixels).expect("native icon for the list");

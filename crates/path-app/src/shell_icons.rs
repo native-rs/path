@@ -1,6 +1,8 @@
 //! Windows Shell drawings for files, pinned places and drives.
+//! Icon sizing and cache identity follow rustyfiles' `thumbs.rs` and `image_cache.rs`.
 
 use gpui::RenderImage;
+use native_fs::Entry;
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet, VecDeque},
@@ -47,6 +49,8 @@ impl IconSize {
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub enum IconKey {
     Location(PathBuf, IconSize),
+    Folder(IconSize),
+    OwnIcon(PathBuf, Option<SystemTime>, IconSize),
     FileType(String, IconSize),
     Thumbnail {
         path: PathBuf,
@@ -62,33 +66,38 @@ impl IconKey {
         Self::Location(path, IconSize::List(DEFAULT_ICON_PIXELS))
     }
 
-    pub fn file(path: &Path, directory: bool, pixels: u32) -> Self {
-        Self::file_at(path, directory, IconSize::List(pixels.clamp(12, 192)))
+    pub fn file(path: &Path, entry: &Entry, pixels: u32) -> Self {
+        Self::file_at(path, entry, IconSize::List(pixels.clamp(12, 192)))
     }
 
-    fn file_at(path: &Path, directory: bool, size: IconSize) -> Self {
+    fn file_at(path: &Path, entry: &Entry, size: IconSize) -> Self {
+        if entry.is_dir() {
+            return if entry.may_have_custom_folder_icon() {
+                Self::OwnIcon(path.to_owned(), entry.modified, size)
+            } else {
+                Self::Folder(size)
+            };
+        }
         let extension = path
             .extension()
             .and_then(|ext| ext.to_str())
             .unwrap_or_default()
             .to_ascii_lowercase();
-        if directory
-            || matches!(
-                extension.as_str(),
-                "exe"
-                    | "lnk"
-                    | "url"
-                    | "ico"
-                    | "cur"
-                    | "ani"
-                    | "scr"
-                    | "cpl"
-                    | "msc"
-                    | "appref-ms"
-                    | "website"
-            )
-        {
-            Self::Location(path.to_owned(), size)
+        if matches!(
+            extension.as_str(),
+            "exe"
+                | "lnk"
+                | "url"
+                | "ico"
+                | "cur"
+                | "ani"
+                | "scr"
+                | "cpl"
+                | "msc"
+                | "appref-ms"
+                | "website"
+        ) {
+            Self::OwnIcon(path.to_owned(), entry.modified, size)
         } else {
             Self::FileType(extension, size)
         }
@@ -131,9 +140,10 @@ impl ImagePool {
                             folder: false,
                             ..
                         } => load_thumbnail(&path, *pixels),
-                        IconKey::Location(_, size) | IconKey::FileType(_, size) => {
-                            load_icon(&path, size.pixels())
-                        }
+                        IconKey::Location(_, size)
+                        | IconKey::FileType(_, size)
+                        | IconKey::Folder(size)
+                        | IconKey::OwnIcon(_, _, size) => load_icon(&path, size.pixels()),
                     };
                     if send.send_blocking((key, image)).is_err() {
                         break;
@@ -198,10 +208,10 @@ impl ShellIcons {
         self.icons.image(key, path)
     }
 
-    pub fn grid_icon(&self, path: &Path, folder: bool, pixels: u32) -> Option<Icon> {
+    pub fn grid_icon(&self, path: &Path, entry: &Entry, pixels: u32) -> Option<Icon> {
         let pixels = pixels.clamp(64, 192);
         self.grid
-            .image(IconKey::file_at(path, folder, IconSize::Grid(pixels)), path)
+            .image(IconKey::file_at(path, entry, IconSize::Grid(pixels)), path)
     }
 
     pub fn thumbnail(
@@ -260,9 +270,10 @@ impl ShellIcons {
     pub fn receive(&mut self, response: Response) {
         match response.0 {
             IconKey::Thumbnail { .. } => self.grid.receive(response),
-            IconKey::Location(_, IconSize::Grid(_)) | IconKey::FileType(_, IconSize::Grid(_)) => {
-                self.grid.receive(response)
-            }
+            IconKey::Location(_, IconSize::Grid(_))
+            | IconKey::FileType(_, IconSize::Grid(_))
+            | IconKey::Folder(IconSize::Grid(_))
+            | IconKey::OwnIcon(_, _, IconSize::Grid(_)) => self.grid.receive(response),
             _ => self.icons.receive(response),
         }
     }

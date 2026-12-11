@@ -1870,18 +1870,20 @@ impl PathWindow {
                 let is_directory = entry.is_dir();
                 let grid_pixels =
                     grid.map(|grid| (grid.artwork_size() * window.scale_factor()).ceil() as u32);
-                let thumbnail = grid_pixels.filter(|_| local).and_then(|pixels| {
-                    self.shell_icons.thumbnail(
-                        &path,
-                        entry.modified,
-                        entry.size,
-                        pixels,
-                        is_directory,
-                    )
-                });
+                let thumbnail = grid_pixels
+                    .filter(|_| local && !entry.may_have_custom_folder_icon())
+                    .and_then(|pixels| {
+                        self.shell_icons.thumbnail(
+                            &path,
+                            entry.modified,
+                            entry.size,
+                            pixels,
+                            is_directory,
+                        )
+                    });
                 let grid_icon = grid_pixels
                     .filter(|_| local && thumbnail.is_none())
-                    .and_then(|pixels| self.shell_icons.grid_icon(&path, is_directory, pixels));
+                    .and_then(|pixels| self.shell_icons.grid_icon(&path, entry, pixels));
                 let image = if local && thumbnail.is_none() && grid_icon.is_none() {
                     let size = if grid.is_some() {
                         48.
@@ -1890,7 +1892,7 @@ impl PathWindow {
                     };
                     let pixels = (size * window.scale_factor()).ceil() as u32;
                     self.shell_icons
-                        .image(IconKey::file(&path, is_directory, pixels), &path)
+                        .image(IconKey::file(&path, entry, pixels), &path)
                 } else {
                     None
                 };
@@ -2235,7 +2237,7 @@ impl PathWindow {
         let image = (!entry.is_cloud_placeholder())
             .then(|| {
                 self.shell_icons
-                    .image(IconKey::file(&path, entry.is_dir(), pixels), &path)
+                    .image(IconKey::file(&path, entry, pixels), &path)
             })
             .flatten();
         panel
