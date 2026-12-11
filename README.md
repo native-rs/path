@@ -28,16 +28,19 @@
 
 ## Локальная сборка Preview
 
-Path 0.3.8 Preview для Windows x64 включает вкладки, две панели, настраиваемую боковую панель, контекстное меню и предпросмотр. Светлая и тёмная палитры используют токены native SDK. Навигация, команды и настройки используют Gravity UI Icons. Значки и миниатюры файлов и папок загружаются из Windows Shell.
+Path 0.3.9 Preview для Windows x64 включает вкладки, две панели, настраиваемую боковую панель, контекстное меню и предпросмотр. Светлая и тёмная палитры используют токены native SDK. Навигация, команды и настройки используют Gravity UI Icons. Значки и миниатюры файлов и папок загружаются из Windows Shell.
 
-Для сборки нужны Rust 1.100.1, MSVC и Windows SDK с компилятором шейдеров `fxc.exe`. Для установщика нужен Inno Setup 6. Команды запускаются из папки репозитория.
+Для сборки нужны Rust 1.100.1, MSVC и Windows SDK для x64 и x86. Сборка приложения использует компилятор шейдеров `fxc.exe`. Для установщика нужен Inno Setup 6. Команды запускаются из папки репозитория.
 
 ```powershell
 cargo build --locked --profile fast --target x86_64-pc-windows-msvc -p rf-app --bin rustyfiles --bin directlook
 cargo build --locked --profile fast --target x86_64-pc-windows-msvc -p rf-dialog --lib
-.\tools\package-preview.ps1 -BuildDirectory .\target\x86_64-pc-windows-msvc\fast
+cargo build --locked --profile fast --target i686-pc-windows-msvc -p rf-dialog --lib
+.\tools\package-preview.ps1 -BuildDirectory .\target\x86_64-pc-windows-msvc\fast -X86BuildDirectory .\target\i686-pc-windows-msvc\fast
 ```
 
 Установщик появится в папке `dist`. Настройка «Dock и оболочка» → «Интеграция с Windows» → «Сделать диспетчером файлов по умолчанию» перенаправляет открытие папок в Path для текущей учётной записи Windows. На некоторых сборках Windows 11 перехват Win+E требует запущенного Path.
+
+На первом запуске Setup можно включить интеграцию папок и системных диалогов отдельно. Path обслуживает стандартные диалоги COM в 64-битных и 32-битных приложениях. Настройки интеграции доступны после установки в разделе «Интеграция с Windows».
 
 Эта ветка адаптирует основу [RustyFiles, ревизия 0a638aa](https://github.com/gelenmedya/rustyfiles/tree/0a638aa62b340f90cfd3138972535c84c0621192). [Лицензия MIT](LICENSE) и [лицензия Gravity UI Icons](crates/rf-app/assets/gravity/LICENSE) входят в установщик. Ревизия [native SDK](https://github.com/native-rs/sdk) закреплена в `vendor/native-sdk.source`.

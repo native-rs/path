@@ -224,6 +224,8 @@ pub(crate) enum DialogReg {
     Follow,
     /// Turn it on (a fresh install, the setting).
     Enable,
+    /// Return the dialogs to Windows (settings and uninstall).
+    Disable,
 }
 
 /// Brings the Open/Save dialog registration in line with this build. The registered DLL is a copy of the one next to this exe,
@@ -239,27 +241,44 @@ pub(crate) fn dialog_registration(mode: DialogReg) -> anyhow::Result<bool> {
     let root = path_dialog::proto::support_directory().ok_or_else(|| anyhow::anyhow!("no LOCALAPPDATA"))?.join("dialog");
     // nothing of ours registered and no copies kept: nothing to follow, and no folder is made (issue 657: the portable copy made
     // %LocalAppData%\rustyfiles at every start)
-    if mode == DialogReg::Follow && !root.exists() && !reg::any_ours(reg::CLASSES) {
+    if mode != DialogReg::Enable && !root.exists() && !reg::any_ours(reg::CLASSES) {
         return Ok(false);
     }
     std::fs::create_dir_all(&root)?;
     let _lock = FileLock::take(&root.join(".lock")).ok_or_else(|| anyhow::anyhow!("Path dialog registration is busy"))?;
-    let dll = if mode == DialogReg::Enable || reg::any_ours(reg::CLASSES) { dialog_copy(&root) } else { None };
+    if mode == DialogReg::Disable {
+        let changed = reg::any_ours(reg::CLASSES);
+        reg::disable(reg::CLASSES)?;
+        return Ok(changed);
+    }
+    let exe = std::env::current_exe()?;
+    let mut dll = None;
+    let mut x86 = None;
+    if mode == DialogReg::Enable || reg::any_ours(reg::CLASSES) {
+        let native_source = exe.with_file_name(reg::DLL_NAME);
+        let x86_source = exe.with_file_name(reg::X86_DIRECTORY).join(reg::DLL_NAME);
+        dll = dialog_copy(&root, &exe, &native_source, "x64");
+        if x86_source.is_file() {
+            x86 = dialog_copy(&root, &exe, &x86_source, "x86");
+            anyhow::ensure!(x86.is_some() || mode == DialogReg::Follow, "The 32-bit Path dialog library could not be copied");
+        }
+    }
     let mut changed = match (mode, &dll) {
         (DialogReg::Enable, Some(dll)) => {
-            reg::enable(dll, reg::CLASSES)?;
+            reg::enable(dll, x86.as_deref(), reg::CLASSES)?;
             true
         }
         (DialogReg::Enable, None) => anyhow::bail!("{} could not be copied from next to Path.exe", reg::DLL_NAME),
-        (DialogReg::Follow, Some(dll)) => reg::point_to(dll, reg::CLASSES),
+        (DialogReg::Follow, Some(dll)) => reg::point_to(dll, x86.as_deref(), reg::CLASSES),
         (DialogReg::Follow, None) => false,
+        (DialogReg::Disable, _) => unreachable!(),
     };
     if reg::drop_dangling(reg::CLASSES) {
         log::warn!("file dialogs: the registered DLL is gone; Windows' own dialog is back");
         changed = true;
     }
     let mut keep: Vec<PathBuf> = reg::registered_paths(reg::CLASSES).iter().filter_map(|p| std::path::Path::new(p).parent().map(PathBuf::from)).collect();
-    keep.extend(dll.as_deref().and_then(|d| std::path::Path::new(d).parent().map(PathBuf::from)));
+    keep.extend([dll.as_deref(), x86.as_deref()].into_iter().flatten().filter_map(|d| std::path::Path::new(d).parent().map(PathBuf::from)));
     delete_old_copies(&root, &keep);
     Ok(changed)
 }
@@ -311,23 +330,21 @@ mod dialog_copy_tests {
 }
 
 /// This build's copy of the dialog DLL under `root` (made when missing), with `path-exe.txt` beside it.
-fn dialog_copy(root: &std::path::Path) -> Option<String> {
-    let exe = std::env::current_exe().ok()?;
-    let src = exe.with_file_name(rf_win::dialog_reg::DLL_NAME);
-    let meta = std::fs::metadata(&src).ok()?;
+fn dialog_copy(root: &std::path::Path, exe: &std::path::Path, src: &std::path::Path, arch: &str) -> Option<String> {
+    let meta = std::fs::metadata(src).ok()?;
     let stamp = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
-    let dir = root.join(format!("{}-{:x}-{:x}", env!("CARGO_PKG_VERSION"), meta.len(), stamp));
+    let dir = root.join(format!("{arch}-{}-{:x}-{:x}", env!("CARGO_PKG_VERSION"), meta.len(), stamp));
     let dst = dir.join(rf_win::dialog_reg::DLL_NAME);
     std::fs::create_dir_all(&dir).ok()?;
     let sidecar = dir.join(path_dialog::proto::PICKER_SIDECAR);
-    let launch = rf_win::package::launch_path(&exe).display().to_string();
+    let launch = rf_win::package::launch_path(exe).display().to_string();
     if std::fs::read_to_string(&sidecar).ok().as_deref() != Some(&launch) {
         std::fs::write(&sidecar, &launch).ok()?;
     }
     if !dst.exists() {
         grant_app_packages(&dir);
         let part = dst.with_extension("dll.part");
-        std::fs::copy(&src, &part).ok()?;
+        std::fs::copy(src, &part).ok()?;
         std::fs::rename(&part, &dst).ok()?;
     }
     Some(dst.display().to_string())
@@ -757,8 +774,12 @@ pub fn main() {
         std::process::exit(shell::probe::run());
     }
     match std::env::args().nth(1).as_deref() {
+        Some("--register-path-dialogs") => {
+            let result = dialog_registration(DialogReg::Enable);
+            std::process::exit(i32::from(result.is_err()));
+        }
         Some("--restore-windows-dialogs") => {
-            let result = rf_win::dialog_reg::disable(rf_win::dialog_reg::CLASSES);
+            let result = dialog_registration(DialogReg::Disable);
             std::process::exit(i32::from(result.is_err()));
         }
         Some("--register-path-folders") => {

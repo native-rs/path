@@ -368,7 +368,8 @@ fn turn(item: Item, on: bool, cx: &mut App) {
         }
         Item::Dialogs => in_background(cx, move || {
             let classes = rf_win::dialog_reg::CLASSES;
-            let r = if on { crate::dialog_registration(crate::DialogReg::Enable).map(|_| ()) } else { rf_win::dialog_reg::disable(classes) };
+            let mode = if on { crate::DialogReg::Enable } else { crate::DialogReg::Disable };
+            let r = crate::dialog_registration(mode);
             if let Err(e) = r {
                 log::warn!("file dialogs: {e:#}");
             }

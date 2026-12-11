@@ -5322,19 +5322,22 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         } else {
             t!("Dosya seçici bileşeni bulunamadı. Path kurulumunu yeniden çalıştırın.")
         }),
-        switch("dlg", p, dialogs_on, move |window, _| {
+        switch("dlg", p, dialogs_on, move |_, cx| {
             if !has_dll && !dialogs_on {
                 return;
             }
-            std::thread::spawn(move || {
-                let classes = rf_win::dialog_reg::CLASSES;
-                let r = if dialogs_on { rf_win::dialog_reg::disable(classes) } else { crate::dialog_registration(crate::DialogReg::Enable).map(|_| ()) };
-                if let Err(e) = r {
+            let change = cx.background_spawn(async move {
+                let mode = if dialogs_on { crate::DialogReg::Disable } else { crate::DialogReg::Enable };
+                if let Err(e) = crate::dialog_registration(mode) {
                     log::warn!("file dialogs: {e:#}");
                 }
-                crate::FILE_DIALOGS.store(rf_win::dialog_reg::is_enabled(classes), std::sync::atomic::Ordering::Relaxed);
+                rf_win::dialog_reg::is_enabled(rf_win::dialog_reg::CLASSES)
             });
-            window.refresh();
+            cx.spawn(async move |cx| {
+                crate::FILE_DIALOGS.store(change.await, std::sync::atomic::Ordering::Relaxed);
+                let _ = cx.update(|cx| cx.refresh_windows());
+            })
+            .detach();
         }),
     ));
     out.push(card(
@@ -5476,13 +5479,13 @@ fn open_url(url: &'static str) {
 pub(crate) const STORE_PAGE: &str = "ms-windows-store://pdp/?ProductId=9N240DPGLG00";
 
 fn about(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
-    const VERSION_LABEL: &str = "Path 0.3.8 Preview";
+    const VERSION_LABEL: &str = "Path 0.3.9 Preview";
     let pp = *p;
     vec![
         v_flex().px_1().py_2().gap_2()
             .child(div().text_2xl().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child("Path"))
             .child(h_flex().gap_3().items_center()
-                .child(div().text_sm().text_color(p.text_secondary).child("native. · 0.3.8 Preview"))
+                .child(div().text_sm().text_color(p.text_secondary).child("native. · 0.3.9 Preview"))
                 .child(button("copy-ver", p, t!("Kopyala"), |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(VERSION_LABEL.to_owned())))))
             .into_any_element(),
         section(p, t!("Yardım ve destek")),
