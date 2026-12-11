@@ -25,6 +25,7 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
+use std::time::Duration;
 use windows::{
     Win32::UI::Shell::ShellExecuteW,
     Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
@@ -43,6 +44,7 @@ actions!(
         EditPath,
         Find,
         Open,
+        QuickLook,
         Previous,
         Next,
         GridLeft,
@@ -77,6 +79,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-l", EditPath, Some("Path")),
         KeyBinding::new("ctrl-f", Find, Some("Path")),
         KeyBinding::new("enter", Open, Some("PathRows")),
+        KeyBinding::new("space", QuickLook, Some("PathRows")),
+        KeyBinding::new("space", QuickLook, Some("PathQuickLook")),
+        KeyBinding::new("enter", Open, Some("PathQuickLook")),
+        KeyBinding::new("escape", Escape, Some("PathQuickLook")),
         KeyBinding::new("up", Previous, Some("PathRows")),
         KeyBinding::new("down", Next, Some("PathRows")),
         KeyBinding::new("left", GridLeft, Some("PathGrid")),
@@ -232,6 +238,13 @@ enum Editor {
     Rename(PathBuf),
 }
 
+enum PreviewState {
+    Idle,
+    Loading,
+    Ready(preview::Preview),
+    Unavailable,
+}
+
 pub struct PathWindow {
     home: PathBuf,
     panes: Panes<FilePane>,
@@ -241,9 +254,10 @@ pub struct PathWindow {
     density: Density,
     busy: bool,
     preview_on: bool,
-    preview: Option<preview::Preview>,
+    preview: PreviewState,
     compact_preview_open: bool,
-    preview_generation: u64,
+    quick_look: bool,
+    preview_task: Option<Task<()>>,
     mica: bool,
     theme: NativeTheme,
     sidebar_width: Pixels,
@@ -262,6 +276,7 @@ pub struct PathWindow {
     editor: Option<Editor>,
     editing_address: bool,
     rows_focus: FocusHandle,
+    quick_look_focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -396,9 +411,10 @@ impl PathWindow {
             density: defaults.density,
             busy: false,
             preview_on: defaults.preview_on,
-            preview: None,
+            preview: PreviewState::Idle,
             compact_preview_open: false,
-            preview_generation: 0,
+            quick_look: false,
+            preview_task: None,
             mica: defaults.mica,
             theme,
             sidebar_width: px(f32::from(theme.tokens.metrics.sidebar_width)),
@@ -417,6 +433,7 @@ impl PathWindow {
             editor: None,
             editing_address: false,
             rows_focus: cx.focus_handle(),
+            quick_look_focus: cx.focus_handle(),
             _subscriptions: subscriptions,
         };
         this.reload(window, cx);
@@ -531,6 +548,7 @@ impl PathWindow {
         self.editor = None;
         self.editing_address = false;
         self.compact_preview_open = false;
+        self.quick_look = false;
         let query = self.panes.active().query.clone();
         self.query
             .update(cx, |state, cx| state.set_value(query, window, cx));
@@ -715,37 +733,67 @@ impl PathWindow {
         self.update_preview(cx);
     }
 
-    fn update_preview(&mut self, cx: &mut Context<Self>) {
-        self.preview = None;
-        self.preview_generation = self.preview_generation.wrapping_add(1);
-        let generation = self.preview_generation;
-        cx.notify();
-        if !(self.preview_on || self.compact_preview_open)
-            || self.panes.active().selection.len() != 1
-        {
-            return;
+    fn preview_path(&self) -> Option<PathBuf> {
+        if self.panes.active().selection.len() != 1 {
+            return None;
         }
-        let Some(entry) = self.selected_entry() else {
-            return;
-        };
+        let entry = self.selected_entry()?;
         if entry.is_dir() || entry.is_cloud_placeholder() {
-            return;
+            return None;
         }
         let path = self.path().join(&entry.name);
-        if !preview::supported(&path) {
+        preview::supported(&path).then_some(path)
+    }
+
+    fn toggle_quick_look(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.quick_look {
+            self.close_quick_look(window, cx);
             return;
         }
-        let task = cx.background_spawn(async move { preview::load(&path) });
-        cx.spawn(async move |entity, cx| {
-            let content = task.await;
+        if self.preview_path().is_none() {
+            return;
+        }
+        self.context_menu = None;
+        self.quick_look = true;
+        window.focus(&self.quick_look_focus, cx);
+        if !matches!(self.preview, PreviewState::Ready(_)) {
+            self.update_preview(cx);
+        }
+        cx.notify();
+    }
+
+    fn close_quick_look(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.quick_look = false;
+        window.focus(&self.rows_focus, cx);
+        if !self.preview_on && !self.compact_preview_open {
+            self.update_preview(cx);
+        }
+        cx.notify();
+    }
+
+    fn update_preview(&mut self, cx: &mut Context<Self>) {
+        self.preview_task = None;
+        self.preview = PreviewState::Idle;
+        cx.notify();
+        if !(self.preview_on || self.compact_preview_open || self.quick_look) {
+            return;
+        }
+        let Some(path) = self.preview_path() else {
+            return;
+        };
+        self.preview = PreviewState::Loading;
+        let executor = cx.background_executor().clone();
+        let quick_look = self.quick_look;
+        self.preview_task = Some(cx.spawn(async move |entity, cx| {
+            if !quick_look {
+                executor.timer(Duration::from_millis(70)).await;
+            }
+            let content = executor.spawn(async move { preview::load(&path) }).await;
             let _ = entity.update(cx, |this, cx| {
-                if this.preview_generation == generation {
-                    this.preview = content;
-                    cx.notify();
-                }
+                this.preview = content.map_or(PreviewState::Unavailable, PreviewState::Ready);
+                cx.notify();
             });
-        })
-        .detach();
+        }));
     }
 
     fn move_selection(&mut self, delta: isize, columns: usize, cx: &mut Context<Self>) {

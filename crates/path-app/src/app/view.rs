@@ -221,7 +221,7 @@ impl Render for PathWindow {
             .window_surface()
             .id("path-window")
             .relative()
-            .key_context("Path")
+            .when(!self.quick_look, |root| root.key_context("Path"))
             .when(!self.mica, |root| {
                 root.bg(gpui_rgb(theme.tokens.colors.canvas))
             })
@@ -251,6 +251,10 @@ impl Render for PathWindow {
                 this.activate_pane(this.panes.active_side().other(), window, cx);
             }))
             .on_action(cx.listener(|this, _: &Escape, window, cx| {
+                if this.quick_look {
+                    this.close_quick_look(window, cx);
+                    return;
+                }
                 if this.panes.active().archive.is_some() {
                     this.close_archive(this.panes.active_side(), window, cx);
                     return;
@@ -376,6 +380,9 @@ impl Render for PathWindow {
             .when_some(self.context_menu, |layout, position| {
                 layout.child(self.file_menu(position, window, cx))
             })
+            .when(self.quick_look, |layout| {
+                layout.child(self.quick_look_overlay(window, cx))
+            })
     }
 }
 
@@ -468,6 +475,13 @@ impl PathWindow {
         }
         if selection == 1 {
             commands.push(("Свойства", CommandIcon::Properties, Self::properties));
+            if self.preview_path().is_some() {
+                commands.push((
+                    "Быстрый просмотр",
+                    CommandIcon::Preview,
+                    Self::toggle_quick_look,
+                ));
+            }
         }
         let width = if self.panes.is_split() { 278. } else { 242. };
         let height = f32::from(theme.tokens.metrics.button_height) * commands.len() as f32
@@ -1199,6 +1213,9 @@ impl PathWindow {
                     .on_action(
                         cx.listener(|this, _: &Open, window, cx| this.open_selected(window, cx)),
                     )
+                    .on_action(cx.listener(|this, _: &QuickLook, window, cx| {
+                        this.toggle_quick_look(window, cx);
+                    }))
                     .on_action(cx.listener(move |this, _: &Previous, _, cx| {
                         this.move_selection(-(keys_per_row as isize), keys_per_row, cx);
                     }))
@@ -1924,6 +1941,122 @@ impl PathWindow {
             .collect()
     }
 
+    fn quick_look_overlay(&self, window: &Window, cx: &Context<Self>) -> Stateful<Div> {
+        let theme = self.theme;
+        let viewport = window.viewport_size();
+        let name = self
+            .selected_entry()
+            .map(|entry| entry.display_name().into_owned())
+            .unwrap_or_default();
+        let hint = match &self.preview {
+            PreviewState::Ready(preview::Preview::Image { dimensions, .. }) => {
+                format!("{} × {} px", dimensions.0, dimensions.1)
+            }
+            _ => "Esc · Закрыть".to_string(),
+        };
+        let body = div()
+            .id("quick-look-content")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .rounded(px(7.))
+            .bg(gpui_rgb(theme.tokens.colors.paper));
+        let body = match &self.preview {
+            PreviewState::Ready(preview::Preview::Text(text)) => body
+                .p_4()
+                .overflow_y_scroll()
+                .line_height(px(20.))
+                .child(text.clone()),
+            PreviewState::Ready(preview::Preview::Image { image, .. }) => body.child(
+                img(image.clone())
+                    .size_full()
+                    .object_fit(ObjectFit::Contain),
+            ),
+            state => body.items_center().justify_center().child(
+                div().text_color(gpui_rgb(theme.tokens.colors.muted)).child(
+                    if matches!(state, PreviewState::Loading) {
+                        "Загружаем предпросмотр…"
+                    } else {
+                        "Предпросмотр недоступен"
+                    },
+                ),
+            ),
+        };
+        div()
+            .id("quick-look-overlay")
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .occlude()
+            .key_context("PathQuickLook")
+            .track_focus(&self.quick_look_focus)
+            .on_action(cx.listener(|this, _: &QuickLook, window, cx| {
+                this.close_quick_look(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &Open, window, cx| {
+                this.close_quick_look(window, cx);
+                this.open_selected(window, cx);
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| this.close_quick_look(window, cx)),
+            )
+            .child(
+                theme
+                    .popup_surface()
+                    .w((viewport.width - px(64.)).min(px(850.)))
+                    .h((viewport.height - px(96.)).min(px(620.)))
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .pl_2()
+                            .child(div().min_w_0().flex_1().truncate().child(name))
+                            .child(control(
+                                theme,
+                                "Закрыть быстрый просмотр",
+                                CommandIcon::Close,
+                                true,
+                                cx,
+                                Self::close_quick_look,
+                            )),
+                    )
+                    .child(body)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .pl_2()
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(gpui_rgb(theme.tokens.colors.muted))
+                                    .child(hint),
+                            )
+                            .child(
+                                button(theme, "quick-look-open")
+                                    .child(CommandIcon::Open.render(theme))
+                                    .child("Открыть файл")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.close_quick_look(window, cx);
+                                        this.open_selected(window, cx);
+                                    })),
+                            ),
+                    ),
+            )
+    }
+
     fn inspector(&self, _: &Context<Self>) -> Stateful<Div> {
         let theme = self.theme;
         let panel = div()
@@ -1989,26 +2122,33 @@ impl PathWindow {
                     )
                 },
             )
-            .when_some(self.preview.clone(), |panel, preview| {
-                panel.child(
-                    div()
-                        .rounded(px(7.))
-                        .bg(rgb(theme.tokens.colors.canvas.hex()))
-                        .p_3()
-                        .text_size(px(12.))
-                        .child(match preview {
-                            preview::Preview::Text(text) => div().child(text),
-                            preview::Preview::Image { image, dimensions } => div()
-                                .child(
-                                    img(image)
-                                        .w_full()
-                                        .h(px(208.))
-                                        .object_fit(ObjectFit::Contain),
-                                )
-                                .child(format!("{} × {} px", dimensions.0, dimensions.1)),
-                        }),
-                )
-            })
+            .when_some(
+                if let PreviewState::Ready(preview) = &self.preview {
+                    Some(preview.clone())
+                } else {
+                    None
+                },
+                |panel, preview| {
+                    panel.child(
+                        div()
+                            .rounded(px(7.))
+                            .bg(rgb(theme.tokens.colors.canvas.hex()))
+                            .p_3()
+                            .text_size(px(12.))
+                            .child(match preview {
+                                preview::Preview::Text(text) => div().child(text),
+                                preview::Preview::Image { image, dimensions } => div()
+                                    .child(
+                                        img(image)
+                                            .w_full()
+                                            .h(px(208.))
+                                            .object_fit(ObjectFit::Contain),
+                                    )
+                                    .child(format!("{} × {} px", dimensions.0, dimensions.1)),
+                            }),
+                    )
+                },
+            )
     }
 
     fn settings_view(&self, cx: &Context<Self>) -> Stateful<Div> {
