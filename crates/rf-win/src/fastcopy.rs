@@ -750,6 +750,9 @@ fn run_jobs(mut p: Plan, tracker: &Tracker, threads: usize, journal: Option<(&Jr
                     let Some(j) = jobs.get(i) else { return };
                     match run_job(j, &run) {
                         Ok(()) => {
+                            if j.replace {
+                                tracker.unrecorded_replace.store(true, Ordering::Relaxed);
+                            }
                             done.lock().unwrap().push(i);
                             if let Some((jr, ix)) = &journal {
                                 jr.done(ix[i]);
@@ -835,6 +838,94 @@ pub fn copy(sources: &[PathBuf], dest_dir: &Path, tracker: &Tracker, threads: us
     out
 }
 
+static REPLAY_STAGES: AtomicU64 = AtomicU64::new(0);
+
+/// Replays one history entry to its recorded path without merging, overwriting or numbering it.
+pub fn replay_transfer(kind: Transfer, source: &Path, destination: &Path, tracker: &Tracker) -> anyhow::Result<bool> {
+    while tracker.paused.load(Ordering::Relaxed) && !tracker.cancel.load(Ordering::Relaxed) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    if tracker.cancel.load(Ordering::Relaxed) {
+        return Ok(false);
+    }
+    let parent = destination.parent().ok_or_else(|| anyhow::anyhow!("{}", destination.display()))?;
+    match std::fs::symlink_metadata(destination) {
+        Ok(_) => return Err(anyhow::anyhow!("{}: {}", destination.display(), std::io::Error::from(std::io::ErrorKind::AlreadyExists))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
+    let meta = std::fs::symlink_metadata(source)?;
+    anyhow::ensure!(!meta.is_dir() || !inside(destination, source), "{} → {}", source.display(), destination.display());
+    std::fs::create_dir_all(parent)?;
+    if kind == Transfer::Move && same_volume(source, destination) {
+        // Mount points can cross volumes even within one drive letter.
+        match crate::fileops::rename_no_replace(source, destination) {
+            Ok(()) => {
+                notify_folders(source.parent().into_iter(), parent);
+                return Ok(true);
+            }
+            Err(error) if error.raw_os_error() == Some(windows::Win32::Foundation::ERROR_NOT_SAME_DEVICE.0 as i32) => {}
+            Err(error) => return Err(anyhow::anyhow!("{}: {error}", destination.display())),
+        }
+    }
+    anyhow::ensure!(!is_reparse(&meta), "{}: reparse point", source.display());
+    let stage = loop {
+        let id = REPLAY_STAGES.fetch_add(1, Ordering::Relaxed);
+        let stage = parent.join(format!(".path-replay-{}-{id}", std::process::id()));
+        match std::fs::create_dir(&stage) {
+            Ok(()) => break stage,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error.into()),
+        }
+    };
+    let result = replay_from_stage(kind, source, destination, &stage, &meta, tracker);
+    if let Err(error) = std::fs::remove_dir_all(&stage) {
+        log::warn!("transfer history: {}: {error}", stage.display());
+    }
+    result
+}
+
+fn replay_from_stage(
+    kind: Transfer,
+    source: &Path,
+    destination: &Path,
+    stage: &Path,
+    meta: &std::fs::Metadata,
+    tracker: &Tracker,
+) -> anyhow::Result<bool> {
+    let partial = stage.join("data");
+    let mut plan = Plan::default();
+    plan.visit(source, &partial, meta, false).map_err(|_| anyhow::anyhow!("{}: could not read the file tree", source.display()))?;
+    let dirs = plan.new_dirs.clone();
+    let files = plan.jobs.len();
+    let count = threads_for(&[source.to_path_buf()], &partial);
+    let outcome = run_jobs(plan, tracker, count, None, Vec::new());
+    if outcome.cancelled || tracker.cancel.load(Ordering::Relaxed) {
+        return Ok(false);
+    }
+    anyhow::ensure!(outcome.copied.len() == files, "{}: could not copy every file", source.display());
+    anyhow::ensure!(dirs.iter().all(|(_, copy)| copy.is_dir()), "{}: could not create every folder", destination.display());
+    let verify = match (kind, tracker.verify_mode()) {
+        (Transfer::Move, Verify::Off) => Verify::Quick,
+        (_, mode) => mode,
+    };
+    anyhow::ensure!(check(&outcome.copied, verify, tracker).is_empty(), "{}: {}", source.display(), NOT_VERIFIED);
+    if tracker.cancel.load(Ordering::Relaxed) {
+        return Ok(false);
+    }
+    crate::fileops::rename_no_replace(&partial, destination).map_err(|e| anyhow::anyhow!("{}: {e}", destination.display()))?;
+    if kind == Transfer::Move {
+        let files: Vec<_> = outcome.copied.into_iter().map(|(from, _)| from).collect();
+        let source_dirs: Vec<_> = dirs.into_iter().map(|(from, _)| from).collect();
+        let removed = crate::fastdelete::remove_verified(&files, &source_dirs);
+        notify_folders(source.parent().into_iter(), destination.parent().expect("validated destination parent"));
+        anyhow::ensure!(removed, "{}: {}", source.display(), crate::engine_guard::PartlyDone { op: crate::engine_guard::Op::Move, left: None });
+    } else if let Some(parent) = destination.parent() {
+        crate::shell::notify_updated(parent);
+    }
+    Ok(true)
+}
+
 /// Copy or move with our engine where it can, the shell engine for the rest. Returns like
 /// `fileops::transfer_tracked`; undo pairs land in `tracker.results`. A verification failure
 /// is an `Err` (the copies stay).
@@ -908,7 +999,11 @@ fn finish(kind: Transfer, sources: &[PathBuf], dest_dir: &Path, tracker: &Arc<Tr
     }
     for (d, fs) in by_dir {
         let t = leftover_tracker(tracker);
-        ok &= absorb_no_shell(crate::fileops::transfer_tracked(kind, &fs, &d, t), fs.len(), &mut left)?;
+        let result = crate::fileops::transfer_tracked(kind, &fs, &d, t.clone());
+        if t.unrecorded_replace.load(Ordering::Relaxed) {
+            tracker.unrecorded_replace.store(true, Ordering::Relaxed);
+        }
+        ok &= absorb_no_shell(result, fs.len(), &mut left)?;
     }
     // checks: asked for, or a move about to delete its sources
     let mode = match (tracker.verify_mode(), kind) {

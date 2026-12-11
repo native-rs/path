@@ -2,7 +2,7 @@
 //! stack is not scriptable, so we record what each operation did and run the inverse.
 
 use crate::t;
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::{Arc, atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering}}};
 
 use gpui_kit::*;
 use parking_lot::Mutex;
@@ -16,6 +16,8 @@ pub enum UndoOp {
     CreatedAll { paths: Vec<PathBuf> },
     /// (source, result) pairs reported by the shell.
     Transferred { kind: Transfer, pairs: Vec<(PathBuf, PathBuf)> },
+    /// Older entries can point to a path taken over by this transfer. Stop the history here until replacements have backups.
+    UnrecoverableTransfer,
     /// (original path, path inside the Recycle Bin)
     Recycled { pairs: Vec<(PathBuf, PathBuf)> },
     /// "Flatten folder" on `dir`.
@@ -26,11 +28,15 @@ pub enum UndoOp {
 
 static STACK: Mutex<Vec<UndoOp>> = Mutex::new(Vec::new());
 static REDO: Mutex<Vec<UndoOp>> = Mutex::new(Vec::new());
+static REPLAYING: AtomicBool = AtomicBool::new(false);
+static REVISION: AtomicU64 = AtomicU64::new(0);
 const MAX: usize = 50;
 
 /// Records a new user operation (a new operation drops whatever could be redone).
 pub fn push(op: UndoOp) {
-    REDO.lock().clear();
+    let mut redo = REDO.lock();
+    redo.clear();
+    REVISION.fetch_add(1, Ordering::Relaxed);
     let mut s = STACK.lock();
     s.push(op);
     if s.len() > MAX {
@@ -45,6 +51,7 @@ fn label(op: &UndoOp) -> &'static str {
         UndoOp::Created { .. } | UndoOp::CreatedAll { .. } => t!("Oluşturma"),
         UndoOp::Transferred { kind: Transfer::Copy, .. } => t!("Kopyalama"),
         UndoOp::Transferred { kind: Transfer::Move, .. } => t!("Taşıma"),
+        UndoOp::UnrecoverableTransfer => t!("Dosya işlemi"),
         UndoOp::Recycled { .. } => t!("Silme"),
         UndoOp::Flattened { .. } => t!("Klasörü düzleştirme"),
         UndoOp::Organized { .. } => t!("Düzenleme"),
@@ -53,12 +60,26 @@ fn label(op: &UndoOp) -> &'static str {
 
 /// What Ctrl+Z would undo now and what Ctrl+Y would redo (`None`: nothing).
 pub fn next_labels() -> (Option<&'static str>, Option<&'static str>) {
-    (STACK.lock().last().map(label), REDO.lock().last().map(label))
+    if REPLAYING.load(Ordering::Relaxed) {
+        return (None, None);
+    }
+    let redo = REDO.lock();
+    (STACK.lock().last().filter(|op| !matches!(op, UndoOp::UnrecoverableTransfer)).map(label), redo.last().map(label))
 }
 
 /// Reverses the most recent operation (in the background, through the Status Center).
 pub fn undo(cx: &mut App) {
-    let Some(op) = STACK.lock().pop() else { return };
+    if REPLAYING.load(Ordering::Relaxed) {
+        return;
+    }
+    let op = {
+        let mut history = STACK.lock();
+        if matches!(history.last(), Some(UndoOp::UnrecoverableTransfer)) {
+            return;
+        }
+        history.pop()
+    };
+    let Some(op) = op else { return };
     undo_op(op, cx);
 }
 
@@ -66,7 +87,7 @@ pub fn undo(cx: &mut App) {
 /// move's new item, or the item's place in the Recycle Bin). The cards that offer "Geri al" ask
 /// this: the button undoes the top of the stack, so it must be their own operation's record.
 pub fn last_made(path: &std::path::Path) -> bool {
-    top_made(&STACK.lock(), path)
+    !REPLAYING.load(Ordering::Relaxed) && top_made(&STACK.lock(), path)
 }
 
 fn top_made(stack: &[UndoOp], path: &std::path::Path) -> bool {
@@ -117,7 +138,7 @@ pub fn forget_organized(token: u64) -> bool {
 
 fn undo_op(op: UndoOp, cx: &mut App) {
     // creating an item can't be replayed (its contents may have changed), everything else can
-    if !matches!(op, UndoOp::Created { .. } | UndoOp::CreatedAll { .. }) {
+    if !matches!(op, UndoOp::Created { .. } | UndoOp::CreatedAll { .. } | UndoOp::Transferred { kind: Transfer::Move, .. } | UndoOp::UnrecoverableTransfer) {
         REDO.lock().push(op.clone());
     }
     match op {
@@ -133,17 +154,9 @@ fn undo_op(op: UndoOp, cx: &mut App) {
             crate::status_center::delete_ex(cx, pairs.into_iter().map(|(_, dst)| dst).collect(), false, false)
         }
         UndoOp::Transferred { kind: Transfer::Move, pairs } => {
-            // Move everything back, grouped by original folder.
-            let mut groups: std::collections::BTreeMap<PathBuf, Vec<PathBuf>> = Default::default();
-            for (src, dst) in pairs {
-                if let Some(parent) = src.parent() {
-                    groups.entry(parent.to_path_buf()).or_default().push(dst);
-                }
-            }
-            for (dir, items) in groups {
-                crate::status_center::transfer_ex(cx, Transfer::Move, items, dir, false);
-            }
+            replay_transfer(Transfer::Move, pairs, true, cx);
         }
+        UndoOp::UnrecoverableTransfer => {}
         UndoOp::Recycled { pairs } => {
             let n = pairs.len();
             crate::status_center::start(cx, format!("{} {}", t!("Geri dönüşüm kutusundan geri yükleniyor:"), crate::i18n::items(n)), move |t| {
@@ -175,9 +188,14 @@ fn undo_op(op: UndoOp, cx: &mut App) {
 
 /// Repeats the last undone operation.
 pub fn redo(cx: &mut App) {
+    if REPLAYING.load(Ordering::Relaxed) {
+        return;
+    }
     let Some(op) = REDO.lock().pop() else { return };
     // it becomes undoable again
-    STACK.lock().push(op.clone());
+    if !matches!(op, UndoOp::Transferred { .. }) {
+        STACK.lock().push(op.clone());
+    }
     match op {
         UndoOp::Renamed { from, to } => {
             let name = to.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -185,17 +203,9 @@ pub fn redo(cx: &mut App) {
                 rf_win::fileops::rename(&from, &name)
             });
         }
-        UndoOp::Created { .. } | UndoOp::CreatedAll { .. } => {}
+        UndoOp::Created { .. } | UndoOp::CreatedAll { .. } | UndoOp::UnrecoverableTransfer => {}
         UndoOp::Transferred { kind, pairs } => {
-            let mut groups: std::collections::BTreeMap<PathBuf, Vec<PathBuf>> = Default::default();
-            for (src, dst) in pairs {
-                if let Some(parent) = dst.parent() {
-                    groups.entry(parent.to_path_buf()).or_default().push(src);
-                }
-            }
-            for (dir, items) in groups {
-                crate::status_center::transfer_ex(cx, kind, items, dir, false);
-            }
+            replay_transfer(kind, pairs, false, cx);
         }
         UndoOp::Recycled { pairs } => {
             crate::status_center::delete_ex(cx, pairs.into_iter().map(|(orig, _)| orig).collect(), false, false)
@@ -206,4 +216,61 @@ pub fn redo(cx: &mut App) {
         }
         UndoOp::Organized { rec } => crate::organizer::redo_run(rec, cx),
     }
+}
+
+fn replay_transfer(kind: Transfer, pairs: Vec<(PathBuf, PathBuf)>, undoing: bool, cx: &mut App) {
+    let title = match undoing {
+        true => t!("Geri al"),
+        false => t!("Yinele"),
+    };
+    let operation = match kind {
+        Transfer::Copy => t!("Kopyalama"),
+        Transfer::Move => t!("Taşıma"),
+    };
+    let title = format!("{title} · {operation}");
+    let settings = cx.global::<crate::settings::Settings>();
+    let verify = settings.copy_verify.engine();
+    let limit = u64::from(settings.copy_speed_limit) << 20;
+    let pairs = Arc::new(pairs);
+    let entries = pairs.clone();
+    let history = pairs.clone();
+    let completed = Arc::new(AtomicUsize::new(0));
+    let written = completed.clone();
+    let revision = REVISION.load(Ordering::Relaxed);
+    REPLAYING.store(true, Ordering::Relaxed);
+    let id = crate::status_center::start_with_id(cx, title, move |tracker| {
+        tracker.set_verify(verify);
+        tracker.limit.store(limit, Ordering::Relaxed);
+        for (src, dst) in entries.iter() {
+            let (from, to) = if undoing { (dst, src) } else { (src, dst) };
+            if !rf_win::fastcopy::replay_transfer(kind, from, to, &tracker)? {
+                return Ok(false);
+            }
+            written.fetch_add(1, Ordering::Relaxed);
+        }
+        Ok(true)
+    }, Some(Box::new(move |_, cx| {
+        finish_replay(kind, Arc::unwrap_or_clone(history), undoing, completed.load(Ordering::Relaxed), revision);
+        cx.refresh_windows();
+    })));
+    if id == 0 {
+        // The worker is unavailable. The callback was dropped, so no work was started.
+        finish_replay(kind, Arc::unwrap_or_clone(pairs), undoing, 0, revision);
+    }
+}
+
+fn finish_replay(kind: Transfer, mut pairs: Vec<(PathBuf, PathBuf)>, undoing: bool, completed: usize, revision: u64) {
+    let mut redo = REDO.lock();
+    if REVISION.load(Ordering::Relaxed) == revision {
+        let mut stack = STACK.lock();
+        let (original, opposite) = if undoing { (&mut *stack, &mut *redo) } else { (&mut *redo, &mut *stack) };
+        let remaining = pairs.split_off(completed);
+        if !remaining.is_empty() {
+            original.push(UndoOp::Transferred { kind, pairs: remaining });
+        }
+        if !pairs.is_empty() {
+            opposite.push(UndoOp::Transferred { kind, pairs });
+        }
+    }
+    REPLAYING.store(false, Ordering::Relaxed);
 }

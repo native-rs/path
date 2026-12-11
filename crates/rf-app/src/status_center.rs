@@ -1155,9 +1155,13 @@ fn transfer_now(
             crate::places::note_arrivals(&tops);
         }
         *landed.lock().unwrap() = tops;
-        if record && !pairs.is_empty() {
-            *marker.lock().unwrap() = pairs.first().map(|(_, made)| made.clone());
-            crate::undo::push(crate::undo::UndoOp::Transferred { kind, pairs });
+        if record {
+            if t.unrecorded_replace.load(Ordering::Relaxed) {
+                crate::undo::push(crate::undo::UndoOp::UnrecoverableTransfer);
+            } else if !pairs.is_empty() {
+                *marker.lock().unwrap() = pairs.first().map(|(_, made)| made.clone());
+                crate::undo::push(crate::undo::UndoOp::Transferred { kind, pairs });
+            }
         }
         r
     }, Some(on_done));

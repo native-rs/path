@@ -406,6 +406,8 @@ pub struct Tracker {
     /// (source, result) for every item the shell finished: the new copy/moved location, or the
     /// item's path inside the Recycle Bin for deletes. Used to build undo records.
     pub results: std::sync::Mutex<Vec<(PathBuf, PathBuf)>>,
+    /// The transfer may have replaced an item whose previous contents are missing from its history.
+    pub unrecorded_replace: AtomicBool,
     /// The work waits while this is set: our engine in its own loops, the shell's engine in its progress sink (`Sink::check`).
     pub paused: Arc<AtomicBool>,
     /// Copy speed limit in bytes per second; 0 = none (our engine only).
@@ -470,6 +472,7 @@ impl Tracker {
             on_progress,
             cancel,
             results: Default::default(),
+            unrecorded_replace: Default::default(),
             paused: Default::default(),
             limit: Default::default(),
             verify: Default::default(),
@@ -592,7 +595,17 @@ pub fn transfer_tracked(kind: Transfer, sources: &[PathBuf], dest_dir: &Path, tr
     if same_dir {
         flags |= FOF_RENAMEONCOLLISION.0 as u32;
     }
-    transfer_through_engine(kind, sources, dest_dir, flags, tracker)
+    // The shell reports the resulting item, but not the original contents of a destination it replaced.
+    let may_replace = !same_dir && sources.iter().any(|source| {
+        source.file_name().is_none_or(|name| {
+            !std::fs::symlink_metadata(dest_dir.join(name)).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        })
+    });
+    let result = transfer_through_engine(kind, sources, dest_dir, flags, tracker.clone());
+    if may_replace && !tracker.results.lock().unwrap().is_empty() {
+        tracker.unrecorded_replace.store(true, Ordering::Relaxed);
+    }
+    result
 }
 
 /// `delete` with in-app progress. The app asks its own question before a permanent delete (Settings › "Confirm before deleting"),
