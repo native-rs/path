@@ -3074,4 +3074,7 @@ pub const EN: &[(&str, &str)] = &[
     ("Başka fark yok", "No other difference"),
     ("İlk fark (↑)", "First difference (↑)"),
     ("Sonraki fark (↓)", "Next difference (↓)"),
+    ("İşletim sistemi", "Operating system"),
+    ("Ağ bağlantısı", "Network connection"),
+    ("Bellek", "Memory"),
 ];

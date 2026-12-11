@@ -17687,5 +17687,23 @@
   "key": "Explorer'da açılan bir klasör, onu kim açmış olursa olsun rustyfiles'ta açılır",
   "tr": "Explorer'da açılan bir klasör, onu kim açmış olursa olsun rustyfiles'ta açılır",
   "en": "A folder opened in File Explorer opens in rustyfiles, whoever opened it"
+ },
+ {
+  "id": "ecd31528",
+  "key": "İşletim sistemi",
+  "tr": "İşletim sistemi",
+  "en": "Operating system"
+ },
+ {
+  "id": "d1bfa605",
+  "key": "Ağ bağlantısı",
+  "tr": "Ağ bağlantısı",
+  "en": "Network connection"
+ },
+ {
+  "id": "82e5bf04",
+  "key": "Bellek",
+  "tr": "Bellek",
+  "en": "Memory"
  }
 ]

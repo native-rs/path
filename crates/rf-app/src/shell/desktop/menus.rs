@@ -40,7 +40,6 @@ const HIDDEN_VERBS: &[&str] = &[
     "pastelink",
     "delete",
     "rename",
-    "properties",
     "link",
     "copyaspath",
     "pintohome",
@@ -347,7 +346,7 @@ fn split_shell_items(me: &Me, session: u64, shell: Vec<ShellItem>, background: b
             continue;
         }
         // "Open with" has its own place in the file list's menu; here the shell's version stays inside "more options"
-        if hidden(&it) {
+        if hidden(&it) || rf_win::ctxmenu::is_properties_command(&it.verb, &it.label) {
             continue;
         }
         more.push(it);

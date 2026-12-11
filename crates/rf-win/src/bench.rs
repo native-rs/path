@@ -607,6 +607,16 @@ pub struct Machine {
 }
 
 pub fn machine(test_dir: &Path) -> Machine {
+    let mut machine = system_info();
+    machine.disk = match crate::drives::seek_penalty(test_dir) {
+        Some(true) => "HDD",
+        Some(false) => "SSD",
+        None => "",
+    }.into();
+    machine
+}
+
+pub fn system_info() -> Machine {
     use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
     use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
     let cpu = reg_string(HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0", "ProcessorNameString")
@@ -619,17 +629,17 @@ pub fn machine(test_dir: &Path) -> Machine {
     let build = reg_string(HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "CurrentBuild").unwrap_or_default();
     // ProductName still says "Windows 10" on Windows 11
     let product = if build.parse::<u32>().is_ok_and(|b| b >= 22000) { product.replace("Windows 10", "Windows 11") } else { product };
-    let disk = match crate::drives::seek_penalty(test_dir) {
-        Some(true) => "HDD",
-        Some(false) => "SSD",
-        None => "",
+    let windows = match (product.as_str(), build.as_str()) {
+        (_, "") => product,
+        ("", _) => format!("Windows ({build})"),
+        _ => format!("{product} ({build})"),
     };
     Machine {
         cpu,
         cores: std::thread::available_parallelism().map_or(0, |n| n.get() as u32),
         ram_gb,
-        windows: format!("{product} ({build})"),
-        disk: disk.into(),
+        windows,
+        disk: String::new(),
     }
 }
 

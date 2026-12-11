@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use gpui_kit::assets::IconName as L;
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::{Icon, h_flex, v_flex};
+use gpui_kit::component::{Icon, TitleBar, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rf_core::format;
@@ -26,6 +26,65 @@ pub enum BinDialogEvent {
 
 impl EventEmitter<BinDialogEvent> for BinSettingsDialog {}
 
+thread_local! {
+    static PROPERTIES: std::cell::Cell<[Option<AnyWindowHandle>; 2]> = const { std::cell::Cell::new([None, None]) };
+}
+
+pub(crate) fn open_properties(read_only: bool, cx: &mut App) {
+    let index = usize::from(read_only);
+    if let Some(window) = PROPERTIES.get()[index]
+        && window.update(cx, |_, window, _| window.activate_window()).is_ok()
+    {
+        return;
+    }
+
+    let display = cx.primary_display();
+    let screen = display.as_ref().map(|d| d.bounds().size);
+    let [w, h] = crate::properties_view::fit_size([530., 460.], screen.map(|s| [f32::from(s.width), f32::from(s.height)]));
+    let display = display.map(|d| d.id());
+    let opts = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(display, size(px(w), px(h)), cx))),
+        display_id: display,
+        window_min_size: Some(size(px(330.), px(260.))),
+        ..TitleBar::window_options()
+    };
+    match gpui_kit::open_window(opts, cx, move |window, cx| {
+        let dialog = cx.new(|cx| {
+            let mut dialog = BinSettingsDialog::new(Arc::new(rf_win::recycle_settings::SystemBinSettings), window, cx);
+            dialog.standalone = true;
+            dialog.read_only = read_only;
+            dialog
+        });
+        cx.new(|cx: &mut Context<BinProperties>| {
+            cx.subscribe_in(&dialog, window, |_, _, _: &BinDialogEvent, window, _| window.remove_window()).detach();
+            BinProperties { dialog }
+        })
+    }) {
+        Ok((window, _)) => {
+            let mut windows = PROPERTIES.get();
+            windows[index] = Some(window);
+            PROPERTIES.set(windows);
+        }
+        Err(error) => log::error!("recycle bin properties: {error:#}"),
+    }
+}
+
+struct BinProperties {
+    dialog: Entity<BinSettingsDialog>,
+}
+
+impl Render for BinProperties {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let palette = Palette::for_window(window);
+        let title = format!("{} — {}", t!("Geri Dönüşüm Kutusu"), t!("Özellikler"));
+        window.set_window_title(&title);
+        v_flex().size_full().bg(palette.window_bg)
+            .child(TitleBar::new().h(theme::TITLEBAR_H).bg(palette.titlebar_bg)
+                .child(div().max_w(px(252.)).truncate().text_xs().text_color(palette.text).child(title)))
+            .child(div().relative().flex_1().min_h_0().child(self.dialog.clone()))
+    }
+}
+
 pub struct BinSettingsDialog {
     store: Store,
     /// The settings as read; `None` while they are being read.
@@ -37,6 +96,8 @@ pub struct BinSettingsDialog {
     /// A failure reading or writing, in one line.
     error: Option<String>,
     saving: bool,
+    standalone: bool,
+    read_only: bool,
     focus: FocusHandle,
     _task: Option<Task<()>>,
 }
@@ -54,6 +115,8 @@ impl BinSettingsDialog {
             problems: Vec::new(),
             error: None,
             saving: false,
+            standalone: false,
+            read_only: false,
             focus,
             _task: None,
         };
@@ -74,7 +137,7 @@ impl BinSettingsDialog {
 
     fn loaded(&mut self, s: BinSettings, window: &mut Window, cx: &mut Context<Self>) {
         let edit = recycle_bin::initial_edit(&s);
-        for (i, v) in edit.volumes.iter().enumerate() {
+        for (i, v) in edit.volumes.iter().enumerate().filter(|_| !self.read_only) {
             let text = v.size_text.clone();
             let input = cx.new(|cx| {
                 let mut st = InputState::new(window, cx).placeholder(t!("Varsayılan"));
@@ -103,7 +166,7 @@ impl BinSettingsDialog {
 
     fn save(&mut self, cx: &mut Context<Self>) {
         let (Some(now), Some(edit)) = (self.now.clone(), self.edit.clone()) else { return };
-        if self.saving {
+        if self.saving || self.read_only {
             return;
         }
         // problems are shown before anything is written (the same check runs again inside `save`)
@@ -181,6 +244,7 @@ impl Render for BinSettingsDialog {
                 let nuke = e.remove_immediately;
                 let size = if v.capacity_mb > 0 { format!(" · {}", format::size(v.capacity_mb * 1024 * 1024)) } else { String::new() };
                 let problem = self.problems.iter().find(|(j, _)| *j == i).map(|(_, pr)| crate::recycle_text::problem_text(*pr));
+                let editable = !self.read_only;
                 let input = self.inputs.get(i).cloned();
                 body = body.child(
                     v_flex()
@@ -197,7 +261,7 @@ impl Render for BinSettingsDialog {
                                 .gap_2()
                                 .items_center()
                                 .text_sm()
-                                .cursor_pointer()
+                                .when(editable, |d| d.cursor_pointer())
                                 .child(radio(&p, !nuke))
                                 .child(div().flex_1().min_w_0().child(t!("Özel boyut (en çok, MB)")))
                                 .child(
@@ -212,11 +276,11 @@ impl Render for BinSettingsDialog {
                                         .border_1()
                                         .border_color(if problem.is_some() { p.danger } else { p.border })
                                         .when(nuke, |d| d.opacity(0.5))
-                                        .children(input.filter(|_| !nuke).map(|i| crate::text_menu::input(&i).appearance(false)))
-                                        .when(nuke, |d| d.text_color(p.text_tertiary).child(e.size_text.clone())),
+                                        .children(input.filter(|_| !nuke && editable).map(|i| crate::text_menu::input(&i).appearance(false)))
+                                        .when(nuke || !editable, |d| d.text_color(p.text_secondary).child(e.size_text.clone())),
                                 )
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(e) = this.edit.as_mut().and_then(|e| e.volumes.get_mut(i)) {
+                                    if editable && let Some(e) = this.edit.as_mut().and_then(|e| e.volumes.get_mut(i)) {
                                         e.remove_immediately = false;
                                     }
                                     cx.notify();
@@ -228,11 +292,11 @@ impl Render for BinSettingsDialog {
                                 .gap_2()
                                 .items_center()
                                 .text_sm()
-                                .cursor_pointer()
+                                .when(editable, |d| d.cursor_pointer())
                                 .child(radio(&p, nuke))
                                 .child(div().flex_1().min_w_0().child(t!("Dosyaları Geri Dönüşüm Kutusu'na taşıma; silinir silinmez kaldır")))
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(e) = this.edit.as_mut().and_then(|e| e.volumes.get_mut(i)) {
+                                    if editable && let Some(e) = this.edit.as_mut().and_then(|e| e.volumes.get_mut(i)) {
                                         e.remove_immediately = true;
                                     }
                                     this.problems.retain(|(j, _)| *j != i);
@@ -244,14 +308,15 @@ impl Render for BinSettingsDialog {
             }
             let confirm = edit.confirm_delete;
             let locked = now.confirm_locked;
+            let editable = !locked && !self.read_only;
             body = body.child(
                 h_flex()
                     .id("bin-confirm")
                     .gap_2()
                     .items_center()
                     .text_sm()
-                    .when(!locked, |d| d.cursor_pointer())
-                    .when(locked, |d| d.opacity(0.6))
+                    .when(editable, |d| d.cursor_pointer())
+                    .when(!editable, |d| d.opacity(0.6))
                     .child(
                         div()
                             .size(px(18.))
@@ -266,7 +331,7 @@ impl Render for BinSettingsDialog {
                     )
                     .child(div().flex_1().min_w_0().child(if locked { t!("Silme onayını göster (bir ilke tarafından belirlenmiş)") } else { t!("Silme onayını göster") }))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if !locked && let Some(e) = this.edit.as_mut() {
+                        if editable && let Some(e) = this.edit.as_mut() {
                             e.confirm_delete = !e.confirm_delete;
                         }
                         cx.notify();
@@ -302,7 +367,7 @@ impl Render for BinSettingsDialog {
             .flex()
             .items_center()
             .justify_center()
-            .bg(hsla(0., 0., 0., 0.35))
+            .when(!self.standalone, |d| d.bg(hsla(0., 0., 0., 0.35)))
             .track_focus(&self.focus)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
@@ -314,14 +379,10 @@ impl Render for BinSettingsDialog {
             .child(
                 // (as high as the view allows: with many drives the list scrolls and the buttons stay in sight; issue 213)
                 v_flex()
-                    .w(px(520.))
-                    .max_w(relative(0.94))
-                    .max_h(relative(0.92))
-                    .rounded(theme::RADIUS)
                     .bg(p.card_bg)
-                    .border_1()
-                    .border_color(p.border)
-                    .shadow_lg()
+                    .when(self.standalone, |d| d.size_full())
+                    .when(!self.standalone, |d| d.w(px(520.)).max_w(relative(0.94)).max_h(relative(0.92))
+                        .rounded(theme::RADIUS).border_1().border_color(p.border).shadow_lg())
                     .overflow_hidden()
                     .text_color(p.text)
                     .child(div().flex_shrink_0().px_6().pt_6().pb_3().text_lg().font_weight(FontWeight::SEMIBOLD).child(t!("Geri Dönüşüm Kutusu ayarları")))
@@ -347,8 +408,9 @@ impl Render for BinSettingsDialog {
                             .bg(p.hover)
                             .border_t_1()
                             .border_color(p.divider)
-                            .child(button("bin-save", t!("Kaydet"), true, ready).on_click(cx.listener(|this, _, _, cx| this.save(cx))))
-                            .child(button("bin-cancel", t!("İptal"), false, true).on_click(cx.listener(|this, _, _, cx| this.close(None, cx)))),
+                            .when(!self.read_only, |d| d.child(button("bin-save", t!("Kaydet"), true, ready).on_click(cx.listener(|this, _, _, cx| this.save(cx)))))
+                            .child(button("bin-cancel", if self.read_only { t!("Kapat") } else { t!("İptal") }, false, true)
+                                .on_click(cx.listener(|this, _, _, cx| this.close(None, cx)))),
                     ),
             )
     }

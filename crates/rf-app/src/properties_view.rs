@@ -36,7 +36,7 @@ use crate::t;
 use crate::theme::{self, Palette};
 
 mod summary;
-pub(crate) use summary::{open_recycled, open_shell};
+pub(crate) use summary::{open_recycled, open_shell, open_system};
 
 const READONLY: u32 = 0x1;
 const HIDDEN: u32 = 0x2;
@@ -173,7 +173,7 @@ fn default_start_page(paths: &[PathBuf], start: Page) -> Page {
 }
 
 /// `wanted`, no smaller than [`MIN_SIZE`] and no larger than 90 % of the display (`screen`, when known).
-fn fit_size(wanted: [f32; 2], screen: Option<[f32; 2]>) -> [f32; 2] {
+pub(crate) fn fit_size(wanted: [f32; 2], screen: Option<[f32; 2]>) -> [f32; 2] {
     let mut out = [wanted[0].max(MIN_SIZE[0]), wanted[1].max(MIN_SIZE[1])];
     if let Some(s) = screen {
         for i in 0..2 {

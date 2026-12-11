@@ -1093,6 +1093,10 @@ fn classic_command<'a>(verb: &'a str, caption: &str) -> &'a str {
     }
 }
 
+pub fn is_properties_command(verb: &str, caption: &str) -> bool {
+    classic_command(verb, caption).eq_ignore_ascii_case("properties")
+}
+
 /// The entries of `extra` that Windows' menu does not already have under the same words (`existing`, as [`plain_label`] gives
 /// them). Issue 446: with Windows Terminal installed, its own "Open in Terminal" stood above ours, "Open in terminal".
 pub fn extras_not_in(extra: &[ExtraItem], existing: &[String]) -> Vec<ExtraItem> {

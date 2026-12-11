@@ -133,7 +133,7 @@ impl DesktopView {
         .detach();
     }
 
-    /// Properties of one system icon: Windows' own window for This PC, the Recycle Bin and Network; the user's folder in ours.
+    /// Properties for system icons use Path's own views.
     pub(super) fn virtual_properties(&mut self, k: VirtualKind, cx: &mut Context<Self>) {
         if !virtual_has_properties(k) {
             return;
@@ -154,12 +154,12 @@ impl DesktopView {
             .detach();
             return;
         }
-        let name = k.parsing_name();
-        rf_win::sta::run(move |_| {
-            if let Err(e) = rf_win::shell::properties(Path::new(&name)) {
-                log::warn!("desktop: properties of {name}: {e:#}");
-            }
-        });
+        if k == VirtualKind::RecycleBin {
+            let read_only = self.read_only() || self.is_scratch();
+            cx.defer(move |cx| crate::recycle_settings_view::open_properties(read_only, cx));
+        } else {
+            cx.defer(move |cx| crate::properties_view::open_system(k, cx));
+        }
     }
 
     /// "Geri Dönüşüm Kutusu'nu boşalt": Windows asks, then the bin is emptied and its icon follows.
