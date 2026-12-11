@@ -1,9 +1,12 @@
+mod progress;
+
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{
     ffi::OsString,
     io,
     os::windows::ffi::{OsStrExt, OsStringExt},
     path::{Path, PathBuf},
+    sync::{Arc, Mutex},
 };
 use windows::{
     Win32::{
@@ -23,9 +26,10 @@ use windows::{
         UI::{
             Shell::{
                 DragQueryFileW, FOF_ALLOWUNDO, FOF_RENAMEONCOLLISION, FOFX_EARLYFAILURE,
-                FOFX_RECYCLEONDELETE, FileOperation, HDROP, IFileOperation, IShellItem,
-                SEE_MASK_INVOKEIDLIST, SEE_MASK_NOASYNC, SHCreateItemFromParsingName,
-                SHELLEXECUTEINFOW, SHQUERYRBINFO, SHQueryRecycleBinW, ShellExecuteExW,
+                FOFX_RECYCLEONDELETE, FileOperation, HDROP, IFileOperation,
+                IFileOperationProgressSink, IShellItem, SEE_MASK_INVOKEIDLIST, SEE_MASK_NOASYNC,
+                SHCreateItemFromParsingName, SHELLEXECUTEINFOW, SHQUERYRBINFO, SHQueryRecycleBinW,
+                ShellExecuteExW,
             },
             WindowsAndMessaging::SW_SHOWNORMAL,
         },
@@ -116,9 +120,9 @@ pub fn run(
     operation: Operation,
     paths: &[PathBuf],
     destination: &Path,
-) -> Result<bool, String> {
+) -> Result<String, String> {
     if paths.is_empty() {
-        return Ok(false);
+        return Ok("Нет выбранных элементов".into());
     }
     let _com = ComThread::enter().map_err(|error| error.to_string())?;
     let operations: IFileOperation =
@@ -157,14 +161,16 @@ pub fn run(
         .then(|| item(destination))
         .transpose()
         .map_err(|error| error.to_string())?;
+    let mut queued = false;
     for path in paths {
+        if operation == Operation::Move && path.parent() == Some(destination) {
+            continue;
+        }
         let entry = item(path).map_err(|error| error.to_string())?;
         if let Some(target) = &target {
             if operation == Operation::Move {
-                if path.parent() != Some(destination) {
-                    unsafe { operations.MoveItem(&entry, target, PCWSTR::null(), None) }
-                        .map_err(|error| error.to_string())?;
-                }
+                unsafe { operations.MoveItem(&entry, target, PCWSTR::null(), None) }
+                    .map_err(|error| error.to_string())?;
             } else {
                 unsafe { operations.CopyItem(&entry, target, PCWSTR::null(), None) }
                     .map_err(|error| error.to_string())?;
@@ -172,11 +178,22 @@ pub fn run(
         } else {
             unsafe { operations.DeleteItem(&entry, None) }.map_err(|error| error.to_string())?;
         }
+        queued = true;
     }
-    unsafe { operations.PerformOperations() }.map_err(|error| error.to_string())?;
-    let aborted =
-        unsafe { operations.GetAnyOperationsAborted() }.map_err(|error| error.to_string())?;
-    Ok(!aborted.as_bool())
+    if !queued {
+        return Ok("Элементы уже в этой папке".into());
+    }
+    let progress = Arc::new(Mutex::new(progress::Progress::default()));
+    let sink: IFileOperationProgressSink = progress::ProgressSink(progress.clone()).into();
+    let cookie = unsafe { operations.Advise(&sink) }.map_err(|error| error.to_string())?;
+    let performed = unsafe { operations.PerformOperations() };
+    let aborted = unsafe { operations.GetAnyOperationsAborted() }.map(|value| value.as_bool());
+    let _ = unsafe { operations.Unadvise(cookie) };
+    let status = progress
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .status(performed, aborted);
+    Ok(status)
 }
 
 pub fn show_properties(owner: isize, path: &Path) -> windows::core::Result<()> {
@@ -321,12 +338,46 @@ mod tests {
         std::fs::write(&source, b"native").unwrap();
         std::fs::create_dir(&copied).unwrap();
         std::fs::create_dir(&moved).unwrap();
-        assert!(run(0, Operation::Copy, std::slice::from_ref(&source), &copied).unwrap());
+        assert_eq!(
+            run(0, Operation::Copy, std::slice::from_ref(&source), &copied).unwrap(),
+            "Операция завершена"
+        );
         assert_eq!(std::fs::read(copied.join("кадр.txt")).unwrap(), b"native");
         assert!(source.is_file());
-        assert!(run(0, Operation::Move, std::slice::from_ref(&source), &moved).unwrap());
+        assert_eq!(
+            run(0, Operation::Move, std::slice::from_ref(&source), &moved).unwrap(),
+            "Операция завершена"
+        );
         assert_eq!(std::fs::read(moved.join("кадр.txt")).unwrap(), b"native");
         assert!(!source.exists());
+    }
+
+    #[test]
+    fn copying_into_the_same_folder_keeps_both_files() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("Отчёт.txt");
+        std::fs::write(&source, b"native").unwrap();
+        assert_eq!(
+            run(
+                0,
+                Operation::Copy,
+                std::slice::from_ref(&source),
+                root.path()
+            )
+            .unwrap(),
+            "Операция завершена"
+        );
+        let files = std::fs::read_dir(root.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect::<Vec<_>>();
+        assert_eq!(files.len(), 2);
+        assert!(files.contains(&source));
+        assert!(
+            files
+                .iter()
+                .all(|path| std::fs::read(path).unwrap() == b"native")
+        );
     }
 
     #[test]

@@ -30,6 +30,7 @@ tempfile = "3"
 ureq = "3.5"
 unicode-segmentation = "1"
 windows-registry = "0.6.1"
+windows-core = "0.62"
 zeroize = "1.9"
 windows = { version = "0.62", features = [
   "Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Gdi", "Win32_Security",

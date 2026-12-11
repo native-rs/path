@@ -20,6 +20,7 @@ use panes::{PaneSide, Panes, Tab, valid_transfer};
 use pins::Pins;
 use selection::{Density, Selection, SelectionMode};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{
     Arc,
@@ -126,6 +127,7 @@ struct FilePane {
     query: String,
     listing: Option<Arc<AtomicBool>>,
     loading: bool,
+    listing_error: Option<String>,
     status: Option<String>,
     scroll: UniformListScrollHandle,
     archive: Option<ArchiveView>,
@@ -146,6 +148,7 @@ impl FilePane {
             query: String::new(),
             listing: None,
             loading: false,
+            listing_error: None,
             status: None,
             scroll: UniformListScrollHandle::new(),
             archive: None,
@@ -585,6 +588,7 @@ impl PathWindow {
         let cancel = Arc::new(AtomicBool::new(false));
         pane.listing = Some(cancel.clone());
         pane.loading = true;
+        pane.listing_error = None;
         pane.status = None;
         pane.filter_task = None;
         if reset {
@@ -649,7 +653,7 @@ impl PathWindow {
                             Load::First(rows) | Load::Done(Ok(rows)) => pane.entries = rows.into(),
                             Load::Done(Err(error)) => {
                                 pane.entries = Arc::default();
-                                pane.status = Some(listing_error(error));
+                                pane.listing_error = Some(listing_error(error));
                             }
                         }
                         pane.loading = !done;
@@ -1271,11 +1275,6 @@ impl PathWindow {
         if self.busy || paths.is_empty() {
             return;
         }
-        let origin = paths
-            .first()
-            .and_then(|path| path.parent())
-            .unwrap_or(self.path())
-            .to_owned();
         self.busy = true;
         self.panes.active_mut().status = Some(
             match operation {
@@ -1288,26 +1287,33 @@ impl PathWindow {
         cx.notify();
         let owner = file_ops::window_id(window);
         let (send, receive) = async_channel::bounded(1);
-        let target = destination.clone();
         std::thread::spawn(move || {
-            let _ = send.send_blocking(file_ops::run(owner, operation, &paths, &target));
+            let mut changed = HashSet::new();
+            if operation != file_ops::Operation::Copy {
+                changed.extend(
+                    paths
+                        .iter()
+                        .filter_map(|path| path.parent().map(Path::to_owned)),
+                );
+            }
+            let result = file_ops::run(owner, operation, &paths, &destination);
+            if operation != file_ops::Operation::Recycle {
+                changed.insert(destination);
+            }
+            let _ = send.send_blocking((changed, result));
         });
         cx.spawn_in(window, async move |entity, cx| {
-            let result = receive
+            let (changed, result) = receive
                 .recv()
                 .await
-                .unwrap_or_else(|_| Err("Операция прервана".into()));
+                .unwrap_or_else(|_| (HashSet::new(), Ok("Операция прервана".into())));
             let _ = entity.update_in(cx, |this, _, cx| {
                 this.busy = false;
-                this.refresh_folder(&origin, cx);
-                if destination != origin {
-                    this.refresh_folder(&destination, cx);
+                for path in changed {
+                    this.refresh_folder(&path, cx);
                 }
-                this.panes.active_mut().status = Some(match result {
-                    Ok(true) => "Операция завершена".into(),
-                    Ok(false) => "Операция отменена".into(),
-                    Err(error) => format!("Операция не выполнена ({error})"),
-                });
+                this.panes.active_mut().status =
+                    Some(result.unwrap_or_else(|error| format!("Операция не выполнена ({error})")));
                 this.refresh_drives(cx);
                 cx.notify();
             });

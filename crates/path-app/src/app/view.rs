@@ -72,12 +72,16 @@ fn file_selection_row(
 struct DragLabel {
     text: String,
     theme: NativeTheme,
+    offset: Point<Pixels>,
 }
 
 impl Render for DragLabel {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         self.theme
             .popup_surface()
+            .ml(self.offset.x + px(12.))
+            .mt(self.offset.y + px(12.))
+            .py_1()
             .text_size(px(12.))
             .child(self.text.clone())
     }
@@ -175,6 +179,17 @@ fn artwork(image: Option<Arc<RenderImage>>, glyph: &str, color: Rgb, size: f32) 
                 .into_any_element(),
             None => file_glyph(glyph, color, size).into_any_element(),
         })
+}
+
+fn folder_drop_cue(theme: NativeTheme, group: SharedString) -> Div {
+    let fill = gpui_rgb(theme.tokens.colors.pressed).opacity(0.7);
+    div()
+        .absolute()
+        .inset(px(-4.))
+        .rounded(px(5.))
+        .cursor_default()
+        .group_drag_over::<DraggedFiles>(group.clone(), move |style| style.bg(fill))
+        .group_drag_over::<ExternalPaths>(group, move |style| style.bg(fill))
 }
 
 fn date_column() -> Div {
@@ -1182,9 +1197,13 @@ impl PathWindow {
 
         let theme = self.theme;
         let drop_destination = pane.path().to_owned();
+        let status = pane.status.as_ref().or(pane.listing_error.as_ref());
+        let status_text = status
+            .cloned()
+            .unwrap_or_else(|| format!("Элементов {}", pane.visible.len()));
         let message = if pane.loading {
             "Открываем папку…"
-        } else if pane.status.is_some() {
+        } else if pane.listing_error.is_some() {
             "Проверьте путь или права доступа"
         } else if pane.query.is_empty() {
             "Папка пуста"
@@ -1307,7 +1326,7 @@ impl PathWindow {
                         }),
                     )
                     .when(!self.busy, |list| {
-                        self.file_drop_target(list, side, drop_destination, false, cx)
+                        self.file_drop_target(list, side, drop_destination, cx)
                     })
                     .on_mouse_down(
                         MouseButton::Right,
@@ -1441,15 +1460,18 @@ impl PathWindow {
             .child(
                 theme
                     .status_bar(
-                        pane.status
-                            .clone()
-                            .unwrap_or_else(|| format!("Элементов {}", pane.visible.len())),
+                        status_text.clone(),
                         if pane.selection.len() == 0 {
                             String::new()
                         } else {
                             format!("Выбрано {}", pane.selection.len())
                         },
                     )
+                    .id(("file-status", side as usize))
+                    .accessibility_id(format!("path-status-{}", side as usize))
+                    .role(Role::Status)
+                    .aria_label(status_text)
+                    .min_w_0()
                     .flex_shrink_0(),
             )
     }
@@ -1896,30 +1918,10 @@ impl PathWindow {
         element: Stateful<Div>,
         side: PaneSide,
         destination: PathBuf,
-        highlight_folder: bool,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let outline = gpui_rgb(self.theme.tokens.colors.muted).opacity(0.55);
         let internal_target = destination.clone();
-        let highlight_target = destination.clone();
         element
-            .when(highlight_folder, |folder| {
-                folder
-                    .drag_over::<DraggedFiles>(move |style, drag, _, _| {
-                        if drag
-                            .entries
-                            .borrow()
-                            .entries()
-                            .iter()
-                            .any(|(path, _)| highlight_target.starts_with(path))
-                        {
-                            style
-                        } else {
-                            style.border_color(outline)
-                        }
-                    })
-                    .drag_over::<ExternalPaths>(move |style, _, _, _| style.border_color(outline))
-            })
             .on_drop(cx.listener(move |this, drag: &DraggedFiles, window, cx| {
                 let files = drag
                     .entries
@@ -1983,6 +1985,8 @@ impl PathWindow {
                 let path = pane.path().join(&entry.name);
                 let local = !entry.is_cloud_placeholder();
                 let is_directory = entry.is_dir();
+                let drop_group = (is_directory && !self.busy && cx.has_active_drag())
+                    .then(|| SharedString::from(format!("folder-drop-{}-{index}", side as usize)));
                 let grid_pixels =
                     grid.map(|grid| (grid.artwork_size() * window.scale_factor()).ceil() as u32);
                 let thumbnail = grid_pixels
@@ -2033,16 +2037,15 @@ impl PathWindow {
                     .gap_2()
                     .px_2()
                     .h(px(self.density.row_height()))
-                    .border_1()
-                    .border_color(transparent_black())
                     .when(!selected && !cx.has_active_drag(), |row| {
                         row.hover(move |style| {
                             style.bg(gpui_rgb(theme.tokens.colors.hover).opacity(0.45))
                         })
                     })
                     .when(is_directory && !self.busy, |row| {
-                        self.file_drop_target(row, side, path.clone(), true, cx)
+                        self.file_drop_target(row, side, path.clone(), cx)
                     })
+                    .when_some(drop_group.clone(), |row, group| row.group(group))
                     .when_some(grid, |tile, grid| {
                         let size = grid.artwork_size();
                         tile.w(px(grid.tile_width))
@@ -2055,10 +2058,14 @@ impl PathWindow {
                             .px_1()
                             .child(
                                 div()
+                                    .relative()
                                     .size(px(size))
                                     .flex()
                                     .items_center()
                                     .justify_center()
+                                    .when_some(drop_group.clone(), |icon, group| {
+                                        icon.child(folder_drop_cue(theme, group))
+                                    })
                                     .child(if let Some(thumbnail) = thumbnail {
                                         let dimensions = thumbnail.size(0);
                                         let longest =
@@ -2099,7 +2106,20 @@ impl PathWindow {
                                 .flex()
                                 .items_center()
                                 .gap_2()
-                                .child(artwork(image, icon, tone, self.density.icon_size()))
+                                .child(
+                                    div()
+                                        .relative()
+                                        .flex_shrink_0()
+                                        .when_some(drop_group, |icon, group| {
+                                            icon.child(folder_drop_cue(theme, group))
+                                        })
+                                        .child(artwork(
+                                            image,
+                                            icon,
+                                            tone,
+                                            self.density.icon_size(),
+                                        )),
+                                )
                                 .child(div().truncate().child(name.clone())),
                         )
                     })
@@ -2133,7 +2153,7 @@ impl PathWindow {
                             entries: RefCell::default(),
                             handed_off: Cell::new(false),
                         },
-                        move |drag, _, _, cx| {
+                        move |drag, offset, _, cx| {
                             let selection = drag_entity.upgrade().and_then(|entity| {
                                 let pane = entity.read(cx).panes.get(side)?;
                                 (pane.path() == drag.folder && pane.selection.contains(&drag_name))
@@ -2155,6 +2175,7 @@ impl PathWindow {
                                     drag_label.clone()
                                 },
                                 theme,
+                                offset,
                             })
                         },
                     )
