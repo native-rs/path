@@ -263,6 +263,8 @@ impl Plan {
             }
             Some(d) => {
                 use std::os::windows::fs::MetadataExt;
+                // Reserve the existing path before another incoming item can claim it.
+                self.taken.insert(key(dst));
                 let c = Conflict {
                     src: src.into(),
                     dst: dst.into(),
@@ -649,7 +651,7 @@ fn run_job_inner(j: &Job, run: &Run) -> windows::core::Result<()> {
         }
         Op::Copy if j.replace => {
             let tmp = part_name(&j.dst, &run.tag);
-            if !j.resume {
+            if run.restartable && !j.resume {
                 let _ = std::fs::remove_file(&tmp);
             }
             copy_or_resume(j, &tmp, run)?;
@@ -724,7 +726,15 @@ fn run_jobs(mut p: Plan, tracker: &Tracker, threads: usize, journal: Option<(&Jr
         }
     }
     let jobs = std::mem::take(&mut p.jobs);
-    let tag = journal.as_ref().and_then(|(jr, _)| jr.path.file_stem()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| std::process::id().to_string());
+    static NEXT_TRANSFER: AtomicU64 = AtomicU64::new(0);
+    let tag = journal
+        .as_ref()
+        .and_then(|(jr, _)| jr.path.file_stem())
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| {
+            let id = NEXT_TRANSFER.fetch_add(1, Ordering::Relaxed);
+            format!("{}-transfer-{id}", std::process::id())
+        });
     let run = Run {
         tracker,
         tag,
