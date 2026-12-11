@@ -570,6 +570,7 @@ impl PathWindow {
     }
 
     fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.shell_icons.refresh();
         self.panes.active_mut().query.clear();
         self.settings = false;
         self.scan(self.panes.active_side(), true, cx);

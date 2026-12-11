@@ -105,14 +105,40 @@ impl IconKey {
 }
 
 type Icon = Arc<RenderImage>;
-type Request = (IconKey, PathBuf);
-pub type Response = (IconKey, Option<Icon>);
+type Request = (u64, IconKey, PathBuf);
+pub type Response = (u64, IconKey, Option<Icon>);
 
 #[derive(Default)]
 struct Cache {
+    generation: u64,
     images: HashMap<IconKey, Option<Icon>>,
     pending: HashSet<IconKey>,
     order: VecDeque<IconKey>,
+}
+
+impl Cache {
+    fn refresh(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.images.retain(|key, image| {
+            image.is_some() && matches!(key, IconKey::Folder(_) | IconKey::FileType(_, _))
+        });
+        self.order.retain(|key| self.images.contains_key(key));
+        self.pending.clear();
+    }
+
+    fn receive(&mut self, (generation, key, image): Response, limit: usize) {
+        if generation != self.generation {
+            return;
+        }
+        self.pending.remove(&key);
+        if self.images.len() >= limit {
+            if let Some(old) = self.order.pop_front() {
+                self.images.remove(&old);
+            }
+        }
+        self.order.push_back(key.clone());
+        self.images.insert(key, image);
+    }
 }
 
 struct ImagePool {
@@ -128,7 +154,7 @@ impl ImagePool {
             let work = work.clone();
             let send = send.clone();
             std::thread::spawn(move || {
-                while let Ok((key, path)) = work.recv_blocking() {
+                while let Ok((generation, key, path)) = work.recv_blocking() {
                     let image = match &key {
                         IconKey::Thumbnail {
                             pixels,
@@ -145,7 +171,7 @@ impl ImagePool {
                         | IconKey::Folder(size)
                         | IconKey::OwnIcon(_, _, size) => load_icon(&path, size.pixels()),
                     };
-                    if send.send_blocking((key, image)).is_err() {
+                    if send.send_blocking((generation, key, image)).is_err() {
                         break;
                     }
                 }
@@ -166,7 +192,7 @@ impl ImagePool {
         if !cache.pending.contains(&key)
             && self
                 .request
-                .try_send((key.clone(), path.to_owned()))
+                .try_send((cache.generation, key.clone(), path.to_owned()))
                 .is_ok()
         {
             cache.pending.insert(key);
@@ -174,16 +200,8 @@ impl ImagePool {
         None
     }
 
-    fn receive(&mut self, (key, image): Response) {
-        let cache = self.cache.get_mut();
-        cache.pending.remove(&key);
-        if cache.images.len() >= self.limit {
-            if let Some(old) = cache.order.pop_front() {
-                cache.images.remove(&old);
-            }
-        }
-        cache.order.push_back(key.clone());
-        cache.images.insert(key, image);
+    fn receive(&mut self, response: Response) {
+        self.cache.get_mut().receive(response, self.limit);
     }
 }
 
@@ -267,8 +285,13 @@ impl ShellIcons {
         self.grid.image(key, path)
     }
 
+    pub fn refresh(&mut self) {
+        self.icons.cache.get_mut().refresh();
+        self.grid.cache.get_mut().refresh();
+    }
+
     pub fn receive(&mut self, response: Response) {
-        match response.0 {
+        match response.1 {
             IconKey::Thumbnail { .. } => self.grid.receive(response),
             IconKey::Location(_, IconSize::Grid(_))
             | IconKey::FileType(_, IconSize::Grid(_))
@@ -441,4 +464,40 @@ fn bitmap_pixels(bitmap: HBITMAP, allow_opaque: bool) -> Option<image::RgbaImage
         }
     }
     image::RgbaImage::from_raw(width as u32, height, pixels)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refresh_retries_failed_images_and_discards_late_results() {
+        let size = IconSize::List(16);
+        let shared = IconKey::Folder(size);
+        let failed = IconKey::FileType("txt".into(), size);
+        let location = IconKey::Location(PathBuf::from(r"C:\Windows"), size);
+        let custom = IconKey::OwnIcon(PathBuf::from(r"C:\Projects\Path.lnk"), None, size);
+        let image = Arc::new(RenderImage::new([image::Frame::new(
+            image::RgbaImage::new(1, 1),
+        )]));
+        let mut cache = Cache::default();
+        cache.receive((0, shared.clone(), Some(image.clone())), 8);
+        cache.receive((0, location.clone(), Some(image.clone())), 8);
+        cache.receive((0, failed.clone(), None), 8);
+        cache.pending.insert(custom.clone());
+
+        cache.refresh();
+
+        assert!(cache.pending.is_empty());
+        assert_eq!(cache.images.len(), 1);
+        assert_eq!(cache.order, [shared]);
+        cache.pending.insert(custom.clone());
+        cache.receive((0, custom.clone(), None), 8);
+        assert!(cache.pending.contains(&custom));
+        assert!(!cache.images.contains_key(&custom));
+
+        cache.receive((cache.generation, custom.clone(), Some(image)), 8);
+        assert!(!cache.pending.contains(&custom));
+        assert!(cache.images[&custom].is_some());
+    }
 }
