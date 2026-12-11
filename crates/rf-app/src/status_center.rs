@@ -1332,13 +1332,10 @@ fn ask_resume(job: rf_win::fastcopy::Interrupted, window: &mut gpui_kit::Window,
         vec![
             Button::new(t!("Devam et"), Kind::Primary, move |_, _, cx| {
                 resume_job(cx, j1.clone());
-                offer_resume(cx);
                 Ok(())
             }),
             Button::new(t!("Vazgeç"), Kind::Normal, move |_, _, cx| {
-                // what was copied stays where it is
-                rf_win::fastcopy::discard(&j2.journal);
-                offer_resume(cx);
+                discard_job(cx, j2.clone());
                 Ok(())
             }),
             Button::new(t!("Sonra"), Kind::Normal, |_, _, _| Ok(())),
@@ -1346,6 +1343,28 @@ fn ask_resume(job: rf_win::fastcopy::Interrupted, window: &mut gpui_kit::Window,
         window,
         cx,
     );
+}
+
+fn discard_job(cx: &mut App, job: rf_win::fastcopy::Interrupted) {
+    let (reread, noted) = reread_after();
+    start_with(cx, format!("{} · {}", t!("Vazgeç"), named(&job.sources)), move |_| {
+        noted.note(job.kind, &job.sources, &job.dest);
+        let (copies, moves): (Vec<_>, Vec<_>) = rf_win::fastcopy::discard(&job.journal)?
+            .into_iter().partition(|(kind, _)| *kind == Transfer::Copy);
+        for (kind, entries) in [(Transfer::Copy, copies), (Transfer::Move, moves)] {
+            if !entries.is_empty() {
+                let replacements: Vec<_> = entries.into_iter().map(|(_, replacement)| replacement).collect();
+                let pairs = replacements.iter().map(|r| (r.source().to_path_buf(), r.destination().to_path_buf())).collect();
+                crate::undo::transfers(kind, pairs, replacements);
+            }
+        }
+        Ok(true)
+    }, Some(Box::new(move |ok, cx| {
+        reread(cx);
+        if ok {
+            offer_resume(cx);
+        }
+    })));
 }
 
 /// Carries a cut-off job on in the Status Center, with its original plan.
@@ -1357,11 +1376,25 @@ pub fn resume_job(cx: &mut App, job: rf_win::fastcopy::Interrupted) {
     let title = format!("{verb}: {} → {}", named(&job.sources), short(&job.dest));
     let limit = u64::from(cx.global::<crate::settings::Settings>().copy_speed_limit) << 20;
     let (reread, noted) = reread_after();
-    let on_done: OnDone = Box::new(move |_, cx: &mut App| reread(cx));
+    let on_done: OnDone = Box::new(move |ok, cx: &mut App| {
+        reread(cx);
+        if ok {
+            offer_resume(cx);
+        }
+    });
     start_with(cx, title, move |t| {
         noted.note(job.kind, &job.sources, &job.dest);
         t.limit.store(limit, Ordering::Relaxed);
-        rf_win::fastcopy::resume(&job.journal, t)
+        t.record_replacements.store(true, Ordering::Relaxed);
+        let result = rf_win::fastcopy::resume(&job.journal, t.clone());
+        let replacements = std::mem::take(&mut *t.replacements.lock().unwrap());
+        if t.unrecorded_replace.load(Ordering::Relaxed) {
+            crate::undo::push(crate::undo::UndoOp::UnrecoverableTransfer);
+        } else if !replacements.is_empty() {
+            let pairs = t.results.lock().unwrap().clone();
+            crate::undo::transfers(job.kind, pairs, replacements);
+        }
+        result
     }, Some(on_done));
 }
 

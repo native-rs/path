@@ -25,7 +25,7 @@
 //! Blocking: call from a worker thread.
 
 use std::cell::Cell;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::{Mutex, OnceLock};
@@ -116,6 +116,8 @@ struct Job {
     op: Op,
     /// The destination exists and is to be replaced.
     replace: bool,
+    /// A partial copy from an earlier run may be at the destination of a new file.
+    overwrite_partial: bool,
     /// A restartable copy cut off earlier: carry it on where it stopped.
     resume: bool,
 }
@@ -220,7 +222,7 @@ impl Plan {
         match there {
             None if rename => {
                 self.taken.insert(key(dst));
-                self.jobs.push(Job { src: src.into(), dst: dst.into(), size: RENAME_WEIGHT, op: Op::Rename, replace: false, resume: false });
+                self.jobs.push(Job { src: src.into(), dst: dst.into(), size: RENAME_WEIGHT, op: Op::Rename, replace: false, overwrite_partial: false, resume: false });
                 self.undo.push((src.into(), dst.into()));
             }
             None if meta.is_dir() => {
@@ -229,7 +231,7 @@ impl Plan {
             }
             None => {
                 self.taken.insert(key(dst));
-                self.jobs.push(Job { src: src.into(), dst: dst.into(), size: meta.len(), op: Op::Copy, replace: false, resume: false });
+                self.jobs.push(Job { src: src.into(), dst: dst.into(), size: meta.len(), op: Op::Copy, replace: false, overwrite_partial: false, resume: false });
                 self.undo.push((src.into(), dst.into()));
             }
             // folder onto folder: merge, item by item
@@ -263,7 +265,7 @@ impl Plan {
                     check_tree(src)?;
                 }
                 let size = if rename { RENAME_WEIGHT } else { meta.len() };
-                self.conflicts.push((c, Job { src: src.into(), dst: dst.into(), size, op: if rename { Op::Rename } else { Op::Copy }, replace: false, resume: false }));
+                self.conflicts.push((c, Job { src: src.into(), dst: dst.into(), size, op: if rename { Op::Rename } else { Op::Copy }, replace: false, overwrite_partial: false, resume: false }));
             }
         }
         Ok(())
@@ -288,7 +290,7 @@ impl Plan {
                     self.new_dirs.push((a.clone(), b.clone()));
                     stack.push((a, b));
                 } else {
-                    self.jobs.push(Job { src: a, dst: b, size: m.len(), op: Op::Copy, replace: false, resume: false });
+                    self.jobs.push(Job { src: a, dst: b, size: m.len(), op: Op::Copy, replace: false, overwrite_partial: false, resume: false });
                 }
             }
         }
@@ -616,21 +618,25 @@ fn drop_wsl_zone(dst: &Path) {
     }
 }
 
-/// One job; `Err` = leave it to the shell.
-fn run_job(j: &Job, run: &Run) -> anyhow::Result<()> {
-    let r = run_job_inner(j, run);
+fn run_job(j: &Job, run: &Run, journal: Option<(&Jr, usize)>) -> anyhow::Result<()> {
+    let r = run_job_inner(j, run, journal);
     if r.is_ok() && j.op == Op::Copy {
         drop_wsl_zone(&j.dst);
     }
     r
 }
 
-fn publish_job(j: &Job, incoming: &Path, run: &Run) -> anyhow::Result<()> {
+fn publish_job(j: &Job, incoming: &Path, run: &Run, journal: Option<(&Jr, usize)>) -> anyhow::Result<()> {
     if j.replace && run.tracker.record_replacements.load(Ordering::Relaxed) {
-        let history = crate::replace_history::Replacement::commit(&j.src, incoming, &j.dst)?;
+        let history = crate::replace_history::Replacement::commit(&j.src, incoming, &j.dst, |prepared| {
+            if let Some((journal, index)) = journal {
+                journal.prepare_replacement(index, prepared)?;
+            }
+            Ok(())
+        })?;
         run.tracker.replacements.lock().unwrap().push(history);
     } else {
-        move_into_place(incoming, &j.dst, j.replace)?;
+        move_into_place(incoming, &j.dst, j.replace || j.overwrite_partial)?;
         if j.replace {
             run.tracker.unrecorded_replace.store(true, Ordering::Relaxed);
         }
@@ -638,21 +644,21 @@ fn publish_job(j: &Job, incoming: &Path, run: &Run) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn run_job_inner(j: &Job, run: &Run) -> anyhow::Result<()> {
+fn run_job_inner(j: &Job, run: &Run, journal: Option<(&Jr, usize)>) -> anyhow::Result<()> {
     match j.op {
         Op::Rename => {
-            let r = publish_job(j, &j.src, run);
+            let r = publish_job(j, &j.src, run, journal);
             run.add(j.size, Some(&j.src));
             r
         }
-        Op::Copy if j.replace => {
+        Op::Copy if j.replace || j.overwrite_partial => {
             let tmp = part_name(&j.dst, &run.tag);
             if run.restartable && !j.resume {
                 let _ = std::fs::remove_file(&tmp);
             }
             copy_or_resume(j, &tmp, run)?;
             drop_wsl_zone(&tmp);
-            publish_job(j, &tmp, run).inspect_err(|_| {
+            publish_job(j, &tmp, run, journal).inspect_err(|_| {
                 let _ = std::fs::remove_file(&tmp);
             })
         }
@@ -670,6 +676,7 @@ pub struct Outcome {
     /// Top-level sources the shell should transfer whole.
     pub whole: Vec<PathBuf>,
     replacement_error: Option<anyhow::Error>,
+    recovery_needed: bool,
     copied: Vec<(PathBuf, PathBuf)>,
     src_dirs: Vec<PathBuf>,
     cancelled: bool,
@@ -745,6 +752,7 @@ fn run_jobs(mut p: Plan, tracker: &Tracker, threads: usize, journal: Option<(&Jr
     let next = AtomicUsize::new(0);
     let failed = Mutex::new(Vec::new());
     let replacement_error = Mutex::new(None);
+    let recovery_needed = std::sync::atomic::AtomicBool::new(false);
     let done = Mutex::new(Vec::new());
     std::thread::scope(|s| {
         for _ in 0..threads.clamp(1, jobs.len().max(1)) {
@@ -756,7 +764,8 @@ fn run_jobs(mut p: Plan, tracker: &Tracker, threads: usize, journal: Option<(&Jr
                     }
                     let i = next.fetch_add(1, Ordering::Relaxed);
                     let Some(j) = jobs.get(i) else { return };
-                    match run_job(j, &run) {
+                    let record = journal.as_ref().map(|(jr, indices)| (*jr, indices[i]));
+                    match run_job(j, &run, record) {
                         Ok(()) => {
                             done.lock().unwrap().push(i);
                             if let Some((jr, ix)) = &journal {
@@ -764,6 +773,9 @@ fn run_jobs(mut p: Plan, tracker: &Tracker, threads: usize, journal: Option<(&Jr
                             }
                         }
                         Err(e) => {
+                            if e.downcast_ref::<crate::replace_history::PendingRestore>().is_some() {
+                                recovery_needed.store(true, Ordering::Relaxed);
+                            }
                             if !run.cancelled() {
                                 if j.replace && tracker.record_replacements.load(Ordering::Relaxed) {
                                     // A shell retry would discard the backup required by the history.
@@ -822,7 +834,10 @@ fn run_jobs(mut p: Plan, tracker: &Tracker, threads: usize, journal: Option<(&Jr
         .collect();
     let mut copied = already;
     copied.extend(done_indices.into_iter().filter(|&i| jobs[i].op == Op::Copy).map(|i| (jobs[i].src.clone(), jobs[i].dst.clone())));
-    Outcome { undo, failed, whole: p.whole, replacement_error: replacement_error.into_inner().unwrap(), copied, src_dirs: p.src_dirs, cancelled }
+    Outcome {
+        undo, failed, whole: p.whole, replacement_error: replacement_error.into_inner().unwrap(),
+        recovery_needed: recovery_needed.load(Ordering::Relaxed), copied, src_dirs: p.src_dirs, cancelled,
+    }
 }
 
 /// Tells the shell once about each folder a transfer changed: the sources' folders, then the destination. Once per folder, not per
@@ -960,24 +975,36 @@ pub fn transfer(kind: Transfer, sources: &[PathBuf], dest_dir: &Path, tracker: A
     if !here.is_empty() {
         // one thread: renames into one folder from several threads at once wait on each other in NTFS (2,000 files from a folder
         // of 50,000 into its subfolder: 42.7 s on 4 threads, 0.59 s on 1, where a plain loop of renames takes 0.61 s)
-        let (out, jr) = execute(Transfer::Move, &here, dest_dir, &tracker, 1, true);
-        let r = finish(Transfer::Move, &here, dest_dir, &tracker, out);
-        if let Some(j) = jr {
-            j.close();
-        }
-        ok &= r?;
+        ok &= execute_tracked(Transfer::Move, &here, dest_dir, &tracker, 1, true)?;
     }
     if !there.is_empty() && !tracker.cancel.load(Ordering::Relaxed) {
         let threads = threads_for(&there, dest_dir);
-        let (out, jr) = execute(kind, &there, dest_dir, &tracker, threads, false);
-        let r = finish(kind, &there, dest_dir, &tracker, out);
-        if let Some(j) = jr {
-            j.close();
-        }
-        ok &= r?;
+        ok &= execute_tracked(kind, &there, dest_dir, &tracker, threads, false)?;
     }
     notify_folders(sources.iter().filter_map(|s| s.parent()), dest_dir);
     Ok(ok && !tracker.cancel.load(Ordering::Relaxed))
+}
+
+fn execute_tracked(kind: Transfer, sources: &[PathBuf], dest: &Path, tracker: &Arc<Tracker>, threads: usize, rename: bool) -> anyhow::Result<bool> {
+    let first = tracker.replacements.lock().unwrap().len();
+    let (out, journal) = execute(kind, sources, dest, tracker, threads, rename);
+    let recovery_needed = out.recovery_needed;
+    let result = finish(kind, sources, dest, tracker, out);
+    if let Some(journal) = journal {
+        if recovery_needed {
+            hold_replacements(tracker, first);
+        } else {
+            journal.close();
+        }
+    }
+    result
+}
+
+fn hold_replacements(tracker: &Tracker, first: usize) {
+    tracker.unrecorded_replace.store(true, Ordering::Relaxed);
+    for history in tracker.replacements.lock().unwrap().drain(first..) {
+        history.leave_for_recovery();
+    }
 }
 
 /// After our engine: the shell for the leftovers, verification, and for moves the removal of
@@ -1106,6 +1133,15 @@ struct Jr {
 }
 
 impl Jr {
+    fn prepare_replacement(&self, index: usize, prepared: &crate::replace_history::Prepared) -> anyhow::Result<()> {
+        let record = serde_json::to_string(prepared)?;
+        let mut writer = self.w.lock().unwrap();
+        writer.0.record(&["R", &index.to_string(), &record])?;
+        writer.0.sync()?;
+        writer.1 = Instant::now();
+        Ok(())
+    }
+
     fn done(&self, index: usize) {
         let mut g = self.w.lock().unwrap();
         let _ = g.0.record(&["F", &index.to_string()]);
@@ -1230,38 +1266,88 @@ pub fn interrupted() -> Vec<Interrupted> {
     out
 }
 
-/// Forget an interrupted job (what it copied stays).
-pub fn discard(journal: &Path) {
-    let _ = std::fs::remove_file(journal);
+fn planned_jobs(records: &[Vec<String>]) -> Vec<Job> {
+    records.iter().filter_map(|r| match r.as_slice() {
+        [tag, op, replace, size, src, dst] if tag == "J" => Some(Job {
+            op: if op == "r" { Op::Rename } else { Op::Copy },
+            replace: replace == "1",
+            size: size.parse().unwrap_or(0),
+            src: src.into(),
+            dst: dst.into(),
+            resume: false,
+            overwrite_partial: false,
+        }),
+        _ => None,
+    }).collect()
+}
+
+fn reconcile_replacements(
+    records: &[Vec<String>],
+    jobs: &[Job],
+) -> anyhow::Result<BTreeMap<usize, Option<crate::replace_history::Replacement>>> {
+    let mut prepared = BTreeMap::new();
+    for record in records.iter().filter(|record| record[0] == "R") {
+        let [_, index, state] = record.as_slice() else {
+            return Err(std::io::Error::from(std::io::ErrorKind::InvalidData).into());
+        };
+        prepared.insert(index.parse::<usize>()?, state.as_str());
+    }
+    let mut recovered = BTreeMap::new();
+    for (index, state) in prepared {
+        let job = jobs.get(index).filter(|job| job.replace).ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidData))?;
+        let history = crate::replace_history::Replacement::recover(&job.src, &job.dst, serde_json::from_str(state)?)?;
+        recovered.insert(index, history);
+    }
+    Ok(recovered)
+}
+
+/// Discard the unfinished work. Restore files that were displaced but never replaced,
+/// and hand completed replacements to the undo history.
+pub fn discard(journal: &Path) -> anyhow::Result<Vec<(Transfer, crate::replace_history::Replacement)>> {
+    let writer = crate::journal::Writer::append(journal)?;
+    let mut completed = Vec::new();
+    if let Some(l) = load(journal) {
+        let jobs = planned_jobs(&l.records);
+        for (index, history) in reconcile_replacements(&l.records, &jobs)? {
+            let Some(history) = history else { continue };
+            let job = &jobs[index];
+            let kind = if l.info.kind == Transfer::Move && (job.op == Op::Rename || !job.src.try_exists()?) {
+                Transfer::Move
+            } else {
+                Transfer::Copy
+            };
+            completed.push((kind, history));
+        }
+    }
+    drop(writer);
+    std::fs::remove_file(journal)?;
+    for (_, history) in &completed {
+        history.release_from_journal();
+    }
+    Ok(completed)
 }
 
 /// Carries an interrupted job on with its original plan: no conflict is asked again. A file is
-/// skipped only when the journal says it finished (and its copy is checked in `finish` for every
-/// file, skipped or not). Anything else at a destination is a partial copy from the cut, and is
-/// replaced (through a temporary name, as always). Moves delete sources only after the check.
+/// skipped when it finished or when its recorded identities confirm it was published.
+/// Moves delete copied sources only after the check.
 pub fn resume(journal: &Path, tracker: Arc<Tracker>) -> anyhow::Result<bool> {
+    let first = tracker.replacements.lock().unwrap().len();
     let Some(l) = load(journal) else {
-        discard(journal);
+        if !crate::journal::in_use(journal) {
+            let _ = std::fs::remove_file(journal);
+        }
         return Ok(true);
     };
     let tag = journal.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let mut p = Plan::default();
     let mut finished: HashSet<usize> = HashSet::new();
-    let mut jobs: Vec<Job> = Vec::new();
+    let jobs = planned_jobs(&l.records);
     for r in &l.records {
         match (r[0].as_str(), r.len()) {
             ("D", 2) => p.dirs.push(PathBuf::from(&r[1])),
             ("N", 3) => p.new_dirs.push((PathBuf::from(&r[1]), PathBuf::from(&r[2]))),
             ("S", 2) => p.src_dirs.push(PathBuf::from(&r[1])),
             ("W", 2) => p.whole.push(PathBuf::from(&r[1])),
-            ("J", 6) => jobs.push(Job {
-                op: if r[1] == "r" { Op::Rename } else { Op::Copy },
-                replace: r[2] == "1",
-                size: r[3].parse().unwrap_or(0),
-                src: PathBuf::from(&r[4]),
-                dst: PathBuf::from(&r[5]),
-                resume: false,
-            }),
             ("F", 2) => {
                 if let Ok(i) = r[1].parse() {
                     finished.insert(i);
@@ -1270,11 +1356,27 @@ pub fn resume(journal: &Path, tracker: Arc<Tracker>) -> anyhow::Result<bool> {
             _ => {}
         }
     }
+    // Drop a torn tail and acquire the writer before touching any of the paths.
+    let w = crate::journal::rewrite(journal, &l.records)?;
+    let jr = Jr { w: Mutex::new((w, Instant::now())), path: journal.to_path_buf() };
+    let recovered = reconcile_replacements(&l.records, &jobs)?;
+    if !recovered.is_empty() {
+        tracker.record_replacements.store(true, Ordering::Relaxed);
+    }
     let mut already = Vec::new();
+    let mut recovered_pairs = Vec::new();
     let mut index = Vec::new();
     for (i, mut j) in jobs.into_iter().enumerate() {
         let src_there = std::fs::symlink_metadata(&j.src).is_ok();
         let dst_there = std::fs::symlink_metadata(&j.dst).is_ok();
+        let recovery = recovered.get(&i);
+        if recovery.is_some_and(Option::is_some) {
+            if j.op == Op::Copy && src_there {
+                already.push((j.src.clone(), j.dst.clone()));
+            }
+            recovered_pairs.push((j.src, j.dst));
+            continue;
+        }
         match j.op {
             Op::Rename => {
                 if !src_there {
@@ -1287,7 +1389,7 @@ pub fn resume(journal: &Path, tracker: Arc<Tracker>) -> anyhow::Result<bool> {
                     let _ = std::fs::remove_file(&tmp);
                     continue; // a move that already deleted it: its copy checked out then
                 }
-                if dst_there && finished.contains(&i) {
+                if dst_there && finished.contains(&i) && recovery.is_none() {
                     let _ = std::fs::remove_file(&tmp);
                     already.push((j.src.clone(), j.dst.clone()));
                     continue;
@@ -1298,9 +1400,12 @@ pub fn resume(journal: &Path, tracker: Arc<Tracker>) -> anyhow::Result<bool> {
                 } else {
                     let _ = std::fs::remove_file(&tmp);
                     // Replace a partial copy or the file the plan already meant to replace.
-                    j.replace = j.replace || dst_there;
+                    j.overwrite_partial = dst_there && !j.replace;
                 }
             }
+        }
+        if j.replace && tracker.record_replacements.load(Ordering::Relaxed) {
+            p.undo.push((j.src.clone(), j.dst.clone()));
         }
         index.push(i);
         p.jobs.push(j);
@@ -1312,16 +1417,22 @@ pub fn resume(journal: &Path, tracker: Arc<Tracker>) -> anyhow::Result<bool> {
             }
         }
     }
-    // a clean journal (no torn tail) to go on recording into
-    let w = crate::journal::rewrite(journal, &l.records)?;
-    let jr = Jr { w: Mutex::new((w, Instant::now())), path: journal.to_path_buf() };
     tracker.set_verify(l.info.verify);
     let threads = if l.rename { 4 } else { threads_for(&l.info.sources, &l.info.dest) };
-    let out = run_jobs(p, &tracker, threads, Some((&jr, index)), already);
+    let mut out = run_jobs(p, &tracker, threads, Some((&jr, index)), already);
+    out.undo.extend(recovered_pairs);
+    let recovery_needed = out.recovery_needed;
     let kind = if l.rename { Transfer::Move } else { l.info.kind };
     let r = finish(kind, &l.info.sources, &l.info.dest, &tracker, out);
-    // done, failed or cancelled by the user: either way nothing is left to resume
-    jr.close();
+    if !recovery_needed {
+        jr.close();
+        for history in recovered.into_values().flatten() {
+            history.release_from_journal();
+            tracker.replacements.lock().unwrap().push(history);
+        }
+    } else {
+        hold_replacements(&tracker, first);
+    }
     notify_folders(l.info.sources.iter().filter_map(|s| s.parent()), &l.info.dest);
     r
 }
@@ -1675,7 +1786,7 @@ mod tests {
         let run = Run { tracker: &t, tag: tag.clone(), restartable: true, total: 1, done: AtomicU64::new(0), cancel: AtomicI32::new(0), clock: Mutex::new((Instant::now(), 0)), last_report: Mutex::new(Instant::now()) };
         let n = p.jobs.len();
         for (i, j) in p.jobs.iter().enumerate().take(n / 3) {
-            run_job(j, &run).unwrap();
+            run_job(j, &run, None).unwrap();
             if i % 4 != 0 {
                 jr.done(i); // every 4th finished file's record is lost
             }
@@ -2007,7 +2118,7 @@ mod tests {
             .share_mode((FILE_SHARE_READ | FILE_SHARE_WRITE).0)
             .open(&from)
             .unwrap();
-        assert!(crate::replace_history::Replacement::commit(&from, &from, &to).is_err());
+        assert!(crate::replace_history::Replacement::commit(&from, &from, &to, |_| Ok(())).is_err());
         assert_eq!(std::fs::read(&from).unwrap(), b"incoming");
         assert_eq!(std::fs::read(&to).unwrap(), b"previous");
         assert_eq!(std::fs::read_dir(&b).unwrap().count(), 2);
@@ -2277,7 +2388,7 @@ mod tests {
 
     #[test]
     fn order_spreads_small_files_over_folders() {
-        let j = |d: &str, f: &str, size: u64| Job { src: PathBuf::from(format!("s/{d}/{f}")), dst: PathBuf::from(format!("d/{d}/{f}")), size, op: Op::Copy, replace: false, resume: false };
+        let j = |d: &str, f: &str, size: u64| Job { src: PathBuf::from(format!("s/{d}/{f}")), dst: PathBuf::from(format!("d/{d}/{f}")), size, op: Op::Copy, replace: false, overwrite_partial: false, resume: false };
         let jobs = vec![j("a", "1", 10), j("a", "2", 10), j("a", "3", 10), j("b", "1", 10), j("b", "2", 10), j("c", "big", 100 << 20)];
         let order: Vec<String> = order(jobs).iter().map(|j| j.dst.to_string_lossy().replace('\\', "/")).collect();
         assert_eq!(order, ["d/c/big", "d/a/1", "d/b/1", "d/a/2", "d/b/2", "d/a/3"]);
@@ -2362,6 +2473,7 @@ mod tests {
             failed: vec![(src.join("locked.txt"), dst.clone())],
             whole: vec![src.join("tree")],
             replacement_error: None,
+            recovery_needed: false,
             copied: vec![pair],
             src_dirs: Vec::new(),
             cancelled: false,
@@ -2428,47 +2540,55 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    struct InterruptedReplacement {
+        root: PathBuf,
+        src: PathBuf,
+        dst: PathBuf,
+        journal: PathBuf,
+        archived: PathBuf,
+    }
+
+    fn interrupted_replacement(name: &str, kind: Transfer, published: bool) -> InterruptedReplacement {
+        let root = base(name);
+        let destination = root.join("destination");
+        std::fs::create_dir(&destination).unwrap();
+        let src = root.join("report.txt");
+        let dst = destination.join("report.txt");
+        std::fs::write(&src, b"incoming data").unwrap();
+        std::fs::write(&dst, b"previous data").unwrap();
+        set_journal_dir(std::env::temp_dir().join("rf-journals-test"));
+        let rename = kind == Transfer::Move;
+        let mut p = plan(std::slice::from_ref(&src), &destination, rename);
+        p.resolve(&[Resolve::Replace]);
+        let jr = journal_start(kind, rename, Verify::Full, std::slice::from_ref(&src), &destination, &p).unwrap();
+        let journal = jr.path.clone();
+        let incoming = if rename {
+            src.clone()
+        } else {
+            let name = part_name(&dst, jr.path.file_stem().unwrap().to_str().unwrap());
+            std::fs::copy(&src, &name).unwrap();
+            let source_time = std::fs::metadata(&src).unwrap().modified().unwrap();
+            std::fs::File::options().write(true).open(&name).unwrap().set_modified(source_time).unwrap();
+            name
+        };
+        let saved = crate::replace_history::Replacement::prepare(&src, &incoming, &dst).unwrap();
+        jr.prepare_replacement(0, &saved.prepared()).unwrap();
+        let archived = saved.previous();
+        crate::fileops::rename_no_replace(&dst, &archived).unwrap();
+        if published {
+            crate::fileops::rename_no_replace(&incoming, &dst).unwrap();
+        }
+        // Skip Drop to model a process dying before its finished-file record.
+        std::mem::forget(saved);
+        InterruptedReplacement { root, src, dst, journal, archived }
+    }
+
     #[test]
     fn resume_reconciles_replacement_before_and_after_publication() {
         for kind in [Transfer::Copy, Transfer::Move] {
             for published in [false, true] {
-                let b = base("replace-interrupted");
-                let destination = b.join("destination");
-                std::fs::create_dir(&destination).unwrap();
-                let src = b.join("report.txt");
-                let dst = destination.join("report.txt");
-                std::fs::write(&src, b"incoming data").unwrap();
-                std::fs::write(&dst, b"previous data").unwrap();
-                set_journal_dir(std::env::temp_dir().join("rf-journals-test"));
-                let rename = kind == Transfer::Move;
-                let mut p = plan(std::slice::from_ref(&src), &destination, rename);
-                p.resolve(&[Resolve::Replace]);
-                let jr = journal_start(kind, rename, Verify::Full, std::slice::from_ref(&src), &destination, &p).unwrap();
-                let journal = jr.path.clone();
-                let incoming = if rename {
-                    src.clone()
-                } else {
-                    let name = part_name(&dst, jr.path.file_stem().unwrap().to_str().unwrap());
-                    std::fs::copy(&src, &name).unwrap();
-                    let source_time = std::fs::metadata(&src).unwrap().modified().unwrap();
-                    std::fs::File::options().write(true).open(&name).unwrap().set_modified(source_time).unwrap();
-                    name
-                };
-                let saved = crate::replace_history::Replacement::prepare(&src, &incoming, &dst).unwrap();
-                let record = serde_json::to_string(&saved.prepared()).unwrap();
-                jr.w.lock().unwrap().0.record(&["R", "0", &record]).unwrap();
-                jr.sync();
-                crate::fileops::rename_no_replace(&dst, &saved.previous()).unwrap();
-                if published {
-                    crate::fileops::rename_no_replace(&incoming, &dst).unwrap();
-                }
-                let archived_path = saved.previous();
-                // Skip Drop to model a process dying before its finished-file record.
-                std::mem::forget(saved);
-                drop(jr);
-
+                let InterruptedReplacement { root, src, dst, journal, archived } = interrupted_replacement("replace-interrupted", kind, published);
                 let t = Arc::new(tracker());
-                t.record_replacements.store(true, Ordering::Relaxed);
                 assert!(resume(&journal, t.clone()).unwrap());
                 assert_eq!(std::fs::read(&dst).unwrap(), b"incoming data");
                 assert_eq!(src.exists(), kind == Transfer::Copy);
@@ -2479,10 +2599,66 @@ mod tests {
                 assert_eq!(std::fs::read(&src).unwrap(), b"incoming data");
                 drop(history);
                 assert!(!journal.exists());
-                assert!(!archived_path.exists());
-                std::fs::remove_dir_all(&b).unwrap();
+                assert!(!archived.exists());
+                std::fs::remove_dir_all(&root).unwrap();
             }
         }
+    }
+
+    #[test]
+    fn discard_leaves_an_unrelated_occupant_and_restores_when_the_path_is_free() {
+        let InterruptedReplacement { root, src, dst, journal, archived } =
+            interrupted_replacement("discard-replacement", Transfer::Move, false);
+        std::fs::write(&dst, b"unrelated file").unwrap();
+        assert!(resume(&journal, Arc::new(tracker())).is_err());
+        assert!(discard(&journal).is_err());
+        assert!(journal.exists());
+        assert_eq!(std::fs::read(&dst).unwrap(), b"unrelated file");
+        assert_eq!(std::fs::read(&archived).unwrap(), b"previous data");
+        assert_eq!(std::fs::read(&src).unwrap(), b"incoming data");
+        std::fs::remove_file(&dst).unwrap();
+        assert!(discard(&journal).unwrap().is_empty());
+        assert_eq!(std::fs::read(&dst).unwrap(), b"previous data");
+        assert!(!journal.exists());
+        assert!(!archived.exists());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn discard_keeps_an_already_published_replacement_in_undo_history() {
+        let InterruptedReplacement { root, src, dst, journal, archived } =
+            interrupted_replacement("discard-published", Transfer::Move, true);
+        let completed = discard(&journal).unwrap();
+        assert_eq!(completed.len(), 1);
+        let (kind, replacement) = &completed[0];
+        assert_eq!(*kind, Transfer::Move);
+        assert_eq!(std::fs::read(&dst).unwrap(), b"incoming data");
+        assert!(replacement.replay(*kind, true, &tracker()).unwrap());
+        assert_eq!(std::fs::read(&dst).unwrap(), b"previous data");
+        assert_eq!(std::fs::read(&src).unwrap(), b"incoming data");
+        drop(completed);
+        assert!(!journal.exists());
+        assert!(!archived.exists());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn cancelling_resume_keeps_an_already_published_replacement_in_undo_history() {
+        let InterruptedReplacement { root, src, dst, journal, archived } =
+            interrupted_replacement("cancel-published-replacement", Transfer::Move, true);
+        let t = Arc::new(tracker());
+        t.cancel.store(true, Ordering::Relaxed);
+        assert!(!resume(&journal, t.clone()).unwrap());
+        assert_eq!(&*t.results.lock().unwrap(), &[(src.clone(), dst.clone())]);
+        let saved = std::mem::take(&mut *t.replacements.lock().unwrap());
+        assert_eq!(saved.len(), 1);
+        assert!(saved[0].replay(Transfer::Move, true, &tracker()).unwrap());
+        assert_eq!(std::fs::read(&dst).unwrap(), b"previous data");
+        assert_eq!(std::fs::read(&src).unwrap(), b"incoming data");
+        drop(saved);
+        assert!(!journal.exists());
+        assert!(!archived.exists());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
