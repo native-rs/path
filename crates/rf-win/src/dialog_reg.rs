@@ -146,6 +146,60 @@ mod tests {
     use super::*;
 
     #[test]
+    fn enable_upgrade_and_disable_keep_the_two_registry_views_separate() {
+        use windows::Win32::System::Registry::{KEY_WOW64_32KEY, KEY_WOW64_64KEY};
+        // Descendants of this private fixture key are redirected just like a real COM class.
+        let root = format!(r"{CLASSES}\CLSID\PathDialogTestViews-{}", std::process::id());
+        let base = std::env::temp_dir().join(format!("path-dialog-test-views-{}", std::process::id()));
+        let make = |arch: &str| {
+            let dir = base.join(arch);
+            std::fs::create_dir_all(&dir).unwrap();
+            let dll = dir.join(DLL_NAME);
+            std::fs::write(&dll, b"test fixture").unwrap();
+            dll.to_string_lossy().into_owned()
+        };
+        let native = make("x64");
+        let x86 = make("x86");
+        let native_update = make("x64-update");
+        let read = |clsid: &str, access| {
+            CURRENT_USER.options().read().access(access).open(server_key(&root, clsid)).and_then(|key| key.get_string("")).ok()
+        };
+
+        enable(&native, None, &root).unwrap();
+        assert_eq!(read(CLSIDS[0], KEY_WOW64_64KEY.0), Some(native.clone()));
+        assert_eq!(read(CLSIDS[0], KEY_WOW64_32KEY.0), None);
+        assert!(point_to(&native_update, Some(&x86), &root));
+        for clsid in CLSIDS {
+            assert_eq!(read(clsid, KEY_WOW64_64KEY.0).as_deref(), Some(native_update.as_str()));
+            assert_eq!(read(clsid, KEY_WOW64_32KEY.0).as_deref(), Some(x86.as_str()));
+        }
+        assert!(!point_to(&native_update, Some(&x86), &root));
+        assert_eq!(registered_paths(&root).len(), 4);
+        disable(&root).unwrap();
+        assert!(registered_paths(&root).is_empty());
+
+        let other = r"C:\Other\file-dialog.dll";
+        let foreign = CURRENT_USER.options().read().write().create().access(KEY_WOW64_32KEY.0).open(server_key(&root, CLSIDS[1])).unwrap();
+        foreign.set_string("", other).unwrap();
+        assert!(enable(&native, Some(&x86), &root).is_err());
+        assert_eq!(read(CLSIDS[0], KEY_WOW64_64KEY.0), None);
+        enable(&native, None, &root).unwrap();
+        assert!(point_to(&native_update, Some(&x86), &root), "the native handler can update independently");
+        assert_eq!(read(CLSIDS[0], KEY_WOW64_64KEY.0).as_deref(), Some(native_update.as_str()));
+        assert_eq!(read(CLSIDS[0], KEY_WOW64_32KEY.0), None);
+        disable(&root).unwrap();
+        assert_eq!(foreign.get_string("").unwrap(), other);
+        drop(foreign);
+
+        let (parent, name) = root.rsplit_once('\\').unwrap();
+        for access in [KEY_WOW64_64KEY.0, KEY_WOW64_32KEY.0] {
+            let key = CURRENT_USER.options().read().write().access(access).open(parent).unwrap();
+            key.remove_tree(name).unwrap();
+        }
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
     fn enable_disable_heal_in_scratch_key() {
         let root = format!(r"Software\rustyfiles-dlg-test-{}\Classes", std::process::id());
         let dir = std::env::temp_dir().join(format!("rf-dlg-{}", std::process::id()));
