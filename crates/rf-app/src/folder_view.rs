@@ -644,6 +644,18 @@ enum Msg {
     Done(Result<usize, String>),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LoadMode {
+    Navigate,
+    Refresh,
+    Watch,
+}
+
+struct PendingListing {
+    entries: Vec<Entry>,
+    report_errors: bool,
+}
+
 /// The step a search is on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SearchStage {
@@ -1015,7 +1027,7 @@ pub struct FolderView {
     /// Counts the listings shown (every `load`): a click belongs to the listing it was made in.
     load_serial: u64,
     /// Entries of an in-flight background refresh (swapped in atomically when complete).
-    soft_pending: Option<Vec<Entry>>,
+    soft_pending: Option<PendingListing>,
     /// When Space opened Quick Look (a long press closes it again on release).
     space_hold: Option<Instant>,
     /// When the current soft reload (watcher) started (for the live trace).
@@ -1911,7 +1923,10 @@ impl FolderView {
         }
         // folders whose size was asked for are measured again, not forgotten
         let measured: Vec<PathBuf> = self.folder_sizes.keys().cloned().collect();
-        self.load(cx);
+        let keep_listing = !self.loading && !self.entries.is_empty() && self.error.is_none()
+            && matches!(self.location(), Location::Path(path)
+                if !rf_win::ftp::is_ftp(path) && crate::archive_view::split(path).is_none());
+        self.load_listing(if keep_listing { LoadMode::Refresh } else { LoadMode::Navigate }, cx);
         for p in measured {
             self.folder_size(p, cx);
         }
@@ -2061,6 +2076,10 @@ impl FolderView {
     }
 
     fn load(&mut self, cx: &mut Context<Self>) {
+        self.load_listing(LoadMode::Navigate, cx);
+    }
+
+    fn load_listing(&mut self, mode: LoadMode, cx: &mut Context<Self>) {
         // (another listing: a click made before it is not the first click of a double click in it)
         self.load_serial += 1;
         // every folder landed on (navigating, Back/Forward, a refresh) is remembered for the palette's folder search
@@ -2078,7 +2097,7 @@ impl FolderView {
         self._rename_sub = None;
         self.multi = None;
         self.renamed = None;
-        self.load_inner(false, cx);
+        self.load_inner(mode, cx);
         self.start_watch(cx);
         self.warm_labels(cx);
     }
@@ -2110,7 +2129,7 @@ impl FolderView {
         if self.git.is_some() {
             self.refresh_git_soon(cx);
         }
-        self.load_inner(true, cx);
+        self.load_inner(LoadMode::Watch, cx);
     }
 
     /// A transfer or a deletion is over. Read again when it changed what is shown here and no notice of that can be relied on: the folder is on a
@@ -2342,13 +2361,14 @@ impl FolderView {
         self.home_selected.clone()
     }
 
-    fn load_inner(&mut self, soft: bool, cx: &mut Context<Self>) {
+    fn load_inner(&mut self, mode: LoadMode, cx: &mut Context<Self>) {
+        let soft = mode != LoadMode::Navigate;
         self.cancel.store(true, Ordering::Relaxed);
         self.cancel = Arc::new(AtomicBool::new(false));
         self.generation += 1;
         self._load_task = None;
-        // a soft reload (watcher) keeps sizes and running walks; a real load starts over
-        if !soft {
+        // A watcher keeps sizes and running walks. F5 asks for fresh metadata while rows stay visible.
+        if mode != LoadMode::Watch {
             self.hover_detail_target = None;
             self.hover_detail_serial += 1;
             self.props_reset();
@@ -2361,7 +2381,9 @@ impl FolderView {
             }
         }
         if soft {
-            self.soft_pending = Some(Vec::new());
+            let report_errors = mode == LoadMode::Refresh
+                || self.soft_pending.as_ref().is_some_and(|pending| pending.report_errors);
+            self.soft_pending = Some(PendingListing { entries: Vec::new(), report_errors });
             self.soft_started = Instant::now();
         } else {
             self.soft_pending = None;
@@ -3050,11 +3072,20 @@ impl FolderView {
             match m {
                 Msg::View(v) => view = Some(v),
                 Msg::Batch(b) => {
-                    if let Some(p) = self.soft_pending.as_mut() {
-                        p.extend(b)
+                    if let Some(pending) = self.soft_pending.as_mut() {
+                        pending.entries.extend(b);
                     }
                 }
                 Msg::Hits(..) | Msg::Shell(..) | Msg::ShellKept(..) | Msg::ShellName(_) | Msg::ShellTrail(_) | Msg::Stage(_) => {}
+                Msg::Done(Err(error)) if self.soft_pending.as_ref().is_some_and(|pending| pending.report_errors) => {
+                    self.soft_pending = None;
+                    if error != "İptal edildi" {
+                        self.error = Some(error);
+                        self.offer_bitlocker_unlock(cx);
+                    }
+                    cx.notify();
+                    return;
+                }
                 Msg::Done(Err(e)) if e.contains("bulunamadı") => {
                     // The folder we are showing was deleted/renamed away: step up.
                     self.soft_pending = None;
@@ -3069,8 +3100,11 @@ impl FolderView {
         if !done {
             return;
         }
-        let Some(new_entries) = self.soft_pending.take() else { return };
-        self.swap_in(new_entries, view, None, cx);
+        let Some(pending) = self.soft_pending.take() else { return };
+        if pending.report_errors {
+            self.error = None;
+        }
+        self.swap_in(pending.entries, view, None, cx);
     }
 
     /// Changed entries read from the disk (the folder watcher): `found` is each changed name
@@ -3134,13 +3168,14 @@ impl FolderView {
         self.swap_in(fresh, None, sorted, cx);
     }
 
-    /// Puts a new listing of the same folder in place, keeping the selection, the cursor and a
-    /// rename by name. `sorted`: the new entries' sort order when already known.
+    /// Puts a new listing of the same folder in place, keeping the selection, cursor,
+    /// range anchor and rename by name. `sorted`: the new entries' sort order when already known.
     fn swap_in(&mut self, new_entries: Vec<Entry>, view: Option<View>, sorted: Option<Vec<u32>>, cx: &mut Context<Self>) {
         let (was_selected, applying) = (self.selected.len(), Instant::now());
         let selected_names: HashSet<Arc<str>> =
             self.selected.iter().map(|&i| self.entries[i as usize].name.clone()).collect();
         let cursor_name = self.cursor.and_then(|c| self.visible.get(c)).map(|&i| self.entries[i as usize].name.clone());
+        let anchor_name = self.anchor.and_then(|a| self.visible.get(a)).map(|&i| self.entries[i as usize].name.clone());
         let renaming_name = self.renaming.as_ref().map(|(i, _)| self.entries[*i as usize].name.clone());
         // (a grouping by a property keeps each file's group by name until the groups are made again)
         self.props_before_swap();
@@ -3183,6 +3218,7 @@ impl FolderView {
         self.cursor = cursor_name
             .and_then(|n| self.visible.iter().position(|&i| self.entries[i as usize].name == n))
             .or_else(|| old_cursor.filter(|_| !self.visible.is_empty()).map(|c| c.min(self.visible.len() - 1)));
+        self.anchor = anchor_name.and_then(|n| self.visible.iter().position(|&i| self.entries[i as usize].name == n).or(self.cursor));
         if let Some(n) = renaming_name {
             match self.entries.iter().position(|e| e.name == n) {
                 Some(i) => {
@@ -7070,21 +7106,26 @@ impl FolderView {
 
     /// The Name column is about a third of the list by default in the Explorer look; otherwise the other columns leave the spare room.
     fn name_fixed(&self, cx: &App) -> Option<f32> {
-        self.name_live.or_else(|| {
+        let preferred = self.name_live.or_else(|| {
             let w = self.col_prefs(cx).name_width;
             if w > 0 {
                 Some(f32::from(w))
             } else if !crate::themes::flat_chrome() && cx.global::<crate::settings::Settings>().windows_file_explorer_theme {
-                Some((f32::from(self.content_width) * 0.33).clamp(180., 480.))
+                Some((f32::from(self.content_width) * 0.33).clamp(auto_cols::AUTO_NAME_MIN, 480.))
             } else {
                 None
             }
-        })
+        });
+        let room = (f32::from(self.content_width) - 20. - self.gutter()).max(0.);
+        if room == 0. || preferred.unwrap_or(auto_cols::AUTO_NAME_MIN) <= room - auto_cols::SCROLLABLE_MIN {
+            return preferred;
+        }
+        auto_cols::fit_name(preferred, room, self.used_width(cx))
     }
 
     /// The Name column's width now, after its saved and live widths are considered.
     fn name_now(&self, cx: &App) -> f32 {
-        self.name_fixed(cx).unwrap_or_else(|| 180. + self.spare_width(cx))
+        self.name_fixed(cx).unwrap_or_else(|| auto_cols::AUTO_NAME_MIN + self.spare_width(cx))
     }
 
     /// Which Details columns show: the ones turned on that make sense here (git inside a
@@ -7264,7 +7305,7 @@ impl FolderView {
                 used += w[7 + i];
             }
         }
-        (f32::from(self.content_width) - self.name_fixed(cx).unwrap_or(180.) - 24. - self.gutter() - used).max(0.)
+        (f32::from(self.content_width) - self.name_fixed(cx).unwrap_or(auto_cols::AUTO_NAME_MIN) - 24. - self.gutter() - used).max(0.)
     }
 
     fn render_header(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -7385,7 +7426,7 @@ impl FolderView {
             .on_mouse_down(MouseButton::Right, cx.listener(|this, ev: &MouseDownEvent, window, cx| this.show_header_menu(ev.position, window, cx)))
             .child(
                 col("h-name", t!("Ad"), SortKey::Name, self.name_fixed(cx).map(px), false, cx)
-                    .when(self.name_fixed(cx).is_none(), |d| d.min_w(px(180.)))
+                    .when(self.name_fixed(cx).is_none(), |d| d.min_w(px(auto_cols::AUTO_NAME_MIN)))
                     .when(cx.global::<crate::settings::Settings>().windows_file_explorer_theme, |d| d.pl(px(38.)))
                     .relative()
                     .child(handle(NAME_COL, cx)),
@@ -7488,12 +7529,8 @@ impl FolderView {
         self.col_drag = None;
         let style = window.text_style();
         let size = style.font_size.to_pixels(window.rem_size());
-        // (the longest names by their letters: measuring every one of 100 000 would hold the frame)
-        let mut names: Vec<&str> = self.visible.iter().filter_map(|&i| self.entries.get(i as usize)).map(|e| e.name.as_ref()).collect();
-        names.sort_by_key(|n| std::cmp::Reverse(n.chars().count()));
-        let widest = names
-            .iter()
-            .take(400)
+        let names = self.visible.iter().filter_map(|&i| self.entries.get(i as usize)).map(|e| e.name.as_ref());
+        let widest = auto_cols::names_for_fit(names)
             .map(|n| f32::from(window.text_system().layout_line(n, size, &[style.to_run(n.len())], None).width))
             .fold(0., f32::max);
         let checkbox = if cx.global::<crate::settings::Settings>().show_checkboxes { 24. } else { 0. };

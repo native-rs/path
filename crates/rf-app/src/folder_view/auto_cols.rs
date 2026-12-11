@@ -20,7 +20,8 @@
 //! can give, not from the entries; the type column looks at the extensions of at most [`SCAN`] entries; the tag column asks the tag
 //! store for this folder's own items, and the Git column asks the status which states this folder's items have.
 
-use std::collections::HashSet;
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashSet};
 use std::sync::Arc;
 
 use gpui_kit::*;
@@ -51,6 +52,34 @@ const WIDEST: f32 = 300.;
 const SCAN: usize = 20_000;
 /// How many different extensions are measured one by one.
 const KINDS: usize = 48;
+
+pub(super) const AUTO_NAME_MIN: f32 = 180.;
+pub(super) const SCROLLABLE_MIN: f32 = 60.;
+
+/// Keeps the fixed Name column within the pane so the metadata viewport and its scrollbar have room.
+pub(super) fn fit_name(preferred: Option<f32>, room: f32, metadata: f32) -> Option<f32> {
+    let request = preferred.unwrap_or(AUTO_NAME_MIN);
+    let reserved = metadata.min(SCROLLABLE_MIN).min(room * 0.25);
+    let drawn = request.min(room - reserved);
+    (preferred.is_some() || drawn < request).then_some(drawn)
+}
+
+/// Candidates for fitting Name by text width. Ties keep the earlier rows, as a stable sort would.
+pub(super) fn names_for_fit<'a>(names: impl Iterator<Item = &'a str>) -> impl Iterator<Item = &'a str> {
+    const LIMIT: usize = 400;
+    let mut longest = BinaryHeap::with_capacity(LIMIT);
+    for (row, name) in names.enumerate() {
+        let candidate = (Reverse(name.chars().count()), row, name);
+        if longest.len() < LIMIT {
+            longest.push(candidate);
+        } else if let Some(mut shortest) = longest.peek_mut()
+            && candidate < *shortest
+        {
+            *shortest = candidate;
+        }
+    }
+    longest.into_iter().map(|(_, _, name)| name)
+}
 
 /// The width of an automatic column: for its widest text and for its heading, whichever needs more. `air`: the room towards the
 /// next column (none for a right-aligned column, whose text ends at the column's end). Pure.
@@ -231,7 +260,35 @@ impl FolderView {
 mod tests {
     use std::sync::Arc;
 
-    use super::{AIR, ARROW, AutoCols, KINDS, Kinds, NARROWEST, PAD, STOCK_W, WIDEST, automatic, fit, kept, kinds};
+    use super::{AIR, ARROW, AutoCols, KINDS, Kinds, NARROWEST, PAD, STOCK_W, WIDEST, automatic, fit, fit_name, kept, kinds, names_for_fit};
+
+    #[test]
+    fn a_wide_name_leaves_room_to_scroll_to_other_columns() {
+        let preference = Some(950.);
+        assert_eq!(fit_name(preference, 430., 270.), Some(370.));
+        assert_eq!(fit_name(preference, 240., 270.), Some(180.));
+        assert_eq!(fit_name(preference, 1100., 270.), preference);
+    }
+
+    #[test]
+    fn an_automatic_name_shrinks_in_a_narrow_pane() {
+        assert_eq!(fit_name(None, 200., 270.), Some(150.));
+        assert_eq!(fit_name(None, 320., 270.), None);
+        assert_eq!(fit_name(Some(950.), 200., 0.), Some(200.));
+        assert_eq!(fit_name(Some(950.), 200., 30.), Some(170.));
+    }
+
+    #[test]
+    fn fitting_measures_the_same_names_as_a_full_stable_sort() {
+        let names = (0..1000).map(|i| format!("{i:04}{}", "э".repeat(i % 13))).collect::<Vec<_>>();
+        let mut expected = names.iter().map(String::as_str).collect::<Vec<_>>();
+        expected.sort_by_key(|name| std::cmp::Reverse(name.chars().count()));
+        expected.truncate(400);
+        expected.sort_unstable();
+        let mut measured = names_for_fit(names.iter().map(String::as_str)).collect::<Vec<_>>();
+        measured.sort_unstable();
+        assert_eq!(measured, expected);
+    }
 
     #[test]
     fn the_stock_widths_are_the_settings_defaults() {
