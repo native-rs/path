@@ -408,6 +408,9 @@ pub struct Tracker {
     pub results: std::sync::Mutex<Vec<(PathBuf, PathBuf)>>,
     /// The transfer may have replaced an item whose previous contents are missing from its history.
     pub unrecorded_replace: AtomicBool,
+    /// File-manager transfers can retain the versions needed by the undo stack.
+    pub record_replacements: AtomicBool,
+    pub replacements: std::sync::Mutex<Vec<crate::replace_history::Replacement>>,
     /// The work waits while this is set: our engine in its own loops, the shell's engine in its progress sink (`Sink::check`).
     pub paused: Arc<AtomicBool>,
     /// Copy speed limit in bytes per second; 0 = none (our engine only).
@@ -473,6 +476,8 @@ impl Tracker {
             cancel,
             results: Default::default(),
             unrecorded_replace: Default::default(),
+            record_replacements: Default::default(),
+            replacements: Default::default(),
             paused: Default::default(),
             limit: Default::default(),
             verify: Default::default(),

@@ -555,6 +555,7 @@ fn save_and_quit(cx: &mut App) {
             rf_win::single_instance::send_to(&look::ipc::app_name(), &look::ipc::Msg::Quit.encode());
         }
         rf_win::indexer::stop();
+        undo::clear();
         let _ = tx.send(());
     });
     // (kept on the UI thread and before the process ends on purpose: the index must be at rest when the next process opens it, and

@@ -1132,6 +1132,7 @@ fn transfer_now(
         noted.note(kind, &sources, &dest);
         t.set_verify(verify);
         t.limit.store(limit, Ordering::Relaxed);
+        t.record_replacements.store(record, Ordering::Relaxed);
         // our engine (conflicts asked in one list); Windows' engine when it is turned off
         // (a phone's folder or an FTP server on either side: only Windows' engine reaches them)
         let r = if fast && !is_shell_name(&dest) && !sources.iter().any(|s| is_shell_name(s)) {
@@ -1160,7 +1161,7 @@ fn transfer_now(
                 crate::undo::push(crate::undo::UndoOp::UnrecoverableTransfer);
             } else if !pairs.is_empty() {
                 *marker.lock().unwrap() = pairs.first().map(|(_, made)| made.clone());
-                crate::undo::push(crate::undo::UndoOp::Transferred { kind, pairs });
+                crate::undo::transfers(kind, pairs, std::mem::take(&mut *t.replacements.lock().unwrap()));
             }
         }
         r

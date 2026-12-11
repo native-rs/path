@@ -2,11 +2,19 @@
 //! stack is not scriptable, so we record what each operation did and run the inverse.
 
 use crate::t;
-use std::{path::PathBuf, sync::{Arc, atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering}}};
+use std::{collections::HashMap, path::PathBuf, sync::{Arc, atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering}}};
 
 use gpui_kit::*;
 use parking_lot::Mutex;
 use rf_win::fileops::Transfer;
+use rf_win::replace_history::Replacement;
+
+#[derive(Debug, Clone)]
+pub struct TransferEntry {
+    source: PathBuf,
+    destination: PathBuf,
+    replacement: Option<Arc<Replacement>>,
+}
 
 #[derive(Debug, Clone)]
 pub enum UndoOp {
@@ -14,9 +22,8 @@ pub enum UndoOp {
     Created { path: PathBuf },
     /// Several items made by one command (the shortcuts of "Paste shortcut" or "Create shortcut"): one Ctrl+Z takes them all away.
     CreatedAll { paths: Vec<PathBuf> },
-    /// (source, result) pairs reported by the shell.
-    Transferred { kind: Transfer, pairs: Vec<(PathBuf, PathBuf)> },
-    /// Older entries can point to a path taken over by this transfer. Stop the history here until replacements have backups.
+    Transferred { kind: Transfer, entries: Vec<TransferEntry> },
+    /// An operation delegated to the shell can replace files without retaining their previous versions.
     UnrecoverableTransfer,
     /// (original path, path inside the Recycle Bin)
     Recycled { pairs: Vec<(PathBuf, PathBuf)> },
@@ -31,6 +38,31 @@ static REDO: Mutex<Vec<UndoOp>> = Mutex::new(Vec::new());
 static REPLAYING: AtomicBool = AtomicBool::new(false);
 static REVISION: AtomicU64 = AtomicU64::new(0);
 const MAX: usize = 50;
+
+pub fn transfers(kind: Transfer, pairs: Vec<(PathBuf, PathBuf)>, replacements: Vec<Replacement>) {
+    let mut versions: HashMap<_, _> = replacements
+        .into_iter()
+        .map(|r| ((r.source().to_path_buf(), r.destination().to_path_buf()), Arc::new(r)))
+        .collect();
+    let entries = pairs
+        .into_iter()
+        .map(|pair| {
+            let replacement = versions.remove(&pair);
+            let (source, destination) = pair;
+            TransferEntry { source, destination, replacement }
+        })
+        .collect();
+    push(UndoOp::Transferred { kind, entries });
+}
+
+pub fn clear() {
+    let mut redo = REDO.lock();
+    let mut stack = STACK.lock();
+    let archived = (std::mem::take(&mut *redo), std::mem::take(&mut *stack));
+    drop(stack);
+    drop(redo);
+    drop(archived);
+}
 
 /// Records a new user operation (a new operation drops whatever could be redone).
 pub fn push(op: UndoOp) {
@@ -92,7 +124,8 @@ pub fn last_made(path: &std::path::Path) -> bool {
 
 fn top_made(stack: &[UndoOp], path: &std::path::Path) -> bool {
     match stack.last() {
-        Some(UndoOp::Transferred { pairs, .. } | UndoOp::Recycled { pairs }) => pairs.iter().any(|(_, made)| made == path),
+        Some(UndoOp::Transferred { entries, .. }) => entries.iter().any(|entry| entry.destination == path),
+        Some(UndoOp::Recycled { pairs }) => pairs.iter().any(|(_, made)| made == path),
         _ => false,
     }
 }
@@ -100,12 +133,15 @@ fn top_made(stack: &[UndoOp], path: &std::path::Path) -> bool {
 #[cfg(test)]
 mod tests {
     // (not `use super::*`: the toolkit's glob brings an attribute named `test` that shadows the real one)
-    use super::{PathBuf, Transfer, UndoOp, top_made};
+    use super::{PathBuf, Transfer, TransferEntry, UndoOp, top_made};
 
     #[test]
     fn the_undo_button_of_a_card_needs_its_own_record_on_top_of_the_stack() {
         let made = PathBuf::from(r"C:\rf-test-card\made.bin");
-        let copy = UndoOp::Transferred { kind: Transfer::Copy, pairs: vec![(PathBuf::from(r"C:\rf-test-card\src.bin"), made.clone())] };
+        let copy = UndoOp::Transferred {
+            kind: Transfer::Copy,
+            entries: vec![TransferEntry { source: PathBuf::from(r"C:\rf-test-card\src.bin"), destination: made.clone(), replacement: None }],
+        };
         let bin = UndoOp::Recycled { pairs: vec![(PathBuf::from(r"C:\rf-test-card\gone.bin"), PathBuf::from(r"C:\$Recycle.Bin\S-1\$R123.bin"))] };
         assert!(!top_made(&[], &made), "an empty stack");
         assert!(top_made(&[copy.clone()], &made));
@@ -138,7 +174,12 @@ pub fn forget_organized(token: u64) -> bool {
 
 fn undo_op(op: UndoOp, cx: &mut App) {
     // creating an item can't be replayed (its contents may have changed), everything else can
-    if !matches!(op, UndoOp::Created { .. } | UndoOp::CreatedAll { .. } | UndoOp::Transferred { kind: Transfer::Move, .. } | UndoOp::UnrecoverableTransfer) {
+    let immediate = match &op {
+        UndoOp::Created { .. } | UndoOp::CreatedAll { .. } | UndoOp::UnrecoverableTransfer => false,
+        UndoOp::Transferred { kind, entries } => *kind == Transfer::Copy && entries.iter().all(|entry| entry.replacement.is_none()),
+        _ => true,
+    };
+    if immediate {
         REDO.lock().push(op.clone());
     }
     match op {
@@ -150,11 +191,11 @@ fn undo_op(op: UndoOp, cx: &mut App) {
         }
         UndoOp::Created { path } => crate::status_center::delete_ex(cx, vec![path], false, false),
         UndoOp::CreatedAll { paths } => crate::status_center::delete_ex(cx, paths, false, false),
-        UndoOp::Transferred { kind: Transfer::Copy, pairs } => {
-            crate::status_center::delete_ex(cx, pairs.into_iter().map(|(_, dst)| dst).collect(), false, false)
+        UndoOp::Transferred { entries, .. } if immediate => {
+            crate::status_center::delete_ex(cx, entries.into_iter().map(|entry| entry.destination).collect(), false, false)
         }
-        UndoOp::Transferred { kind: Transfer::Move, pairs } => {
-            replay_transfer(Transfer::Move, pairs, true, cx);
+        UndoOp::Transferred { kind, entries } => {
+            replay_transfer(kind, entries, true, cx);
         }
         UndoOp::UnrecoverableTransfer => {}
         UndoOp::Recycled { pairs } => {
@@ -204,8 +245,8 @@ pub fn redo(cx: &mut App) {
             });
         }
         UndoOp::Created { .. } | UndoOp::CreatedAll { .. } | UndoOp::UnrecoverableTransfer => {}
-        UndoOp::Transferred { kind, pairs } => {
-            replay_transfer(kind, pairs, false, cx);
+        UndoOp::Transferred { kind, entries } => {
+            replay_transfer(kind, entries, false, cx);
         }
         UndoOp::Recycled { pairs } => {
             crate::status_center::delete_ex(cx, pairs.into_iter().map(|(orig, _)| orig).collect(), false, false)
@@ -218,7 +259,7 @@ pub fn redo(cx: &mut App) {
     }
 }
 
-fn replay_transfer(kind: Transfer, pairs: Vec<(PathBuf, PathBuf)>, undoing: bool, cx: &mut App) {
+fn replay_transfer(kind: Transfer, mut entries: Vec<TransferEntry>, undoing: bool, cx: &mut App) {
     let title = match undoing {
         true => t!("Geri al"),
         false => t!("Yinele"),
@@ -231,9 +272,13 @@ fn replay_transfer(kind: Transfer, pairs: Vec<(PathBuf, PathBuf)>, undoing: bool
     let settings = cx.global::<crate::settings::Settings>();
     let verify = settings.copy_verify.engine();
     let limit = u64::from(settings.copy_speed_limit) << 20;
-    let pairs = Arc::new(pairs);
-    let entries = pairs.clone();
-    let history = pairs.clone();
+    if undoing {
+        entries.reverse();
+    }
+    let entries = Arc::new(entries);
+    let operations = entries.clone();
+    let history = entries.clone();
+    let fast_bin = settings.fast_recycle;
     let completed = Arc::new(AtomicUsize::new(0));
     let written = completed.clone();
     let revision = REVISION.load(Ordering::Relaxed);
@@ -241,9 +286,19 @@ fn replay_transfer(kind: Transfer, pairs: Vec<(PathBuf, PathBuf)>, undoing: bool
     let id = crate::status_center::start_with_id(cx, title, move |tracker| {
         tracker.set_verify(verify);
         tracker.limit.store(limit, Ordering::Relaxed);
-        for (src, dst) in entries.iter() {
-            let (from, to) = if undoing { (dst, src) } else { (src, dst) };
-            if !rf_win::fastcopy::replay_transfer(kind, from, to, &tracker)? {
+        for entry in operations.iter() {
+            let done = if let Some(replacement) = &entry.replacement {
+                replacement.replay(kind, undoing, &tracker)?
+            } else if undoing && kind == Transfer::Copy {
+                let paths = std::slice::from_ref(&entry.destination);
+                rf_win::preview_host::release_paths(paths, std::time::Duration::from_secs(2));
+                let rest = if fast_bin { rf_win::fastrecycle::recycle(paths, &tracker) } else { paths.to_vec() };
+                rest.is_empty() || rf_win::fileops::delete_tracked(&rest, false, tracker.clone())?
+            } else {
+                let (from, to) = if undoing { (&entry.destination, &entry.source) } else { (&entry.source, &entry.destination) };
+                rf_win::fastcopy::replay_transfer(kind, from, to, &tracker)?
+            };
+            if !done {
                 return Ok(false);
             }
             written.fetch_add(1, Ordering::Relaxed);
@@ -255,21 +310,25 @@ fn replay_transfer(kind: Transfer, pairs: Vec<(PathBuf, PathBuf)>, undoing: bool
     })));
     if id == 0 {
         // The worker is unavailable. The callback was dropped, so no work was started.
-        finish_replay(kind, Arc::unwrap_or_clone(pairs), undoing, 0, revision);
+        finish_replay(kind, Arc::unwrap_or_clone(entries), undoing, 0, revision);
     }
 }
 
-fn finish_replay(kind: Transfer, mut pairs: Vec<(PathBuf, PathBuf)>, undoing: bool, completed: usize, revision: u64) {
+fn finish_replay(kind: Transfer, mut entries: Vec<TransferEntry>, undoing: bool, completed: usize, revision: u64) {
     let mut redo = REDO.lock();
     if REVISION.load(Ordering::Relaxed) == revision {
         let mut stack = STACK.lock();
         let (original, opposite) = if undoing { (&mut *stack, &mut *redo) } else { (&mut *redo, &mut *stack) };
-        let remaining = pairs.split_off(completed);
-        if !remaining.is_empty() {
-            original.push(UndoOp::Transferred { kind, pairs: remaining });
+        let mut remaining = entries.split_off(completed);
+        if undoing {
+            entries.reverse();
+            remaining.reverse();
         }
-        if !pairs.is_empty() {
-            opposite.push(UndoOp::Transferred { kind, pairs });
+        if !remaining.is_empty() {
+            original.push(UndoOp::Transferred { kind, entries: remaining });
+        }
+        if !entries.is_empty() {
+            opposite.push(UndoOp::Transferred { kind, entries });
         }
     }
     REPLAYING.store(false, Ordering::Relaxed);

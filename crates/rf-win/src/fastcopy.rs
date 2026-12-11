@@ -141,25 +141,8 @@ struct Plan {
 
 /// Whether two paths are the same file or folder (volume serial and file index).
 fn same_file(a: &Path, b: &Path) -> bool {
-    use std::os::windows::fs::OpenOptionsExt;
-    use std::os::windows::io::AsRawHandle;
-    use windows::Win32::Foundation::HANDLE;
-    use windows::Win32::Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle};
-    // (std opens long paths and resolves `..`; no access rights needed, folders too)
-    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
-    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-    let id = |p: &Path| -> Option<(u32, u32, u32)> {
-        let f = std::fs::OpenOptions::new()
-            .access_mode(0)
-            .share_mode(7)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(p)
-            .ok()?;
-        let mut info = BY_HANDLE_FILE_INFORMATION::default();
-        unsafe { GetFileInformationByHandle(HANDLE(f.as_raw_handle()), &mut info) }.ok()?;
-        Some((info.dwVolumeSerialNumber, info.nFileIndexHigh, info.nFileIndexLow))
-    };
-    matches!((id(a), id(b)), (Some(x), Some(y)) if x == y)
+    use crate::replace_history::{file_id, read_information};
+    matches!((read_information(a), read_information(b)), (Ok(x), Ok(y)) if file_id(&x) == file_id(&y))
 }
 
 fn key(p: &Path) -> String {
@@ -420,7 +403,7 @@ fn order(jobs: Vec<Job>) -> Vec<Job> {
 struct Run<'a> {
     tracker: &'a Tracker,
     /// In temporary names (".name.<tag>.rfpart"): the journal's id (the same when the job is
-    /// resumed, so a restartable copy finds its partial file again), else the process id.
+    /// resumed, so a restartable copy finds its partial file again), else a run-specific id.
     tag: String,
     /// Journaled: big copies between local paths can be restarted mid-file.
     restartable: bool,
@@ -634,7 +617,7 @@ fn drop_wsl_zone(dst: &Path) {
 }
 
 /// One job; `Err` = leave it to the shell.
-fn run_job(j: &Job, run: &Run) -> windows::core::Result<()> {
+fn run_job(j: &Job, run: &Run) -> anyhow::Result<()> {
     let r = run_job_inner(j, run);
     if r.is_ok() && j.op == Op::Copy {
         drop_wsl_zone(&j.dst);
@@ -642,10 +625,23 @@ fn run_job(j: &Job, run: &Run) -> windows::core::Result<()> {
     r
 }
 
-fn run_job_inner(j: &Job, run: &Run) -> windows::core::Result<()> {
+fn publish_job(j: &Job, incoming: &Path, run: &Run) -> anyhow::Result<()> {
+    if j.replace && run.tracker.record_replacements.load(Ordering::Relaxed) {
+        let history = crate::replace_history::Replacement::commit(&j.src, incoming, &j.dst)?;
+        run.tracker.replacements.lock().unwrap().push(history);
+    } else {
+        move_into_place(incoming, &j.dst, j.replace)?;
+        if j.replace {
+            run.tracker.unrecorded_replace.store(true, Ordering::Relaxed);
+        }
+    }
+    Ok(())
+}
+
+fn run_job_inner(j: &Job, run: &Run) -> anyhow::Result<()> {
     match j.op {
         Op::Rename => {
-            let r = move_into_place(&j.src, &j.dst, j.replace);
+            let r = publish_job(j, &j.src, run);
             run.add(j.size, Some(&j.src));
             r
         }
@@ -656,11 +652,11 @@ fn run_job_inner(j: &Job, run: &Run) -> windows::core::Result<()> {
             }
             copy_or_resume(j, &tmp, run)?;
             drop_wsl_zone(&tmp);
-            move_into_place(&tmp, &j.dst, true).inspect_err(|_| {
+            publish_job(j, &tmp, run).inspect_err(|_| {
                 let _ = std::fs::remove_file(&tmp);
             })
         }
-        Op::Copy => copy_or_resume(j, &j.dst, run),
+        Op::Copy => Ok(copy_or_resume(j, &j.dst, run)?),
     }
 }
 
@@ -673,6 +669,7 @@ pub struct Outcome {
     pub failed: Vec<(PathBuf, PathBuf)>,
     /// Top-level sources the shell should transfer whole.
     pub whole: Vec<PathBuf>,
+    replacement_error: Option<anyhow::Error>,
     copied: Vec<(PathBuf, PathBuf)>,
     src_dirs: Vec<PathBuf>,
     cancelled: bool,
@@ -747,6 +744,7 @@ fn run_jobs(mut p: Plan, tracker: &Tracker, threads: usize, journal: Option<(&Jr
     };
     let next = AtomicUsize::new(0);
     let failed = Mutex::new(Vec::new());
+    let replacement_error = Mutex::new(None);
     let done = Mutex::new(Vec::new());
     std::thread::scope(|s| {
         for _ in 0..threads.clamp(1, jobs.len().max(1)) {
@@ -760,9 +758,6 @@ fn run_jobs(mut p: Plan, tracker: &Tracker, threads: usize, journal: Option<(&Jr
                     let Some(j) = jobs.get(i) else { return };
                     match run_job(j, &run) {
                         Ok(()) => {
-                            if j.replace {
-                                tracker.unrecorded_replace.store(true, Ordering::Relaxed);
-                            }
                             done.lock().unwrap().push(i);
                             if let Some((jr, ix)) = &journal {
                                 jr.done(ix[i]);
@@ -770,8 +765,13 @@ fn run_jobs(mut p: Plan, tracker: &Tracker, threads: usize, journal: Option<(&Jr
                         }
                         Err(e) => {
                             if !run.cancelled() {
-                                log::info!("fastcopy: {} → shell ({e})", j.src.display());
-                                failed.lock().unwrap().push(i);
+                                if j.replace && tracker.record_replacements.load(Ordering::Relaxed) {
+                                    // A shell retry would discard the backup required by the history.
+                                    replacement_error.lock().unwrap().get_or_insert(e);
+                                } else {
+                                    log::info!("fastcopy: {} → shell ({e})", j.src.display());
+                                    failed.lock().unwrap().push(i);
+                                }
                             }
                         }
                     }
@@ -822,7 +822,7 @@ fn run_jobs(mut p: Plan, tracker: &Tracker, threads: usize, journal: Option<(&Jr
         .collect();
     let mut copied = already;
     copied.extend(done_indices.into_iter().filter(|&i| jobs[i].op == Op::Copy).map(|i| (jobs[i].src.clone(), jobs[i].dst.clone())));
-    Outcome { undo, failed, whole: p.whole, copied, src_dirs: p.src_dirs, cancelled }
+    Outcome { undo, failed, whole: p.whole, replacement_error: replacement_error.into_inner().unwrap(), copied, src_dirs: p.src_dirs, cancelled }
 }
 
 /// Tells the shell once about each folder a transfer changed: the sources' folders, then the destination. Once per folder, not per
@@ -1044,6 +1044,9 @@ fn finish(kind: Transfer, sources: &[PathBuf], dest_dir: &Path, tracker: &Arc<Tr
     if !bad.is_empty() {
         let names: Vec<String> = bad.iter().take(5).filter_map(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).collect();
         anyhow::bail!("{}: {} ({})", NOT_VERIFIED, bad.len(), names.join(", "));
+    }
+    if let Some(error) = out.replacement_error {
+        return Err(error);
     }
     if left > 0 {
         let op = if kind == Transfer::Copy { crate::engine_guard::Op::Copy } else { crate::engine_guard::Op::Move };
@@ -1966,19 +1969,50 @@ mod tests {
 
             // Repeat the sequence, including the read-only destination that has to go back to
             // the history directory on redo.
-            for _ in 0..2 {
+            for attempt in 0..2 {
                 assert!(history.replay(kind, true, &tracker()).unwrap());
                 assert_eq!(std::fs::read(&to).unwrap(), b"previous");
                 assert!(std::fs::metadata(&to).unwrap().permissions().readonly());
-                assert_eq!(std::fs::read(&from).unwrap(), b"incoming");
+                if kind == Transfer::Copy {
+                    if attempt == 0 {
+                        assert_eq!(std::fs::read(&from).unwrap(), b"incoming");
+                        std::fs::remove_file(&from).unwrap();
+                    }
+                    assert!(!from.exists());
+                } else {
+                    assert_eq!(std::fs::read(&from).unwrap(), b"incoming");
+                }
                 assert!(history.replay(kind, false, &tracker()).unwrap());
                 assert_eq!(std::fs::read(&to).unwrap(), b"incoming");
-                assert_eq!(from.exists(), kind == Transfer::Copy);
+                assert!(!from.exists());
             }
             drop(saved);
             assert_eq!(std::fs::read_dir(&dst).unwrap().count(), 1);
             std::fs::remove_dir_all(&b).unwrap();
         }
+    }
+
+    #[test]
+    fn replacement_rolls_back_if_windows_refuses_to_publish() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+
+        let b = base("replace-rollback");
+        let from = b.join("incoming.txt");
+        let to = b.join("report.txt");
+        std::fs::write(&from, b"incoming").unwrap();
+        std::fs::write(&to, b"previous").unwrap();
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode((FILE_SHARE_READ | FILE_SHARE_WRITE).0)
+            .open(&from)
+            .unwrap();
+        assert!(crate::replace_history::Replacement::commit(&from, &from, &to).is_err());
+        assert_eq!(std::fs::read(&from).unwrap(), b"incoming");
+        assert_eq!(std::fs::read(&to).unwrap(), b"previous");
+        assert_eq!(std::fs::read_dir(&b).unwrap().count(), 2);
+        drop(lock);
+        std::fs::remove_dir_all(&b).unwrap();
     }
 
     #[test]
@@ -2292,6 +2326,7 @@ mod tests {
             undo: vec![pair.clone()],
             failed: vec![(src.join("locked.txt"), dst.clone())],
             whole: vec![src.join("tree")],
+            replacement_error: None,
             copied: vec![pair],
             src_dirs: Vec::new(),
             cancelled: false,

@@ -46,6 +46,7 @@ pub mod engine_guard;
 pub mod fastcopy;
 pub mod fastdelete;
 pub mod fastrecycle;
+pub mod replace_history;
 pub mod fileops;
 pub mod foldersize;
 pub mod everything;
