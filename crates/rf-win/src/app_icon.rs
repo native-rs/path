@@ -1,33 +1,25 @@
-//! Settings > Appearance > "App icon": the icon of rustyfiles' own shortcuts (the Start menu's, the desktop's, the one pinned to the
-//! taskbar), which an update put back to the default every time someone changed it by hand (a Discord request, 2026-11-22). The chosen
-//! icon is written into those shortcuts when it is chosen, after an install or an update, and at every start (an update may write the
-//! shortcuts again after its own hook has run); an empty icon gives the shortcut back the program's own.
-//!
-//! Only shortcuts whose target is a `rustyfiles.exe` are touched: a user's own shortcut of the same name to something else stays.
+//! Updates the icon of shortcuts to this installation of Path.
 
 use std::path::{Path, PathBuf};
 
 use crate::shortcut;
 
-/// The name Velopack gives the shortcuts (the package title).
-const LINK: &str = "rustyfiles.lnk";
+const LINKS: [&str; 3] = ["Path.lnk", "Path Preview.lnk", "Path Rebuilt Preview.lnk"];
 
-/// The places rustyfiles' shortcuts are kept in: the Start menu's programs, the desktop, the taskbar's pins.
+/// The places where the installer or Windows creates shortcuts.
 pub fn candidates() -> Vec<PathBuf> {
     let mut out = Vec::new();
     if let Some(appdata) = std::env::var_os("APPDATA").map(PathBuf::from) {
-        out.push(appdata.join(r"Microsoft\Windows\Start Menu\Programs").join(LINK));
-        out.push(appdata.join(r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar").join(LINK));
+        let programs = appdata.join(r"Microsoft\Windows\Start Menu\Programs");
+        let taskbar = appdata.join(r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar");
+        for dir in [programs.clone(), programs.join("native."), taskbar] {
+            out.extend(LINKS.iter().map(|name| dir.join(name)));
+        }
     }
     if let Some(desktop) = crate::desktop::items::user_desktop_dir() {
-        out.push(desktop.join(LINK));
+        out.extend(LINKS.iter().map(|name| desktop.join(name)));
     }
     out
-}
-
-/// Whether a shortcut's target is rustyfiles' program.
-fn points_at_us(target: &str) -> bool {
-    Path::new(target).file_name().is_some_and(|n| n.eq_ignore_ascii_case("rustyfiles.exe"))
 }
 
 /// The icon (`path`, index) a shortcut should have for the choice `wanted` (`None`: the program's own, an empty location).
@@ -38,14 +30,15 @@ fn wanted_location(wanted: Option<&str>) -> (String, i32) {
     }
 }
 
-/// Writes the icon `wanted` into each of rustyfiles' shortcuts in `links` that does not have it yet; returns how many were changed.
+/// Writes the icon to shortcuts targeting `program` and returns how many changed.
 /// Errors on one shortcut (a read-only file, a pin that is gone) do not stop the others. The shell is not told ([`apply`] tells it).
-pub fn apply_to(links: &[PathBuf], wanted: Option<&str>) -> usize {
+pub fn apply_to(links: &[PathBuf], program: &Path, wanted: Option<&str>) -> usize {
     let (icon, index) = wanted_location(wanted);
     let mut changed = 0;
     for link in links.iter().filter(|l| l.is_file()) {
         let Ok(mut d) = shortcut::details(link) else { continue };
-        if !points_at_us(&d.target) || (d.icon.eq_ignore_ascii_case(&icon) && d.icon_index == index) {
+        let target = Path::new(&d.target);
+        if !target.as_os_str().eq_ignore_ascii_case(program.as_os_str()) || (d.icon.eq_ignore_ascii_case(&icon) && d.icon_index == index) {
             continue;
         }
         d.icon = icon.clone();
@@ -60,7 +53,9 @@ pub fn apply_to(links: &[PathBuf], wanted: Option<&str>) -> usize {
 
 /// [`apply_to`] the usual places ([`candidates`]), and the shell is told when anything changed (it keeps icons in its cache).
 pub fn apply(wanted: Option<&str>) -> usize {
-    let changed = apply_to(&candidates(), wanted);
+    let Ok(exe) = std::env::current_exe() else { return 0 };
+    let program = crate::package::launch_path(&exe);
+    let changed = apply_to(&candidates(), &program, wanted);
     if changed > 0 {
         unsafe {
             use windows::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify};

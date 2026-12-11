@@ -48,7 +48,10 @@ fn open_settings() {
             return;
         }
         if let Ok(me) = std::env::current_exe() {
-            let _ = std::process::Command::new(me.with_file_name("rustyfiles.exe")).arg("--settings=directlook").spawn();
+            let path = rf_win::package::file_manager_beside(&me);
+            if let Err(e) = std::process::Command::new(path).arg("--settings=directlook").spawn() {
+                log::warn!("DirectLook: could not open Path settings: {e}");
+            }
         }
     });
 }

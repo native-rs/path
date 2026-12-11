@@ -2,7 +2,31 @@
 //! copy is updated by the Store, not by Velopack, and its writes to the user's registry go to a private copy unless the manifest
 //! leaves a key out of that.
 
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+
+const PATH_EXECUTABLE: &str = "Path.exe";
+const CARGO_EXECUTABLE: &str = "rustyfiles.exe";
+
+/// Whether this executable handles the file manager's commands and helper arguments.
+pub fn is_file_manager(exe: &Path) -> bool {
+    exe.file_name().is_some_and(|name| {
+        name.eq_ignore_ascii_case(PATH_EXECUTABLE) || name.eq_ignore_ascii_case(CARGO_EXECUTABLE)
+    })
+}
+
+fn file_manager_for(exe: &Path, is_file: impl FnOnce(&Path) -> bool) -> PathBuf {
+    if is_file_manager(exe) {
+        return exe.to_path_buf();
+    }
+    let path = exe.with_file_name(PATH_EXECUTABLE);
+    if is_file(&path) { path } else { exe.with_file_name(CARGO_EXECUTABLE) }
+}
+
+/// Finds Path from its own process or from a companion in the same directory.
+pub fn file_manager_beside(exe: &Path) -> PathBuf {
+    file_manager_for(exe, Path::is_file)
+}
 
 // kernel32 has had this since Windows 8, like `dock::iconload`'s package calls: the `windows` crate feature that wraps it is not
 // enabled here. It only reads.
