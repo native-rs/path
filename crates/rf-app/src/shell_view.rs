@@ -120,6 +120,9 @@ impl crate::folder_view::FolderView {
         cx.spawn(async move |this, cx| {
             match rx.await {
                 Ok(Ok(rf_win::ctxmenu::MenuOutcome::Dismissed)) | Err(_) => {}
+                Ok(Ok(rf_win::ctxmenu::MenuOutcome::Properties(paths))) => {
+                    let _ = this.update(cx, |v, cx| crate::properties_view::open(paths, v.images.clone(), cx));
+                }
                 Ok(Ok(_)) => {
                     // the device may have changed (a deletion, a new folder): list it again
                     let _ = this.update(cx, |v, cx| v.refresh(cx));

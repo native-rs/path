@@ -1325,6 +1325,7 @@ impl FolderView {
                     v.request_rename();
                     cx.notify();
                 }
+                MenuOutcome::Properties(paths) => crate::properties_view::open(paths, v.images.clone(), cx),
                 MenuOutcome::OpenLocation(target) => v.show_location(&target, cx),
                 MenuOutcome::Custom(MENU_NEW_FOLDER) => v.create_new_here(true, cx),
                 MenuOutcome::Custom(MENU_NEW_TEXT) => v.create_new_here(false, cx),

@@ -4031,19 +4031,26 @@ impl Workspace {
             } else {
                 Vec::new()
             };
-            let p2 = path.clone();
+            let (tx, rx) = futures::channel::oneshot::channel();
             rf_win::sta::run(move |owner| {
                 let mut pt = windows::Win32::Foundation::POINT::default();
                 unsafe {
                     let _ = windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt);
                 }
-                match rf_win::ctxmenu::show_for_one(owner, &p2, (pt.x, pt.y), true, &extra) {
-                    Ok(rf_win::ctxmenu::MenuOutcome::Custom(TERMINAL)) => crate::ctx_menu::open_terminal(p2.clone()),
-                    Ok(rf_win::ctxmenu::MenuOutcome::Custom(TERMINAL_ADMIN)) => crate::ctx_menu::open_terminal_admin(p2.clone()),
+                match rf_win::ctxmenu::show_for_one(owner, &path, (pt.x, pt.y), true, &extra) {
+                    Ok(rf_win::ctxmenu::MenuOutcome::Custom(TERMINAL)) => crate::ctx_menu::open_terminal(path),
+                    Ok(rf_win::ctxmenu::MenuOutcome::Custom(TERMINAL_ADMIN)) => crate::ctx_menu::open_terminal_admin(path),
+                    Ok(rf_win::ctxmenu::MenuOutcome::Properties(paths)) => { let _ = tx.send(paths); }
                     Ok(_) => {}
                     Err(e) => log::warn!("sidebar menu: {e:#}"),
                 }
             });
+            cx.spawn(async move |this, cx| {
+                if let Ok(paths) = rx.await {
+                    let _ = this.update(cx, |ws, cx| crate::properties_view::open(paths, ws.images.clone(), cx));
+                }
+            })
+            .detach();
             return;
         }
         let me = cx.entity().downgrade();

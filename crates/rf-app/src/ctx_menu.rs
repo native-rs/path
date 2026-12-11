@@ -2867,11 +2867,22 @@ impl FolderView {
         sel.sort_unstable();
         let items: Vec<PathBuf> = if background { Vec::new() } else { sel.iter().filter_map(|&i| self.shell_items.get(i as usize)).map(|c| PathBuf::from(&c.parsing)).collect() };
         let background = items.is_empty();
+        let paths = if background { Vec::new() } else { self.selection_paths() };
+        let local_properties = !paths.is_empty() && paths.len() == items.len();
         let me = cx.entity().downgrade();
         let mut menu = Menu::default();
         if !background {
             menu.quick.push(Quick::new(L::Copy, t!("Kopyala  (Ctrl+C)"), true, act(&me, |v, w, cx| v.copy_to_clipboard(Transfer::Copy, w, cx))));
             menu.items.push(Item::Sub { hint: None, mnemonic: None, label: t!("Diğer seçenekleri göster").into(), icon: icon(L::Ellipsis), items: Sub::Pending { key: "more", fallback: None }, click: None });
+            if local_properties && cx.global::<crate::settings::Settings>().menu.properties {
+                let images = self.images.clone();
+                menu.items.push(
+                    Item::action(t!("Özellikler"), icon(L::Wrench), move |_, cx| {
+                        crate::properties_view::open(paths.clone(), images.clone(), cx)
+                    })
+                    .hint(crate::keymap_editor::menu_keys("Alt+Enter", cx)),
+                );
+            }
         } else {
             // view, sort and group on the folder background, as in a disk folder (issue 1084: a phone's folder had no way to sort)
             let mp = cx.global::<crate::settings::Settings>().menu.clone();
@@ -2914,7 +2925,12 @@ impl FolderView {
             let result = rx.await.unwrap_or_else(|_| Err("cancelled".into()));
             let _ = cx.update(|cx| {
                 let more = match result {
-                    Ok((session, shell)) => Pending::Ready(Rc::new(to_items(&me, session, &tidy(shell), cx))),
+                    Ok((session, mut shell)) => {
+                        if local_properties {
+                            shell.retain(|item| !item.verb.eq_ignore_ascii_case("properties"));
+                        }
+                        Pending::Ready(Rc::new(to_items(&me, session, &tidy(shell), cx)))
+                    }
                     Err(e) => {
                         log::info!("shell folder menu: {e}");
                         Pending::Failed

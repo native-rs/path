@@ -27,6 +27,8 @@ pub enum MenuOutcome {
     Dismissed,
     /// User chose "Rename": the app should start inline rename.
     Rename,
+    /// The classic menu's Properties command for a file-system target.
+    Properties(Vec<PathBuf>),
     /// A shell verb ran (e.g. "delete", "copy", "properties", or a handler without a verb).
     Invoked(String),
     /// One of the app's own items (see `ExtraItem`) was chosen.
@@ -620,7 +622,7 @@ pub fn invoke(owner: HWND, session: u64, id: u32, screen: (i32, i32)) -> anyhow:
     let Some(s) = take_session(session) else {
         anyhow::bail!("menu session expired");
     };
-    let r = invoke_offset(owner, &s.cm, s.dir.as_deref(), &s.items, id - 1, screen);
+    let r = invoke_offset(owner, &s.cm, s.dir.as_deref(), &s.items, id - 1, screen, false);
     drop(s);
     crate::extpin::pin_loaded();
     r
@@ -678,7 +680,7 @@ pub fn invoke_default(owner: HWND, target: &ShellTarget) -> anyhow::Result<()> {
         let r = if id == u32::MAX || id == 0 {
             Err(anyhow::anyhow!("the shell menu has no default command"))
         } else {
-            invoke_offset(owner, &cm, dir.as_deref(), &[], id - 1, (0, 0)).map(|_| ())
+            invoke_offset(owner, &cm, dir.as_deref(), &[], id - 1, (0, 0), false).map(|_| ())
         };
         let _ = DestroyMenu(hmenu);
         crate::extpin::pin_loaded();
@@ -720,8 +722,21 @@ fn is_shortcut(path: &Path) -> bool {
     path.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk"))
 }
 
-fn invoke_offset(owner: HWND, cm: &IContextMenu, dir: Option<&Path>, items: &[PathBuf], offset: u32, (x, y): (i32, i32)) -> anyhow::Result<MenuOutcome> {
+fn classic_properties_target(verb: &str, dir: Option<&Path>, items: &[PathBuf]) -> Option<Vec<PathBuf>> {
+    if !verb.eq_ignore_ascii_case("properties") {
+        return None;
+    }
+    if items.is_empty() {
+        return dir.filter(|p| p.is_absolute()).map(|p| vec![p.to_path_buf()]);
+    }
+    items.iter().all(|p| p.is_absolute()).then(|| items.to_vec())
+}
+
+fn invoke_offset(owner: HWND, cm: &IContextMenu, dir: Option<&Path>, items: &[PathBuf], offset: u32, (x, y): (i32, i32), classic: bool) -> anyhow::Result<MenuOutcome> {
     let verb = verb_of(cm, offset as usize);
+    if classic && let Some(paths) = classic_properties_target(&verb, dir, items) {
+        return Ok(MenuOutcome::Properties(paths));
+    }
     if verb.eq_ignore_ascii_case("rename") {
         return Ok(MenuOutcome::Rename);
     }
@@ -1049,7 +1064,7 @@ fn run_menu(
         } else if id >= EXTRA_BASE {
             Ok(MenuOutcome::Custom(id - EXTRA_BASE))
         } else {
-            invoke_offset(owner, cm, dir, items, id - 1, (x, y))
+            invoke_offset(owner, cm, dir, items, id - 1, (x, y), true)
         };
         let _ = DestroyMenu(hmenu);
         // (submenus filled while it was open and the command itself may have loaded more)
