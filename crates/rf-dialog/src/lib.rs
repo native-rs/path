@@ -40,6 +40,8 @@ mod com {
     use std::ffi::c_void;
 
     use windows::Win32::Foundation::{CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, E_FAIL, E_NOINTERFACE, E_POINTER, ERROR_CANCELLED, HWND, S_FALSE, S_OK};
+    use windows::Win32::Storage::EnhancedStorage::PKEY_ItemNameDisplay;
+    use windows::Win32::System::Com::StructuredStorage::{PropVariantClear, PropVariantToStringAlloc};
     use windows::Win32::System::Com::{CoTaskMemAlloc, CoTaskMemFree, IClassFactory, IClassFactory_Impl};
     use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
     use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
@@ -51,7 +53,7 @@ mod com {
     use windows::core::{GUID, HRESULT, HSTRING, IUnknown, Interface, PCWSTR, PWSTR, Ref, Result, implement, w};
     use windows_core::{BOOL as WBOOL, IUnknownImpl as _};
 
-    use crate::proto::{CheckValue, Control, ControlKind, FileTypeUpdate, Filter, Mode, PickerUpdate, Request};
+    use crate::proto::{CheckValue, Control, ControlKind, FileTypeUpdate, Filter, Mode, PickerPlace, PickerUpdate, Request};
 
     /// How long to wait before offering a pick to the app again after its OnFileOk said S_FALSE: Firefox's input protection waits
     /// `security.notification_enable_delay`, 500 ms out of the box, after the first folder.
@@ -96,12 +98,33 @@ mod com {
     }
 
     fn item_path(item: &IShellItem) -> Option<String> {
+        item_name(item, SIGDN_FILESYSPATH)
+    }
+
+    fn item_name(item: &IShellItem, kind: SIGDN) -> Option<String> {
         unsafe {
-            let p = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+            let p = item.GetDisplayName(kind).ok()?;
             let s = p.to_string().ok();
             CoTaskMemFree(Some(p.0 as *const c_void));
             s
         }
+    }
+
+    fn place_name(item: &IShellItem) -> Option<String> {
+        unsafe {
+            if let Ok(mut property) = SHGetTemporaryPropertyForItem(item, &PKEY_ItemNameDisplay) {
+                let name = PropVariantToStringAlloc(&property).ok();
+                let _ = PropVariantClear(&mut property);
+                if let Some(name) = name {
+                    let text = name.to_string().ok();
+                    CoTaskMemFree(Some(name.0 as *const c_void));
+                    if text.as_ref().is_some_and(|text| !text.is_empty()) {
+                        return text;
+                    }
+                }
+            }
+        }
+        item_name(item, SIGDN_NORMALDISPLAY).filter(|name| !name.is_empty())
     }
 
     /// A shell item for a path; a file being saved may not exist yet. Such a file is parsed with
@@ -189,6 +212,8 @@ mod com {
         notifying_type: bool,
         folder: Option<String>,
         default_folder: Option<String>,
+        places: Vec<PickerPlace>,
+        unsupported_place: bool,
         file_name: String,
         /// These controls live in Windows' dialog as well, so switching to it stays possible.
         controls: Vec<Control>,
@@ -351,6 +376,7 @@ mod com {
                 live_checks: false,
                 live_types: false,
                 folder,
+                places: st.places.clone(),
                 file_name: clean_file_name,
                 filters: st.filters.clone(),
                 filter_index: st.type_index.max(1),
@@ -595,6 +621,9 @@ mod com {
             self.st.borrow_mut().result = None;
             if std::env::var_os("RUSTYFILES_DIALOG_OFF").is_some() {
                 return self.show_windows(owner, "override disabled");
+            }
+            if self.st.borrow().unsupported_place {
+                return self.show_windows(owner, "a shortcut requires a virtual Windows folder");
             }
             if self.picker_controls().is_none() {
                 return self.show_windows(owner, "custom controls require Windows");
@@ -939,7 +968,21 @@ mod com {
         }
         fn AddPlace(&self, psi: Ref<IShellItem>, fdap: FDAP) -> Result<()> {
             trace("AddPlace");
-            unsafe { self.real.AddPlace(psi.ok()?, fdap) }
+            let item = psi.ok()?;
+            unsafe { self.real.AddPlace(item, fdap) }?;
+            let Some(path) = item_path(item) else {
+                self.st.borrow_mut().unsupported_place = true;
+                return Ok(());
+            };
+            let name = place_name(item).unwrap_or_else(|| {
+                std::path::Path::new(&path).file_name().map_or_else(|| path.clone(), |name| name.to_string_lossy().into_owned())
+            });
+            let mut state = self.st.borrow_mut();
+            let place = PickerPlace { path, name, top: fdap == FDAP_TOP };
+            if !state.places.contains(&place) {
+                state.places.push(place);
+            }
+            Ok(())
         }
         fn SetDefaultExtension(&self, ext: &PCWSTR) -> Result<()> {
             trace("SetDefaultExtension");
@@ -1216,6 +1259,28 @@ mod com {
     pub(super) mod tests {
         use super::*;
         use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+
+        #[test]
+        fn custom_places_keep_their_display_name_and_position() {
+            unsafe {
+                let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+                let instance = windows::core::ComObject::new(Dialog::new(true).unwrap());
+                let dialog: IFileDialog = instance.to_interface::<IFileSaveDialog>().cast().unwrap();
+                let temp = std::env::temp_dir();
+                let top = item_for(&temp.to_string_lossy()).unwrap();
+                let bottom = item_for(&temp.parent().unwrap().to_string_lossy()).unwrap();
+                dialog.AddPlace(&top, FDAP_TOP).unwrap();
+                dialog.AddPlace(&bottom, FDAP_BOTTOM).unwrap();
+                let request = instance.request(HWND::default());
+                assert_eq!(
+                    request.places,
+                    [
+                        PickerPlace { path: item_path(&top).unwrap(), name: item_name(&top, SIGDN_NORMALDISPLAY).unwrap(), top: true },
+                        PickerPlace { path: item_path(&bottom).unwrap(), name: item_name(&bottom, SIGDN_NORMALDISPLAY).unwrap(), top: false },
+                    ],
+                );
+            }
+        }
 
         #[test]
         fn passive_file_dialog_options_keep_state_visibility_and_labels() {

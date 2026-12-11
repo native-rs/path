@@ -6060,6 +6060,25 @@ impl Workspace {
                 .child(t);
             if explorer_look { d.flex_shrink_0() } else { d }
         };
+        let mut picker_places_top = Vec::new();
+        let mut picker_places_bottom = Vec::new();
+        if let Some(picker) = &self.picker {
+            for (index, place) in picker.req.places.iter().enumerate() {
+                let path = PathBuf::from(&place.path);
+                if !path.is_absolute() {
+                    continue;
+                }
+                let row = self.sidebar_item(
+                    ("picker-place", index).into(), L::Folder, p.text_secondary, place.name.clone(),
+                    Location::Path(path), false, false, None, p, cx, crate::icon_theme::FOLDER_NAMES,
+                ).into_any_element();
+                if place.top {
+                    picker_places_top.push(row);
+                } else {
+                    picker_places_bottom.push(row);
+                }
+            }
+        }
         // the "drop here to pin" row lives as long as a file drag does, and so does a drag's place among the pins
         if !cx.has_active_drag() {
             self.sidebar_ext_drag = false;
@@ -6112,6 +6131,9 @@ impl Workspace {
                     cx.notify();
                 }
             }));
+        if !picker_places_top.is_empty() {
+            head = head.child(header(t!("Uygulamanın klasörleri"))).children(picker_places_top);
+        }
         head = head.child(self.sidebar_item(
             "sb-home".into(),
             L::House,
@@ -6479,6 +6501,9 @@ impl Workspace {
                 cx,
                 &[],
             ));
+        }
+        if !picker_places_bottom.is_empty() {
+            col = col.child(header(t!("Uygulamanın klasörleri"))).children(picker_places_bottom);
         }
         col = col.child(div().h(px(if extra_compact { 4. } else { 8. })).when(explorer_look, |d| d.flex_shrink_0()));
         // HyperDownload and the Recycle Bin: at the bottom, above Settings, where they stay while the list scrolls; or in the list,

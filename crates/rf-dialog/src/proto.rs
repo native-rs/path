@@ -21,6 +21,13 @@ pub struct Filter {
     pub spec: String,
 }
 
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct PickerPlace {
+    pub path: String,
+    pub name: String,
+    pub top: bool,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ControlKind {
     Group,
@@ -116,6 +123,9 @@ pub struct Request {
     pub live_types: bool,
     /// Folder to start in (the app's choice, else its default).
     pub folder: Option<String>,
+    /// Shortcuts supplied by the calling application's AddPlace calls for this dialog.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub places: Vec<PickerPlace>,
     pub file_name: String,
     pub filters: Vec<Filter>,
     /// 1-based, like the COM API.
@@ -335,7 +345,12 @@ mod tests {
 
     #[test]
     fn round_trip() {
-        let r = Request { mode: Mode::Save, title: "Kaydet".into(), filters: vec![Filter { name: "Metin".into(), spec: "*.txt".into() }], filter_index: 1, ..Default::default() };
+        let r = Request {
+            mode: Mode::Save, title: "Kaydet".into(),
+            filters: vec![Filter { name: "Metin".into(), spec: "*.txt".into() }], filter_index: 1,
+            places: vec![PickerPlace { path: r"C:\Exports".into(), name: "Отчёты".into(), top: true }],
+            ..Default::default()
+        };
         let mut buf = Vec::new();
         write_msg(&mut buf, &r).unwrap();
         assert_eq!(read_msg::<Request>(&mut buf.as_slice()).unwrap(), r);

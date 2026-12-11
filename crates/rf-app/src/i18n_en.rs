@@ -3093,4 +3093,5 @@ pub const EN: &[(&str, &str)] = &[
     ("Kitaplığı şuna göre düzenle", "Optimize the library for"),
     ("Genel öğeler", "General items"),
     ("Klasör ekle", "Add folder"),
+    ("Uygulamanın klasörleri", "App folders"),
 ];

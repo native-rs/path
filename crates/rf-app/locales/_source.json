@@ -17801,5 +17801,11 @@
   "key": "Klasör ekle",
   "tr": "Klasör ekle",
   "en": "Add folder"
+ },
+ {
+  "id": "089b3ba9",
+  "key": "Uygulamanın klasörleri",
+  "tr": "Uygulamanın klasörleri",
+  "en": "App folders"
  }
 ]
