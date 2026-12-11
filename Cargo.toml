@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/path-app"]
-exclude = ["vendor/native-sdk", "vendor/native-bridge"]
+exclude = ["vendor/native-sdk", "vendor/native-bridge", "vendor/path-archive"]
 
 [workspace.package]
 version = "0.3.0"

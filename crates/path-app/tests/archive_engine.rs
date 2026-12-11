@@ -20,5 +20,36 @@ fn archives_support_unicode_paths_and_extract_without_overwriting_existing_files
     extract(&output, &destination, &mut |_| {}, &|| false).unwrap();
 
     assert_eq!(fs::read(old).unwrap(), b"keep existing contents");
-    assert_eq!(fs::read(old_project.join("Смета (2).txt")).unwrap(), b"stored contents");
+    assert_eq!(
+        fs::read(old_project.join("Смета (2).txt")).unwrap(),
+        b"stored contents"
+    );
+}
+
+#[test]
+fn common_archive_engines_list_and_extract_the_same_file() {
+    let scratch = tempfile::tempdir().unwrap();
+    let sample = scratch.path().join("Отчёт.txt");
+    fs::write(&sample, b"archive sample").unwrap();
+    for format in [Format::SevenZ, Format::TarGz] {
+        let output = scratch
+            .path()
+            .join(format!("sample.{}", format.extension()));
+        let destination = scratch.path().join(format.extension());
+        compress(&[sample.clone()], &output, format, 5, &mut |_| {}, &|| {
+            false
+        })
+        .unwrap();
+        assert!(
+            list(&output)
+                .unwrap()
+                .iter()
+                .any(|entry| entry.path == "Отчёт.txt")
+        );
+        extract(&output, &destination, &mut |_| {}, &|| false).unwrap();
+        assert_eq!(
+            fs::read(destination.join("Отчёт.txt")).unwrap(),
+            b"archive sample"
+        );
+    }
 }

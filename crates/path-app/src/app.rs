@@ -1,3 +1,4 @@
+mod archive;
 mod input;
 mod layout;
 mod order;
@@ -7,6 +8,7 @@ mod selection;
 mod view;
 
 use crate::{file_ops, folder_launch, preview, shell_icons::ShellIcons, update};
+use archive::ArchiveView;
 use gpui::{prelude::*, *};
 use input::{InputEvent, InputState};
 use native_config::JsonFile;
@@ -110,6 +112,7 @@ struct FilePane {
     loading: bool,
     status: Option<String>,
     scroll: UniformListScrollHandle,
+    archive: Option<ArchiveView>,
 }
 
 impl FilePane {
@@ -128,6 +131,7 @@ impl FilePane {
             loading: false,
             status: None,
             scroll: UniformListScrollHandle::new(),
+            archive: None,
         }
     }
 
@@ -435,6 +439,9 @@ impl PathWindow {
     }
 
     fn step(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
+        if delta < 0 && self.archive_up(window, cx) {
+            return;
+        }
         let pane = self.panes.active_mut();
         if pane.tabs[pane.active].step(delta) {
             self.reload(window, cx);
@@ -442,6 +449,9 @@ impl PathWindow {
     }
 
     fn up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.archive_up(window, cx) {
+            return;
+        }
         if let Some(parent) = self.path().parent().map(Path::to_owned) {
             self.go(parent, window, cx);
         }
@@ -520,6 +530,7 @@ impl PathWindow {
         pane.status = None;
         pane.filter_task = None;
         if reset {
+            pane.archive = None;
             pane.entries = Arc::default();
             pane.rows = Arc::default();
             pane.visible.clear();
@@ -739,6 +750,8 @@ impl PathWindow {
         let path = self.path().join(&entry.name);
         if entry.is_dir() {
             self.go(path, window, cx);
+        } else if archive::known_extension(&path) {
+            self.open_archive(path, cx);
         } else {
             let task = cx.background_spawn(async move { shell_open(&path) });
             cx.spawn(async move |entity, cx| {
@@ -752,6 +765,107 @@ impl PathWindow {
             })
             .detach();
         }
+    }
+
+    fn open_archive(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let side = self.panes.active_side();
+        let view = ArchiveView::new(path.clone());
+        let id = view.open_id.clone();
+        let pane = self.panes.active_mut();
+        pane.status = None;
+        pane.archive = Some(view);
+        self.context_menu = None;
+        self.compact_preview_open = false;
+        let task = cx.background_spawn(async move { archive::list_archive(&path) });
+        cx.spawn(async move |entity, cx| {
+            let result = task.await;
+            let _ = entity.update(cx, |this, cx| {
+                if let Some(view) = this
+                    .panes
+                    .get_mut(side)
+                    .and_then(|pane| pane.archive.as_mut())
+                    && Arc::ptr_eq(&view.open_id, &id)
+                {
+                    match result {
+                        Ok(index) => view.index = Some(index),
+                        Err(error) => view.error = Some(error),
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn archive_up(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if let Some(view) = &mut self.panes.active_mut().archive {
+            if !view.up() {
+                self.close_archive(self.panes.active_side(), window, cx);
+            } else {
+                cx.notify();
+            }
+            return true;
+        }
+        false
+    }
+
+    fn close_archive(&mut self, side: PaneSide, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(pane) = self.panes.get_mut(side) {
+            pane.archive = None;
+            self.activate_pane(side, window, cx);
+            window.focus(&self.rows_focus, cx);
+            cx.notify();
+        }
+    }
+
+    fn unpack_archive(&mut self, side: PaneSide, cx: &mut Context<Self>) {
+        let Some(pane) = self.panes.get_mut(side) else {
+            return;
+        };
+        let destination = pane.path().to_owned();
+        let Some(view) = pane
+            .archive
+            .as_mut()
+            .filter(|view| view.extraction.is_none())
+        else {
+            return;
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        view.extraction = Some(cancel.clone());
+        view.error = None;
+        pane.status = None;
+        let path = view.path.clone();
+        let open_id = view.open_id.clone();
+        let worker_destination = destination.clone();
+        let task = cx.background_spawn(async move {
+            archive::extract_archive(&path, &worker_destination, &cancel)
+        });
+        cx.spawn(async move |entity, cx| {
+            let result = task.await;
+            let _ = entity.update(cx, |this, cx| {
+                this.refresh_folder(&destination, cx);
+                if let Some(pane) = this.panes.get_mut(side) {
+                    if let Some(view) = pane
+                        .archive
+                        .as_mut()
+                        .filter(|view| Arc::ptr_eq(&view.open_id, &open_id))
+                    {
+                        view.extraction = None;
+                        match result {
+                            Ok(target) => {
+                                pane.status =
+                                    Some(format!("Архив распакован в «{}»", title(&target)));
+                            }
+                            Err(error) => view.error = Some(error),
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     fn selected_paths(&self) -> Vec<PathBuf> {
@@ -1003,6 +1117,9 @@ impl PathWindow {
     }
 
     fn begin_editor(&mut self, rename: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.panes.active().archive.is_some() {
+            return;
+        }
         let (editor, value) = if rename {
             let Some(entry) = self.selected_entry() else {
                 return;

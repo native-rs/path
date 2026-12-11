@@ -7,3 +7,5 @@ Path uses [GPUI 0.3](https://github.com/zed-industries/gpui) for rendering with 
 The Inter font files in the SDK are distributed under the [SIL Open Font License](vendor/native-sdk/crates/native-ui/assets/fonts/OFL.txt).
 
 Path's command icons use [Gravity UI Icons 2.24.1](https://github.com/gravity-ui/icons) by Yandex LLC, under the [MIT license](licenses/gravity-ui-icons.txt).
+
+Path's archive reader and writer come from the same upstream revision. The source pin is in [path-archive.source](vendor/path-archive.source), and the upstream copyright and license are reproduced in [rustyfiles.txt](licenses/rustyfiles.txt).

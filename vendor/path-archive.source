@@ -1,0 +1,4 @@
+repository=https://github.com/gelenmedya/rustyfiles
+revision=0a638aa62b340f90cfd3138972535c84c0621192
+subdirectory=crates/rf-archive
+license=MIT

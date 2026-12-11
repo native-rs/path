@@ -199,12 +199,13 @@ impl Render for PathWindow {
         let viewport = f32::from(window.viewport_size().width);
         let sidebar = f32::from(self.sidebar_width);
         let split = self.panes.is_split() && !self.settings;
+        let archive_open = self.panes.active().archive.is_some();
         let with_inspector = FileLayout::new(
             viewport,
             sidebar,
-            (!self.settings && !split).then(|| f32::from(self.inspector_width)),
+            (!self.settings && !split && !archive_open).then(|| f32::from(self.inspector_width)),
         );
-        let compact_preview = !self.settings && with_inspector.inspector.is_none();
+        let compact_preview = !self.settings && !archive_open && with_inspector.inspector.is_none();
         let layout = if self.preview_on {
             with_inspector
         } else {
@@ -236,7 +237,9 @@ impl Render for PathWindow {
             }))
             .on_action(cx.listener(|this, _: &EditPath, window, cx| this.edit_address(window, cx)))
             .on_action(cx.listener(|this, _: &Find, window, cx| {
-                this.query.update(cx, |input, cx| input.focus(window, cx));
+                if this.panes.active().archive.is_none() {
+                    this.query.update(cx, |input, cx| input.focus(window, cx));
+                }
             }))
             .on_action(
                 cx.listener(|this, _: &NewFolder, window, cx| this.begin_editor(false, window, cx)),
@@ -248,6 +251,10 @@ impl Render for PathWindow {
                 this.activate_pane(this.panes.active_side().other(), window, cx);
             }))
             .on_action(cx.listener(|this, _: &Escape, window, cx| {
+                if this.panes.active().archive.is_some() {
+                    this.close_archive(this.panes.active_side(), window, cx);
+                    return;
+                }
                 this.context_menu = None;
                 this.compact_preview_open = false;
                 this.editor = None;
@@ -740,38 +747,43 @@ impl PathWindow {
                     .bg(rgb(theme.tokens.colors.paper.hex()))
                     .child(route),
             )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .pl_2()
-                    .h(px(32.))
-                    .w(px(if compact { 144. } else { 176. }))
-                    .flex_shrink_0()
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(rgb(theme.tokens.colors.rule.hex()))
-                    .bg(rgb(theme.tokens.colors.paper.hex()))
-                    .child(CommandIcon::Search.render(theme))
-                    .child(div().min_w_0().flex_1().child(self.query.clone())),
-            )
+            .when(self.panes.active().archive.is_none(), |row| {
+                row.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .pl_2()
+                        .h(px(32.))
+                        .w(px(if compact { 144. } else { 176. }))
+                        .flex_shrink_0()
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(rgb(theme.tokens.colors.rule.hex()))
+                        .bg(rgb(theme.tokens.colors.paper.hex()))
+                        .child(CommandIcon::Search.render(theme))
+                        .child(div().min_w_0().flex_1().child(self.query.clone())),
+                )
+            })
     }
 
     fn toolbar(&self, compact_preview: bool, cx: &Context<Self>) -> Div {
         let theme = self.theme;
+        let folder_view = self.panes.active().archive.is_none();
         theme
             .toolbar()
             .flex_shrink_0()
-            .child(
-                button(theme, "create-folder")
-                    .child(CommandIcon::NewFolder.render(theme))
-                    .child("Новая папка")
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.begin_editor(false, window, cx)),
-                    ),
-            )
-            .when(self.selected_entry().is_some(), |bar| {
+            .when(folder_view, |bar| {
+                bar.child(
+                    button(theme, "create-folder")
+                        .child(CommandIcon::NewFolder.render(theme))
+                        .child("Новая папка")
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.begin_editor(false, window, cx)),
+                        ),
+                )
+            })
+            .when(folder_view && self.selected_entry().is_some(), |bar| {
                 bar.child(button(theme, "rename").child("Переименовать").on_click(
                     cx.listener(|this, _, window, cx| this.begin_editor(true, window, cx)),
                 ))
@@ -798,7 +810,7 @@ impl PathWindow {
                     })
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_split(window, cx))),
             )
-            .when(!self.settings, |bar| {
+            .when(!self.settings && folder_view, |bar| {
                 bar.child(
                     button(theme, "preview")
                         .child(CommandIcon::Preview.render(theme))
@@ -1074,6 +1086,9 @@ impl PathWindow {
         cx: &Context<Self>,
     ) -> Div {
         let pane = self.panes.get(side).expect("only open panes are rendered");
+        if let Some(archive) = &pane.archive {
+            return self.archive_view(side, pane, archive, cx);
+        }
         let active = side == self.panes.active_side();
         let theme = self.theme;
         let message = if pane.loading {
@@ -1357,6 +1372,194 @@ impl PathWindow {
                     )
                     .flex_shrink_0(),
             )
+    }
+
+    fn archive_view(
+        &self,
+        side: PaneSide,
+        pane: &FilePane,
+        archive: &ArchiveView,
+        cx: &Context<Self>,
+    ) -> Div {
+        let theme = self.theme;
+        let title = title(&archive.path);
+        let caption = if archive.folder.is_empty() {
+            title
+        } else {
+            format!("{title} / {}", archive.folder)
+        };
+        let items = archive
+            .index
+            .as_ref()
+            .map(|index| index.children(&archive.folder))
+            .unwrap_or_default();
+        let message = archive
+            .error
+            .as_deref()
+            .or(pane.status.as_deref())
+            .unwrap_or_else(|| {
+                if archive.extraction.is_some() {
+                    "Распаковываем архив…"
+                } else if archive.index.is_none() {
+                    "Читаем архив…"
+                } else if items.is_empty() {
+                    "В этой папке архива нет файлов"
+                } else {
+                    ""
+                }
+            });
+        div()
+            .size_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .bg(gpui_rgb(theme.tokens.colors.paper))
+            .child(
+                div()
+                    .id(("archive", side as usize))
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .when(side == self.panes.active_side(), |body| {
+                        body.track_focus(&self.rows_focus)
+                    })
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| {
+                            this.activate_pane(side, window, cx)
+                        }),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .h(px(42.))
+                            .px_2()
+                            .gap_1()
+                            .flex_shrink_0()
+                            .border_b_1()
+                            .border_color(gpui_rgb(theme.tokens.colors.rule))
+                            .child(control(
+                                theme,
+                                "archive-back",
+                                CommandIcon::Back,
+                                true,
+                                cx,
+                                move |this, window, cx| {
+                                    this.activate_pane(side, window, cx);
+                                    this.archive_up(window, cx);
+                                },
+                            ))
+                            .child(div().min_w_0().flex_1().truncate().child(caption))
+                            .when(archive.extraction.is_some(), |header| {
+                                header.child(
+                                    button(theme, "archive-cancel").child("Отменить").on_click(
+                                        cx.listener(move |this, _, _, _| {
+                                            if let Some(cancel) = this
+                                                .panes
+                                                .get(side)
+                                                .and_then(|pane| pane.archive.as_ref())
+                                                .and_then(|archive| archive.extraction.as_ref())
+                                            {
+                                                cancel.store(true, Ordering::Relaxed);
+                                            }
+                                        }),
+                                    ),
+                                )
+                            })
+                            .when(
+                                archive.extraction.is_none() && archive.index.is_some(),
+                                |header| {
+                                    header.child(
+                                        button(theme, "archive-unpack")
+                                            .child("Распаковать")
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.unpack_archive(side, cx);
+                                            })),
+                                    )
+                                },
+                            ),
+                    )
+                    .when(items.is_empty(), |body| body.child(div().flex_1()))
+                    .when(!items.is_empty(), |body| {
+                        body.child(
+                            uniform_list(
+                                (
+                                    ElementId::from("archive-rows"),
+                                    SharedString::from(archive.folder.clone()),
+                                ),
+                                items.len(),
+                                cx.processor(move |this, range: Range<usize>, _, cx| {
+                                    this.archive_rows(side, range, cx)
+                                }),
+                            )
+                            .flex_1()
+                            .px_2(),
+                        )
+                    })
+                    .child(
+                        theme.status_bar(message.to_owned(), format!("Элементов {}", items.len())),
+                    ),
+            )
+    }
+
+    fn archive_rows(
+        &self,
+        side: PaneSide,
+        range: Range<usize>,
+        cx: &Context<Self>,
+    ) -> Vec<Stateful<Div>> {
+        let theme = self.theme;
+        let Some(archive) = self.panes.get(side).and_then(|pane| pane.archive.as_ref()) else {
+            return Vec::new();
+        };
+        let items = archive
+            .index
+            .as_ref()
+            .map(|index| index.children(&archive.folder))
+            .unwrap_or_default();
+        (range.start..range.end.min(items.len()))
+            .map(|i| {
+                let item = &items[i];
+                let path = item.path.clone();
+                let directory = item.directory;
+                theme
+                    .list_row(Interaction::default())
+                    .id(("archive-row", i))
+                    .w_full()
+                    .h(px(self.density.row_height()))
+                    .px_2()
+                    .gap_2()
+                    .flex()
+                    .items_center()
+                    .hover(move |style| style.bg(gpui_rgb(theme.tokens.colors.hover)))
+                    .child(if directory {
+                        file_glyph("folder", Rgb::from_hex(0xDC9A32), self.density.icon_size())
+                    } else {
+                        file_glyph("file", theme.tokens.colors.muted, self.density.icon_size())
+                    })
+                    .child(div().flex_1().min_w_0().truncate().child(item.name.clone()))
+                    .when(!directory, |row| {
+                        row.child(
+                            div()
+                                .flex_shrink_0()
+                                .text_size(px(12.))
+                                .child(format_size(item.size)),
+                        )
+                    })
+                    .when(directory, |row| {
+                        row.cursor_pointer()
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.activate_pane(side, window, cx);
+                                if let Some(view) = this.panes.active_mut().archive.as_mut() {
+                                    view.folder = path.clone();
+                                    cx.notify();
+                                }
+                            }))
+                    })
+            })
+            .collect()
     }
 
     fn column(
