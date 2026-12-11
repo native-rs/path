@@ -37,6 +37,7 @@ use crate::theme::{self, Palette};
 
 mod library;
 mod summary;
+pub(crate) use library::open as open_library;
 pub(crate) use summary::{open_recycled, open_shell, open_system};
 
 const READONLY: u32 = 0x1;

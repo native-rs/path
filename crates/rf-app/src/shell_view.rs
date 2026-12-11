@@ -116,21 +116,21 @@ impl crate::folder_view::FolderView {
         let location = self.location().clone();
         let rf_core::history::Location::Shell { parsing, .. } = &location else { return };
         let folder_name = location.title();
-        let parsing = parsing.clone();
         let folder_parsing = parsing.clone();
         let selected = if background { Vec::new() } else { self.shell_menu_selection() };
-        let items: Vec<PathBuf> = selected.iter().map(|item| PathBuf::from(&item.parsing)).collect();
+        let target = match selected.as_slice() {
+            [] => rf_win::ctxmenu::ShellTarget::Background(PathBuf::from(parsing)),
+            [one] => rf_win::ctxmenu::ShellTarget::One(PathBuf::from(&one.parsing)),
+            _ => rf_win::ctxmenu::ShellTarget::Items(selected.iter().map(|item| PathBuf::from(&item.parsing)).collect()),
+        };
+        let label = cx.global::<crate::settings::Settings>().menu.properties.then(|| t!("Özellikler"));
+        let mut pt = windows::Win32::Foundation::POINT::default();
+        unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt);
+        }
         let (tx, rx) = futures::channel::oneshot::channel();
         rf_win::sta::run(move |owner| {
-            let mut pt = windows::Win32::Foundation::POINT::default();
-            unsafe {
-                let _ = windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt);
-            }
-            let r = match items.as_slice() {
-                [] => rf_win::ctxmenu::show_for_background(owner, std::path::Path::new(&parsing), (pt.x, pt.y), false, &[]),
-                [one] => rf_win::ctxmenu::show_for_one(owner, one, (pt.x, pt.y), false, &[]),
-                many => rf_win::ctxmenu::show_for_items(owner, many, (pt.x, pt.y), false, &[]),
-            };
+            let r = rf_win::ctxmenu::show_for_namespace(owner, &target, (pt.x, pt.y), label);
             let _ = tx.send(r.map_err(|e| format!("{e:#}")));
         });
         cx.spawn(async move |this, cx| {

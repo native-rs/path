@@ -13,7 +13,7 @@ use crate::select_box::{Choice, select_box};
 use crate::t;
 use crate::theme::{self, Palette};
 
-pub(super) fn open(file: PathBuf, name: String, cx: &mut App) {
+pub(crate) fn open(file: PathBuf, name: String, cx: &mut App) {
     open_on_display(file, name, true, cx);
 }
 

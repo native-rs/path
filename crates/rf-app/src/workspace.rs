@@ -4011,6 +4011,47 @@ impl Workspace {
         crate::fluent_menu::show_context(Menu { quick: Vec::new(), items }, window.mouse_position(), window, cx);
     }
 
+    fn sidebar_open_items(target: Location, cx: &mut Context<Self>) -> Vec<crate::fluent_menu::Item> {
+        use crate::fluent_menu::{Item, MenuIcon};
+        let open = |f: fn(&mut Self, Location, &mut Window, &mut Context<Self>)| {
+            let me = cx.entity().downgrade();
+            let target = target.clone();
+            move |window: &mut Window, cx: &mut App| {
+                let _ = me.update(cx, |ws, cx| f(ws, target.clone(), window, cx));
+            }
+        };
+        vec![
+            Item::action(t!("Aç"), MenuIcon::Lucide(L::SquareArrowOutUpRight), open(|ws, to, w, cx| ws.navigate(to, w, cx))),
+            Item::action(t!("Yeni sekmede aç"), MenuIcon::Lucide(L::SquarePlus), open(|ws, to, w, cx| ws.open_tab_as_set(to, false, w, cx))),
+            Item::action(t!("Yeni pencerede aç"), MenuIcon::Lucide(L::AppWindow), open(|_, to, w, cx| {
+                let mut bounds = w.bounds();
+                bounds.origin.x += px(36.);
+                bounds.origin.y += px(36.);
+                cx.defer(move |cx| {
+                    crate::open_main_window_in_front_at(Some(to), Some(WindowBounds::Windowed(bounds)), cx);
+                });
+            })),
+        ]
+    }
+
+    fn sidebar_namespace_menu(&mut self, location: Location, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::fluent_menu::{Item, Menu, MenuIcon};
+        let mut items = Self::sidebar_open_items(location.clone(), cx);
+        let images = self.images.clone();
+        items.push(Item::Separator);
+        items.push(Item::action(t!("Özellikler"), MenuIcon::Lucide(L::Wrench), move |_, cx| {
+            match &location {
+                Location::Shell { parsing, name } => {
+                    crate::properties_view::open_shell(Vec::new(), parsing.clone(), name.clone(), images.clone(), cx);
+                }
+                Location::Library { file, name } => crate::properties_view::open_library(file.clone(), name.clone(), cx),
+                _ => {}
+            }
+        }));
+        crate::ctx_menu::own_access_keys(&mut items);
+        crate::fluent_menu::show_context(Menu { quick: Vec::new(), items }, window.mouse_position(), window, cx);
+    }
+
     /// Right-click on a sidebar folder/drive: the Explorer menu (eject, properties, format…)
     /// plus open in new tab/window and pin/unpin.
     fn sidebar_menu(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
@@ -4066,30 +4107,15 @@ impl Workspace {
                 let _ = me.update(cx, |ws, cx| f(ws, p, w, cx));
             }
         };
-        let mut items = vec![
-            Item::action(t!("Aç"), MenuIcon::Lucide(L::SquareArrowOutUpRight), with(|ws, p, w, cx| ws.navigate(Location::Path(p), w, cx))),
-            Item::action(t!("Yeni sekmede aç"), MenuIcon::Lucide(L::SquarePlus), with(|ws, p, w, cx| {
-                let keep = ws.active;
-                ws.open_tab(Location::Path(p), w, cx);
-                if !cx.global::<crate::settings::Settings>().focus_new_tab {
-                    ws.activate(keep, w, cx);
-                }
-            })),
-            Item::action(t!("Yeni pencerede aç"), MenuIcon::Lucide(L::AppWindow), with(|_, p, w, cx| {
-                let mut b = w.bounds();
-                b.origin.x += px(36.);
-                b.origin.y += px(36.);
-                cx.defer(move |cx| {
-                    crate::open_main_window_in_front_at(Some(Location::Path(p)), Some(WindowBounds::Windowed(b)), cx);
-                });
-            })),
+        let mut items = Self::sidebar_open_items(Location::Path(path.clone()), cx);
+        items.extend([
             Item::Separator,
             if is_pinned {
                 Item::action(t!("Kenar çubuğundan kaldır"), MenuIcon::Lucide(L::PinOff), with(|ws, p, _, cx| ws.set_pinned(p, false, cx)))
             } else {
                 Item::action(t!("Kenar çubuğuna sabitle"), MenuIcon::Lucide(L::Pin), with(|ws, p, _, cx| ws.set_pinned(p, true, cx)))
             },
-        ];
+        ]);
         // a folder of the user's own in the Drives section (issue 408); a drive is there already
         if !root {
             let listed = cx.global::<crate::settings::Settings>().drive_places.contains(&path);
@@ -5639,6 +5665,7 @@ impl Workspace {
         let target3 = target.clone();
         let spring_to = target.clone();
         let drop_dir = target.path().map(Path::to_path_buf);
+        let namespace_target = matches!(target, Location::Shell { .. } | Location::Library { .. }).then(|| target.clone());
         let drop_bg = p.selection;
         let drop_border = p.accent;
         // on the rail only the icon; hovering the rail opens the full sidebar over the content
@@ -5903,6 +5930,12 @@ impl Workspace {
                         this.sidebar_menu(path.clone(), window, cx);
                     }),
                 )
+            })
+            .when_some(namespace_target, |d, location| {
+                d.on_mouse_down(MouseButton::Right, cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.sidebar_namespace_menu(location.clone(), window, cx);
+                }))
             })
             .when(matches!(target3, Location::Downloads), |d| {
                 d.on_mouse_down(

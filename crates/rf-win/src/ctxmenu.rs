@@ -273,7 +273,7 @@ pub fn show_for_items(
     extra: &[ExtraItem],
 ) -> anyhow::Result<MenuOutcome> {
     let cm = menu_for_items(owner, items)?;
-    run_menu(owner, &cm, working_dir(&ShellTarget::Items(items.to_vec())).as_deref(), items, screen, extended, true, extra)
+    run_menu(owner, &cm, working_dir(&ShellTarget::Items(items.to_vec())).as_deref(), items, screen, extended, true, extra, None)
 }
 
 /// Menu for one item (used by the sidebar).
@@ -286,7 +286,7 @@ pub fn show_for_one(
 ) -> anyhow::Result<MenuOutcome> {
     let cm = menu_for_one(owner, item)?;
     // no inline rename from the sidebar
-    run_menu(owner, &cm, working_dir(&ShellTarget::One(item.to_path_buf())).as_deref(), &[item.to_path_buf()], screen, extended, false, extra)
+    run_menu(owner, &cm, working_dir(&ShellTarget::One(item.to_path_buf())).as_deref(), &[item.to_path_buf()], screen, extended, false, extra, None)
 }
 
 /// Background (empty space) menu of a folder.
@@ -298,7 +298,22 @@ pub fn show_for_background(
     extra: &[ExtraItem],
 ) -> anyhow::Result<MenuOutcome> {
     let (cm, _site) = menu_for_background(owner, dir)?;
-    run_menu(owner, &cm, Some(dir), &[], screen, extended, false, extra)
+    run_menu(owner, &cm, Some(dir), &[], screen, extended, false, extra, None)
+}
+
+/// Shell namespace folders may have no Properties verb, or no context menu at all.
+pub fn show_for_namespace(owner: HWND, target: &ShellTarget, screen: (i32, i32), properties: Option<&str>) -> anyhow::Result<MenuOutcome> {
+    let dir = working_dir(target);
+    let items = match target {
+        ShellTarget::One(item) => std::slice::from_ref(item),
+        ShellTarget::Items(items) => items.as_slice(),
+        ShellTarget::Background(_) => &[],
+    };
+    match context_menu_for(owner, target) {
+        Ok((menu, _, _site)) => run_menu(owner, &menu, dir.as_deref(), items, screen, false, false, &[], properties),
+        Err(_) if let Some(label) = properties => Ok(properties_only(owner, screen, label, dir.as_deref(), items)),
+        Err(error) => Err(error),
+    }
 }
 
 // ---------- the shell menu as data (rendered by the app's own Fluent menu) ----------
@@ -1013,6 +1028,7 @@ fn run_menu(
     extended: bool,
     can_rename: bool,
     extra: &[ExtraItem],
+    properties: Option<&str>,
 ) -> anyhow::Result<MenuOutcome> {
     unsafe {
         let hmenu = CreatePopupMenu()?;
@@ -1027,9 +1043,16 @@ fn run_menu(
         }
         if let Err(e) = cm.QueryContextMenu(hmenu, 0, 1, 0x7FFF, flags).ok() {
             let _ = DestroyMenu(hmenu);
+            if let Some(label) = properties {
+                return Ok(properties_only(owner, (x, y), label, dir, items));
+            }
             return Err(e.into());
         }
         insert_extras(hmenu, extra);
+        let add_properties = properties.filter(|_| !has_properties(cm, hmenu));
+        if let Some(label) = add_properties {
+            insert_extras(hmenu, &[ExtraItem { id: 0, label: label.to_owned(), enabled: true }]);
+        }
         crate::extpin::pin_loaded();
 
         let cm2: Option<IContextMenu2> = cm.cast().ok();
@@ -1064,6 +1087,8 @@ fn run_menu(
         let id = cmd.0 as u32;
         let result = if id == 0 {
             Ok(MenuOutcome::Dismissed)
+        } else if id == EXTRA_BASE && add_properties.is_some() {
+            Ok(properties_outcome(dir, items))
         } else if id >= EXTRA_BASE {
             Ok(MenuOutcome::Custom(id - EXTRA_BASE))
         } else {
@@ -1076,6 +1101,34 @@ fn run_menu(
         // (submenus filled while it was open and the command itself may have loaded more)
         crate::extpin::pin_loaded();
         result
+    }
+}
+
+fn has_properties(cm: &IContextMenu, menu: windows::Win32::UI::WindowsAndMessaging::HMENU) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetMenuItemCount, GetMenuItemID, GetSubMenu};
+    let count = unsafe { GetMenuItemCount(Some(menu)) }.max(0);
+    (0..count).any(|position| {
+        let id = unsafe { GetMenuItemID(menu, position) };
+        if (1..=0x7fff).contains(&id) {
+            let mut caption = [0; 256];
+            let len = unsafe { GetMenuStringW(menu, id, Some(&mut caption), MF_BYCOMMAND) }.max(0) as usize;
+            is_properties_command(&verb_of(cm, (id - 1) as usize), &String::from_utf16_lossy(&caption[..len]))
+        } else {
+            let submenu = unsafe { GetSubMenu(menu, position) };
+            !submenu.0.is_null() && has_properties(cm, submenu)
+        }
+    })
+}
+
+fn properties_outcome(dir: Option<&Path>, items: &[PathBuf]) -> MenuOutcome {
+    classic_properties_target("properties", dir, items).map_or(MenuOutcome::Dismissed, MenuOutcome::Properties)
+}
+
+fn properties_only(owner: HWND, screen: (i32, i32), label: &str, dir: Option<&Path>, items: &[PathBuf]) -> MenuOutcome {
+    let item = ExtraItem { id: 0, label: label.to_owned(), enabled: true };
+    match show_simple(owner, screen, &[item]) {
+        Some(0) => properties_outcome(dir, items),
+        _ => MenuOutcome::Dismissed,
     }
 }
 
