@@ -1836,6 +1836,67 @@ mod tests {
     }
 
     #[test]
+    fn replay_move_restores_and_repeats_the_exact_keep_both_name() {
+        let base = base("replay-move");
+        let source = base.join("source");
+        let target = base.join("target");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::create_dir_all(&target).unwrap();
+        let original = source.join("документ.txt");
+        let existing = target.join("документ.txt");
+        std::fs::write(&original, b"incoming").unwrap();
+        std::fs::write(&existing, b"already there").unwrap();
+        let t = Arc::new(answering(Resolve::KeepBoth));
+        assert!(transfer(Transfer::Move, &[original.clone()], &target, t.clone()).unwrap());
+        let moved = t.results.lock().unwrap()[0].1.clone();
+        assert_ne!(moved, existing);
+        assert!(!original.exists());
+        assert!(replay_transfer(Transfer::Move, &moved, &original, &tracker()).unwrap());
+        assert_eq!(std::fs::read(&original).unwrap(), b"incoming");
+        assert!(!moved.exists());
+        assert!(replay_transfer(Transfer::Move, &original, &moved, &tracker()).unwrap());
+        assert!(!original.exists());
+        assert_eq!(std::fs::read(&moved).unwrap(), b"incoming");
+        assert_eq!(std::fs::read(&existing).unwrap(), b"already there");
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn replay_copy_keeps_its_exact_name_and_refuses_a_later_occupant() {
+        let base = base("replay-copy");
+        let source = base.join("input");
+        let target = base.join("target/output");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::write(source.join("file.txt"), b"new data").unwrap();
+        assert!(replay_transfer(Transfer::Copy, &source, &target, &tracker()).unwrap());
+        assert_eq!(std::fs::read(target.join("file.txt")).unwrap(), b"new data");
+        assert_eq!(std::fs::read(source.join("file.txt")).unwrap(), b"new data");
+        std::fs::write(target.join("file.txt"), b"other data").unwrap();
+        assert!(replay_transfer(Transfer::Copy, &source, &target, &tracker()).is_err());
+        assert_eq!(std::fs::read(target.join("file.txt")).unwrap(), b"other data");
+        assert_eq!(std::fs::read_dir(target.parent().unwrap()).unwrap().count(), 1);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn replay_cancellation_and_an_occupied_move_leave_files_in_place() {
+        let base = base("replay-occupied");
+        let source = base.join("after.txt");
+        let target = base.join("before.txt");
+        std::fs::write(&source, b"moved item").unwrap();
+        std::fs::write(&target, b"another item").unwrap();
+        assert!(replay_transfer(Transfer::Move, &source, &target, &tracker()).is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), b"another item");
+        assert_eq!(std::fs::read(&source).unwrap(), b"moved item");
+        let t = tracker();
+        t.cancel.store(true, Ordering::Relaxed);
+        let missing = base.join("absent/before.txt");
+        assert!(!replay_transfer(Transfer::Move, &source, &missing, &t).unwrap());
+        assert!(!missing.parent().unwrap().exists());
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
     fn move_deletes_sources_only_after_everything_arrived() {
         let base = base("fastmove");
         let (src, keep, dst) = (base.join("kaynak"), base.join("kopya-referans"), base.join("hedef"));
