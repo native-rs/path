@@ -162,10 +162,10 @@ impl Density {
 
     pub const fn tile_width(self) -> f32 {
         match self {
-            Self::Compact => 104.,
-            Self::Normal => 128.,
-            Self::Large => 152.,
-            Self::ExtraLarge => 184.,
+            Self::Compact => 100.,
+            Self::Normal => 124.,
+            Self::Large => 148.,
+            Self::ExtraLarge => 180.,
         }
     }
 }

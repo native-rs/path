@@ -50,10 +50,14 @@ pub(super) struct GridLayout {
 }
 
 impl GridLayout {
+    pub const GAP: f32 = 4.;
+
     pub fn new(width: f32, preferred: f32) -> Self {
         let available = (width - 16.).max(0.);
         let tile_width = preferred.min(available);
-        let columns = ((available + 8.) / (preferred + 8.)).floor().max(1.) as usize;
+        let columns = ((available + Self::GAP) / (preferred + Self::GAP))
+            .floor()
+            .max(1.) as usize;
         Self {
             columns,
             tile_width,
@@ -74,7 +78,11 @@ impl GridLayout {
     }
 
     pub fn artwork_size(self) -> f32 {
-        (self.tile_width - 24.).clamp(16., 140.)
+        (self.tile_width - 28.).clamp(16., 140.)
+    }
+
+    pub fn row_height(self) -> f32 {
+        self.artwork_size() + 54.
     }
 }
 

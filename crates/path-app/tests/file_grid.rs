@@ -24,3 +24,11 @@ fn a_narrow_pane_never_clips_the_single_tile() {
     assert_eq!(grid.tile_width, 62.);
     assert_eq!(grid.entries(0, 0), 0..0);
 }
+
+#[test]
+fn standard_grid_fits_nine_columns_without_crowding_the_artwork() {
+    let grid = GridLayout::new(1200., 124.);
+    assert_eq!(grid.columns, 9);
+    assert_eq!(grid.artwork_size(), 96.);
+    assert_eq!(grid.row_height(), 150.);
+}

@@ -1654,8 +1654,7 @@ impl PathWindow {
             .map(|row| {
                 div()
                     .flex()
-                    .gap_2()
-                    .pb_2()
+                    .gap(px(GridLayout::GAP))
                     .children(self.file_rows(
                         side,
                         grid.entries(row, pane.visible.len()),
@@ -1755,11 +1754,12 @@ impl PathWindow {
                     .when_some(grid, |tile, grid| {
                         let size = grid.artwork_size();
                         tile.w(px(grid.tile_width))
-                            .h(px(size + 34.))
+                            .h(px(grid.row_height()))
                             .flex_shrink_0()
                             .flex_col()
-                            .justify_center()
-                            .gap_1()
+                            .justify_start()
+                            .pt(px(12.))
+                            .gap(px(6.))
                             .px_1()
                             .child(
                                 div()
@@ -1775,11 +1775,11 @@ impl PathWindow {
                                         img(thumbnail)
                                             .w(px(size * dimensions.width.0 as f32 / longest))
                                             .h(px(size * dimensions.height.0 as f32 / longest))
-                                            .when(!is_directory, |picture| picture.rounded(px(5.)))
+                                            .when(!is_directory, |picture| picture.rounded(px(4.)))
                                             .object_fit(ObjectFit::Contain)
                                             .into_any_element()
                                     } else if let Some(icon_image) = grid_icon {
-                                        artwork(Some(icon_image), icon, tone, size * 0.9)
+                                        artwork(Some(icon_image), icon, tone, size)
                                             .into_any_element()
                                     } else {
                                         artwork(image.clone(), icon, tone, size.min(50.))
@@ -1789,13 +1789,13 @@ impl PathWindow {
                             .child(
                                 div()
                                     .w_full()
-                                    .h(px(28.))
+                                    .h(px(30.))
                                     .flex_shrink_0()
                                     .line_clamp(2)
                                     .text_ellipsis()
                                     .text_center()
                                     .text_size(px(12.))
-                                    .line_height(px(14.))
+                                    .line_height(px(15.))
                                     .child(name.clone()),
                             )
                     })
