@@ -21,13 +21,14 @@
 
 ## В составе native.
 
-[Flow](https://github.com/native-rs/flow)
+- [Flow](https://github.com/native-rs/flow) — очередь и ход файловых операций.
+- [Pack](https://github.com/native-rs/pack) — отдельный архиватор native. Path показывает содержимое архива в файловой панели. Интеграция для запуска операций сжатия и распаковки из Path запланирована после проверки интерфейса Pack.
 
 [Весь каталог](https://github.com/native-rs#компоненты)
 
 ## Локальная сборка Preview
 
-Path 0.3.6 Preview для Windows x64 включает вкладки, две панели, настраиваемую боковую панель, контекстное меню и предпросмотр. Светлая и тёмная палитры используют токены native SDK. Навигация, команды и настройки используют Gravity UI Icons. Значки и миниатюры файлов и папок загружаются из Windows Shell.
+Path 0.3.7 Preview для Windows x64 включает вкладки, две панели, настраиваемую боковую панель, контекстное меню и предпросмотр. Светлая и тёмная палитры используют токены native SDK. Навигация, команды и настройки используют Gravity UI Icons. Значки и миниатюры файлов и папок загружаются из Windows Shell.
 
 Для сборки нужны Rust 1.100.1, MSVC и Windows SDK с компилятором шейдеров `fxc.exe`. Для установщика нужен Inno Setup 6. Команды запускаются из папки репозитория.
 
@@ -37,6 +38,6 @@ cargo build --locked --profile fast --target x86_64-pc-windows-msvc -p rf-dialog
 .\tools\package-preview.ps1 -BuildDirectory .\target\x86_64-pc-windows-msvc\fast
 ```
 
-Установщик появится в папке `dist`. Настройка «Dock и оболочка» → «Интеграция с Windows» → «Сделать диспетчером файлов по умолчанию» управляет открытием папок и Win+E для текущей учётной записи Windows.
+Установщик появится в папке `dist`. Настройка «Dock и оболочка» → «Интеграция с Windows» → «Сделать диспетчером файлов по умолчанию» перенаправляет открытие папок в Path для текущей учётной записи Windows. На некоторых сборках Windows 11 перехват Win+E требует запущенного Path.
 
 Эта ветка адаптирует основу [RustyFiles, ревизия 0a638aa](https://github.com/gelenmedya/rustyfiles/tree/0a638aa62b340f90cfd3138972535c84c0621192). [Лицензия MIT](LICENSE) и [лицензия Gravity UI Icons](crates/rf-app/assets/gravity/LICENSE) входят в установщик. Ревизия [native SDK](https://github.com/native-rs/sdk) закреплена в `vendor/native-sdk.source`.

@@ -34,11 +34,21 @@ fn wanted_location(wanted: Option<&str>) -> (String, i32) {
 /// Errors on one shortcut (a read-only file, a pin that is gone) do not stop the others. The shell is not told ([`apply`] tells it).
 pub fn apply_to(links: &[PathBuf], program: &Path, wanted: Option<&str>) -> usize {
     let (icon, index) = wanted_location(wanted);
+    let resolved_program = program.canonicalize().ok();
     let mut changed = 0;
     for link in links.iter().filter(|l| l.is_file()) {
         let Ok(mut d) = shortcut::details(link) else { continue };
-        let target = Path::new(&d.target);
-        if !target.as_os_str().eq_ignore_ascii_case(program.as_os_str()) || (d.icon.eq_ignore_ascii_case(&icon) && d.icon_index == index) {
+        if d.icon.eq_ignore_ascii_case(&icon) && d.icon_index == index {
+            continue;
+        }
+        let matches = Path::new(&d.target).as_os_str().eq_ignore_ascii_case(program.as_os_str())
+            || resolved_program.as_ref().is_some_and(|expected| {
+                // The editable fields keep the raw %VAR% target. Resolve it only for comparison.
+                shortcut::resolve(link).ok()
+                    .and_then(|resolved| resolved.target.canonicalize().ok())
+                    .is_some_and(|target| target.as_os_str().eq_ignore_ascii_case(expected.as_os_str()))
+            });
+        if !matches {
             continue;
         }
         d.icon = icon.clone();

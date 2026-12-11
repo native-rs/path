@@ -5184,18 +5184,22 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             p,
             L::AppWindow,
             t!("Varsayılan dosya yöneticisi olarak ayarla"),
-            Some(t!("Klasörler, Win+E ve Dosya Gezgini'nin kendisi (aramadan ya da kısayolundan açılsa da) rustyfiles ile açılır. Yalnızca bu kullanıcı için; istediğiniz an geri alınır.")),
-            switch("dfm", p, dfm_on, move |window, _| {
+            Some(t!("Klasörler bu kullanıcı için Path ile açılır. Win+E kısayolunu yakalamak için Path çalışıyor olmalıdır.")),
+            switch("dfm", p, dfm_on, move |_, cx| {
                 let exe = std::env::current_exe().map(|e| rf_win::package::launch_path(&e).display().to_string()).unwrap_or_default();
-                std::thread::spawn(move || {
+                let change = cx.background_spawn(async move {
                     let classes = rf_win::default_fm::CLASSES;
-                    let r = if dfm_on { rf_win::default_fm::disable(classes) } else { rf_win::default_fm::enable(&exe, classes) };
-                    if let Err(e) = r {
-                        log::warn!("default file manager: {e:#}");
+                    let result = if dfm_on { rf_win::default_fm::disable(classes) } else { rf_win::default_fm::enable(&exe, classes) };
+                    if let Err(error) = result {
+                        log::warn!("default file manager: {error:#}");
                     }
-                    crate::DEFAULT_FM.store(rf_win::default_fm::is_enabled(classes), std::sync::atomic::Ordering::Relaxed);
+                    rf_win::default_fm::is_enabled(classes)
                 });
-                window.refresh();
+                cx.spawn(async move |cx| {
+                    crate::DEFAULT_FM.store(change.await, std::sync::atomic::Ordering::Relaxed);
+                    let _ = cx.update(|cx| cx.refresh_windows());
+                })
+                .detach();
             }),
         ),
         card(
@@ -5472,13 +5476,13 @@ fn open_url(url: &'static str) {
 pub(crate) const STORE_PAGE: &str = "ms-windows-store://pdp/?ProductId=9N240DPGLG00";
 
 fn about(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
-    const VERSION_LABEL: &str = "Path 0.3.6 Preview";
+    const VERSION_LABEL: &str = "Path 0.3.7 Preview";
     let pp = *p;
     vec![
         v_flex().px_1().py_2().gap_2()
             .child(div().text_2xl().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child("Path"))
             .child(h_flex().gap_3().items_center()
-                .child(div().text_sm().text_color(p.text_secondary).child("native. · 0.3.6 Preview"))
+                .child(div().text_sm().text_color(p.text_secondary).child("native. · 0.3.7 Preview"))
                 .child(button("copy-ver", p, t!("Kopyala"), |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(VERSION_LABEL.to_owned())))))
             .into_any_element(),
         section(p, t!("Yardım ve destek")),

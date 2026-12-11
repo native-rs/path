@@ -26,6 +26,7 @@ pub type Reply = Sender<Option<Vec<Resolve>>>;
 pub struct ConflictView {
     list: Vec<Conflict>,
     choice: Vec<Resolve>,
+    bulk: Vec<(Option<Resolve>, L)>,
     /// The per-item list instead of the three big answers.
     each: bool,
     /// Keyboard highlight among the big answers (0..4).
@@ -58,7 +59,8 @@ pub fn show_shared(list: Vec<Conflict>, reply: Rc<RefCell<Option<Reply>>>, windo
         }
         let restore = window.focused(cx);
         let n = list.len();
-        let view = cx.new(|cx| ConflictView { list, choice: vec![Resolve::KeepBoth; n], each: false, hl: 0, reply: r2, focus: cx.focus_handle() });
+        let bulk = bulk_actions(&list);
+        let view = cx.new(|cx| ConflictView { list, choice: vec![Resolve::KeepBoth; n], bulk, each: false, hl: 0, reply: r2, focus: cx.focus_handle() });
         window.focus(&view.read(cx).focus.clone(), cx);
         window.activate_window();
         cx.set_global(Host(Some((window.window_handle(), view, restore))));
@@ -101,13 +103,53 @@ fn ms(t: Option<SystemTime>) -> Option<i64> {
     t.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as i64)
 }
 
-/// The big answers, in order: (answer, icon). `None` = "choose for each".
-const BIG: [(Option<Resolve>, L); 4] = [
-    (Some(Resolve::Replace), L::Replace),
-    (Some(Resolve::Skip), L::SkipForward),
-    (Some(Resolve::KeepBoth), L::CopyPlus),
-    (None, L::ListChecks),
-];
+/// The same actions are used for rendering and keyboard navigation. `None` opens the per-file list.
+fn bulk_actions(list: &[Conflict]) -> Vec<(Option<Resolve>, L)> {
+    let mut actions = Vec::with_capacity(4);
+    if !list.iter().any(Conflict::mismatched) {
+        actions.push((Some(Resolve::Replace), L::Replace));
+    }
+    actions.push((Some(Resolve::Skip), L::SkipForward));
+    actions.push((Some(Resolve::KeepBoth), L::CopyPlus));
+    if list.len() > 1 {
+        actions.push((None, L::ListChecks));
+    }
+    actions
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Conflict, Resolve, bulk_actions};
+
+    fn conflict(dst_dir: bool) -> Conflict {
+        Conflict {
+            src: "source/item".into(),
+            dst: "destination/item".into(),
+            src_dir: false,
+            dst_dir,
+            src_size: 10,
+            dst_size: 0,
+            src_time: None,
+            dst_time: None,
+        }
+    }
+
+    #[test]
+    fn single_conflicts_cycle_through_only_the_offered_choices() {
+        let actions = bulk_actions(&[conflict(false)]);
+        assert_eq!(actions.into_iter().map(|(choice, _)| choice).collect::<Vec<_>>(), [
+            Some(Resolve::Replace), Some(Resolve::Skip), Some(Resolve::KeepBoth),
+        ]);
+    }
+
+    #[test]
+    fn replacing_all_is_unavailable_for_a_file_folder_conflict() {
+        let actions = bulk_actions(&[conflict(false), conflict(true)]);
+        assert_eq!(actions.into_iter().map(|(choice, _)| choice).collect::<Vec<_>>(), [
+            Some(Resolve::Skip), Some(Resolve::KeepBoth), None,
+        ]);
+    }
+}
 
 impl ConflictView {
     fn send(&mut self, answer: Option<Vec<Resolve>>) {
@@ -140,7 +182,7 @@ impl ConflictView {
     }
 
     fn pick_big(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        match BIG[ix].0.clone() {
+        match self.bulk[ix].0.clone() {
             Some(r) => self.all(r, window, cx),
             None => {
                 self.each = true;
@@ -162,11 +204,11 @@ impl ConflictView {
             }
             "enter" => self.pick_big(self.hl, window, cx),
             "down" if !self.each => {
-                self.hl = (self.hl + 1) % BIG.len();
+                self.hl = (self.hl + 1) % self.bulk.len();
                 cx.notify();
             }
             "up" if !self.each => {
-                self.hl = (self.hl + BIG.len() - 1) % BIG.len();
+                self.hl = (self.hl + self.bulk.len() - 1) % self.bulk.len();
                 cx.notify();
             }
             _ => return,
@@ -233,11 +275,7 @@ impl ConflictView {
             }
         };
         let mut col = v_flex().px_4().gap_1();
-        for (ix, (r, icon)) in BIG.iter().enumerate() {
-            // "choose for each" only makes sense for several
-            if r.is_none() && one {
-                continue;
-            }
+        for (ix, (r, icon)) in self.bulk.iter().enumerate() {
             let (title, desc) = text(r.clone());
             let on = ix == self.hl;
             col = col.child(

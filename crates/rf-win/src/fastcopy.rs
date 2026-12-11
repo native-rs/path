@@ -680,8 +680,11 @@ pub struct Outcome {
 /// = a move on one volume). Everything it can't do is in the returned leftovers. The journal is
 /// returned open: the caller closes it once `finish` is done (a crash before that leaves it).
 fn execute(kind: Transfer, sources: &[PathBuf], dest_dir: &Path, tracker: &Tracker, threads: usize, rename: bool) -> (Outcome, Option<Jr>) {
+    if tracker.cancel.load(Ordering::Relaxed) {
+        return (Outcome { cancelled: true, ..Default::default() }, None);
+    }
     let mut p = plan(sources, dest_dir, rename);
-    if !p.conflicts.is_empty() {
+    if !p.conflicts.is_empty() && !tracker.cancel.load(Ordering::Relaxed) {
         let list: Vec<Conflict> = p.conflicts.iter().map(|c| c.0.clone()).collect();
         let answers = match &tracker.ask {
             Some(ask) => ask(&list),
@@ -689,8 +692,11 @@ fn execute(kind: Transfer, sources: &[PathBuf], dest_dir: &Path, tracker: &Track
         };
         match answers {
             Some(a) => p.resolve(&a),
-            None => return (Outcome { cancelled: true, ..Default::default() }, None),
+            None => tracker.cancel.store(true, Ordering::Relaxed),
         }
+    }
+    if tracker.cancel.load(Ordering::Relaxed) {
+        return (Outcome { cancelled: true, ..Default::default() }, None);
     }
     p.jobs = order(std::mem::take(&mut p.jobs));
     let jr = journal_start(kind, rename, tracker.verify_mode(), sources, dest_dir, &p);
@@ -704,11 +710,17 @@ fn execute(kind: Transfer, sources: &[PathBuf], dest_dir: &Path, tracker: &Track
 /// `already`: (source, copy) pairs done before (a resumed job), checked and finished like the
 /// rest.
 fn run_jobs(mut p: Plan, tracker: &Tracker, threads: usize, journal: Option<(&Jr, Vec<usize>)>, already: Vec<(PathBuf, PathBuf)>) -> Outcome {
+    let mut created_dirs = Vec::new();
     for d in &p.dirs {
-        if let Err(e) = std::fs::create_dir(d) {
-            if e.kind() != std::io::ErrorKind::AlreadyExists {
+        if tracker.cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        match std::fs::create_dir(d) {
+            Ok(()) => created_dirs.push(d),
+            Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => {
                 log::warn!("fastcopy: mkdir {}: {e}", d.display());
             }
+            Err(_) => {}
         }
     }
     let jobs = std::mem::take(&mut p.jobs);
@@ -759,6 +771,12 @@ fn run_jobs(mut p: Plan, tracker: &Tracker, threads: usize, journal: Option<(&Jr
         jr.sync();
     }
     let cancelled = run.cancelled();
+    if cancelled {
+        // Only directories made by this run, deepest first. Completed copies and pre-existing directories stay.
+        for dir in created_dirs.into_iter().rev() {
+            let _ = std::fs::remove_dir(dir);
+        }
+    }
     // folder attributes (hidden, read-only, …) once their contents are in
     for (src, dst) in &p.new_dirs {
         if let Ok(m) = std::fs::metadata(src) {
@@ -821,6 +839,9 @@ pub fn copy(sources: &[PathBuf], dest_dir: &Path, tracker: &Tracker, threads: us
 /// `fileops::transfer_tracked`; undo pairs land in `tracker.results`. A verification failure
 /// is an `Err` (the copies stay).
 pub fn transfer(kind: Transfer, sources: &[PathBuf], dest_dir: &Path, tracker: Arc<Tracker>) -> anyhow::Result<bool> {
+    if tracker.cancel.load(Ordering::Relaxed) {
+        return Ok(false);
+    }
     // A destination that is gone is made again: Undo of a move that merged folders moves files back into the source folder the
     // merge removed once it was empty (issue 1632: "Undo fails after a folder-merge Move"). Nothing else asks for a folder that
     // does not exist; one the user cannot write to still fails below, as before.
