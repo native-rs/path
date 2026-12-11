@@ -9,6 +9,16 @@ pub(super) struct FileColumns {
     pub size: bool,
 }
 
+impl FileColumns {
+    pub fn for_width(width: f32) -> Self {
+        Self {
+            modified: width >= 360.,
+            kind: width >= 540.,
+            size: width >= 250.,
+        }
+    }
+}
+
 pub(super) struct FileLayout {
     pub sidebar: f32,
     pub inspector: Option<f32>,
@@ -28,11 +38,7 @@ impl FileLayout {
         Self {
             sidebar,
             inspector,
-            columns: FileColumns {
-                modified: list_width >= 360.,
-                kind: list_width >= 540.,
-                size: list_width >= 250.,
-            },
+            columns: FileColumns::for_width(list_width),
         }
     }
 }

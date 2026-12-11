@@ -1,6 +1,7 @@
 mod input;
 mod layout;
 mod order;
+mod panes;
 mod pins;
 mod selection;
 mod view;
@@ -12,6 +13,7 @@ use native_config::JsonFile;
 use native_fs::{Drive, DriveKind, Entry, ListingError, VolumeSpace};
 use native_ui::{ColorScheme, gpui_kit::NativeTheme};
 use order::{Sort, SortColumn, visible_order};
+use panes::{PaneSide, Panes, Tab, valid_transfer};
 use pins::Pins;
 use selection::{Density, Selection, SelectionMode};
 use serde::{Deserialize, Serialize};
@@ -29,8 +31,31 @@ use windows::{
 actions!(
     path,
     [
-        Back, Forward, Up, Refresh, NewTab, CloseTab, EditPath, Find, Open, Previous, Next, Escape,
-        Rename, NewFolder, SelectAll, Copy, Cut, Paste, Recycle, Properties, CopyPath
+        Back,
+        Forward,
+        Up,
+        Refresh,
+        NewTab,
+        CloseTab,
+        EditPath,
+        Find,
+        Open,
+        Previous,
+        Next,
+        Escape,
+        Rename,
+        NewFolder,
+        SelectAll,
+        Copy,
+        Cut,
+        Paste,
+        Recycle,
+        Properties,
+        CopyPath,
+        ToggleSplit,
+        OtherPane,
+        CopyToPane,
+        MoveToPane
     ]
 );
 
@@ -58,27 +83,12 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("delete", Recycle, Some("PathRows")),
         KeyBinding::new("alt-enter", Properties, Some("PathRows")),
         KeyBinding::new("ctrl-shift-c", CopyPath, Some("PathRows")),
+        KeyBinding::new("ctrl-shift-2", ToggleSplit, Some("Path")),
+        KeyBinding::new("f6", OtherPane, Some("Path")),
+        KeyBinding::new("alt-shift-c", CopyToPane, Some("PathRows")),
+        KeyBinding::new("alt-shift-m", MoveToPane, Some("PathRows")),
         KeyBinding::new("escape", Escape, Some("Path")),
     ]);
-}
-
-#[derive(Clone)]
-struct Tab {
-    history: Vec<PathBuf>,
-    position: usize,
-}
-
-impl Tab {
-    fn new(path: PathBuf) -> Self {
-        Self {
-            history: vec![path],
-            position: 0,
-        }
-    }
-
-    fn path(&self) -> &Path {
-        &self.history[self.position]
-    }
 }
 
 enum Load {
@@ -86,10 +96,67 @@ enum Load {
     Done(Result<Vec<Entry>, ListingError>),
 }
 
-#[derive(Default)]
-struct Filter {
-    show_hidden: bool,
+struct FilePane {
+    tabs: Vec<Tab>,
+    active: usize,
+    entries: Arc<[Entry]>,
+    rows: Arc<[Entry]>,
+    visible: Vec<usize>,
+    sort: Sort,
+    filter_task: Option<Task<()>>,
+    selection: Selection,
     query: String,
+    listing: Option<Arc<AtomicBool>>,
+    loading: bool,
+    status: Option<String>,
+    scroll: UniformListScrollHandle,
+}
+
+impl FilePane {
+    fn new(path: PathBuf, sort: Sort) -> Self {
+        Self {
+            tabs: vec![Tab::new(path)],
+            active: 0,
+            entries: Arc::default(),
+            rows: Arc::default(),
+            visible: Vec::new(),
+            sort,
+            filter_task: None,
+            selection: Selection::default(),
+            query: String::new(),
+            listing: None,
+            loading: false,
+            status: None,
+            scroll: UniformListScrollHandle::new(),
+        }
+    }
+
+    fn path(&self) -> &Path {
+        self.tabs[self.active].path()
+    }
+
+    fn entry(&self, index: usize) -> Option<&Entry> {
+        self.visible.get(index).map(|&index| &self.rows[index])
+    }
+
+    fn selected_items(&self) -> impl Iterator<Item = &Entry> {
+        self.visible.iter().filter_map(|&index| {
+            let entry = &self.rows[index];
+            self.selection.contains(&entry.name).then_some(entry)
+        })
+    }
+
+    fn cancel_listing(&mut self) {
+        if let Some(cancel) = self.listing.take() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+impl Drop for FilePane {
+    fn drop(&mut self) {
+        self.cancel_listing();
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -138,22 +205,12 @@ enum Editor {
 
 pub struct PathWindow {
     home: PathBuf,
-    tabs: Vec<Tab>,
-    active: usize,
-    entries: Arc<[Entry]>,
-    rows: Arc<[Entry]>,
-    visible: Vec<usize>,
-    sort: Sort,
+    panes: Panes<FilePane>,
+    show_hidden: bool,
     pins: Pins,
-    filter_task: Option<Task<()>>,
-    selection: Selection,
     shell_icons: ShellIcons,
     density: Density,
     busy: bool,
-    filter: Filter,
-    listing: Option<Arc<AtomicBool>>,
-    loading: bool,
-    status: Option<String>,
     preview_on: bool,
     preview: Option<preview::Preview>,
     compact_preview_open: bool,
@@ -176,7 +233,6 @@ pub struct PathWindow {
     editor: Option<Editor>,
     editing_address: bool,
     rows_focus: FocusHandle,
-    scroll: UniformListScrollHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -212,7 +268,8 @@ impl PathWindow {
                 while errors.recv().await.is_ok() {
                     if entity
                         .update(cx, |this, cx| {
-                            this.status = Some("Не удалось сохранить настройки Path".into());
+                            this.panes.active_mut().status =
+                                Some("Не удалось сохранить настройки Path".into());
                             cx.notify();
                         })
                         .is_err()
@@ -262,7 +319,8 @@ impl PathWindow {
                         if path.is_absolute() {
                             this.go(path, window, cx);
                         } else {
-                            this.status = Some("Введите полный путь к папке".into());
+                            this.panes.active_mut().status =
+                                Some("Введите полный путь к папке".into());
                             cx.notify();
                         }
                     }
@@ -270,8 +328,11 @@ impl PathWindow {
             ),
             cx.subscribe_in(&query, window, |this, input, event: &InputEvent, _, cx| {
                 if matches!(event, InputEvent::Change) {
-                    this.filter.query = input.read(cx).value().trim().to_owned();
-                    this.refilter(cx);
+                    let query = input.read(cx).value().trim().to_owned();
+                    if query != this.panes.active().query {
+                        this.panes.active_mut().query = query;
+                        this.refilter(this.panes.active_side(), cx);
+                    }
                 }
             }),
             cx.subscribe_in(
@@ -292,30 +353,18 @@ impl PathWindow {
             }),
         ];
         let mut this = Self {
-            tabs: vec![Tab::new(
+            panes: Panes::new(FilePane::new(
                 initial
                     .filter(|p| p.is_absolute())
                     .unwrap_or_else(|| home.clone()),
-            )],
+                defaults.sort,
+            )),
             home,
-            active: 0,
-            entries: Arc::default(),
-            rows: Arc::default(),
-            visible: Vec::new(),
-            sort: defaults.sort,
+            show_hidden: defaults.show_hidden,
             pins: defaults.pins,
-            filter_task: None,
-            selection: Selection::default(),
             shell_icons,
             density: defaults.density,
             busy: false,
-            filter: Filter {
-                show_hidden: defaults.show_hidden,
-                ..Filter::default()
-            },
-            listing: None,
-            loading: false,
-            status: None,
             preview_on: defaults.preview_on,
             preview: None,
             compact_preview_open: false,
@@ -338,7 +387,6 @@ impl PathWindow {
             editor: None,
             editing_address: false,
             rows_focus: cx.focus_handle(),
-            scroll: UniformListScrollHandle::new(),
             _subscriptions: subscriptions,
         };
         this.reload(window, cx);
@@ -349,8 +397,14 @@ impl PathWindow {
                     .update_in(cx, |this, window, cx| {
                         window.activate_window();
                         if let Some(path) = path.filter(|path| path.is_absolute()) {
-                            if let Some(tab) = this.tabs.iter().position(|tab| tab.path() == path) {
-                                this.active = tab;
+                            if let Some(tab) = this
+                                .panes
+                                .active()
+                                .tabs
+                                .iter()
+                                .position(|tab| tab.path() == path)
+                            {
+                                this.panes.active_mut().active = tab;
                                 this.reload(window, cx);
                             } else {
                                 this.add_tab(path, window, cx);
@@ -371,27 +425,18 @@ impl PathWindow {
     }
 
     fn path(&self) -> &Path {
-        self.tabs[self.active].path()
+        self.panes.active().path()
     }
 
     fn go(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let tab = &mut self.tabs[self.active];
-        if tab.path() != path {
-            tab.history.truncate(tab.position + 1);
-            tab.history.push(path);
-            tab.position += 1;
-        }
+        let pane = self.panes.active_mut();
+        pane.tabs[pane.active].go(path);
         self.reload(window, cx);
     }
 
     fn step(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
-        let tab = &mut self.tabs[self.active];
-        if let Some(index) = tab
-            .position
-            .checked_add_signed(delta)
-            .filter(|i| *i < tab.history.len())
-        {
-            tab.position = index;
+        let pane = self.panes.active_mut();
+        if pane.tabs[pane.active].step(delta) {
             self.reload(window, cx);
         }
     }
@@ -403,49 +448,86 @@ impl PathWindow {
     }
 
     fn add_tab(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        self.active = self.tabs.len();
-        self.tabs.push(Tab::new(path));
+        let pane = self.panes.active_mut();
+        pane.active = pane.tabs.len();
+        pane.tabs.push(Tab::new(path));
         self.reload(window, cx);
     }
 
     fn close_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if self.tabs.len() == 1 {
+        let pane = self.panes.active_mut();
+        if pane.tabs.len() == 1 || index >= pane.tabs.len() {
             return;
         }
-        self.tabs.remove(index);
-        if index <= self.active {
-            self.active = self.active.saturating_sub(1);
+        pane.tabs.remove(index);
+        if index <= pane.active {
+            pane.active = pane.active.saturating_sub(1);
             self.reload(window, cx);
         }
         cx.notify();
     }
 
-    fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(old) = &self.listing {
-            old.store(true, Ordering::Relaxed);
-        }
-        let cancel = Arc::new(AtomicBool::new(false));
-        self.listing = Some(cancel.clone());
-        self.loading = true;
+    fn toggle_split(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings = false;
-        self.status = None;
-        self.filter_task = None;
-        self.entries = Arc::default();
-        self.rows = Arc::default();
-        self.visible.clear();
-        self.selection.clear();
-        self.preview_generation = self.preview_generation.wrapping_add(1);
-        self.preview = None;
-        self.compact_preview_open = false;
-        self.editor = None;
+        if self.panes.is_split() {
+            let was_right = self.panes.active_side() == PaneSide::Right;
+            self.panes.unsplit();
+            if was_right {
+                self.scan(PaneSide::Left, false, cx);
+            }
+        } else {
+            let left = self.panes.active();
+            let right = FilePane::new(left.path().to_owned(), left.sort);
+            self.panes.split(right);
+            self.scan(PaneSide::Right, true, cx);
+        }
+        self.sync_pane(window, cx);
+    }
+
+    fn activate_pane(&mut self, side: PaneSide, window: &mut Window, cx: &mut Context<Self>) {
+        if self.panes.activate(side) {
+            self.sync_pane(window, cx);
+        }
+    }
+
+    fn sync_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.context_menu = None;
+        self.editor = None;
         self.editing_address = false;
-        self.scroll = UniformListScrollHandle::new();
-        self.filter.query.clear();
-        let path = self.path().to_owned();
+        self.compact_preview_open = false;
+        let query = self.panes.active().query.clone();
         self.query
-            .update(cx, |state, cx| state.set_value("", window, cx));
+            .update(cx, |state, cx| state.set_value(query, window, cx));
         window.focus(&self.rows_focus, cx);
+        self.update_preview(cx);
+    }
+
+    fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.panes.active_mut().query.clear();
+        self.settings = false;
+        self.scan(self.panes.active_side(), true, cx);
+        self.sync_pane(window, cx);
+    }
+
+    fn scan(&mut self, side: PaneSide, reset: bool, cx: &mut Context<Self>) {
+        let Some(pane) = self.panes.get_mut(side) else {
+            return;
+        };
+        pane.cancel_listing();
+        let cancel = Arc::new(AtomicBool::new(false));
+        pane.listing = Some(cancel.clone());
+        pane.loading = true;
+        pane.status = None;
+        pane.filter_task = None;
+        if reset {
+            pane.entries = Arc::default();
+            pane.rows = Arc::default();
+            pane.visible.clear();
+            pane.selection.clear();
+            pane.scroll = UniformListScrollHandle::new();
+        }
+
+        let path = pane.path().to_owned();
         let (send, receive) = async_channel::bounded(2);
         let worker_cancel = cancel.clone();
         std::thread::spawn(move || {
@@ -455,7 +537,8 @@ impl PathWindow {
                 512,
                 || worker_cancel.load(Ordering::Relaxed),
                 |batch| {
-                    if rows.is_empty()
+                    if reset
+                        && rows.is_empty()
                         && batch.len() == 512
                         && !worker_cancel.load(Ordering::Relaxed)
                     {
@@ -481,67 +564,80 @@ impl PathWindow {
                     break;
                 }
                 let done = matches!(update, Load::Done(_));
-                let _ = entity.update(cx, |this, cx| {
-                    match update {
-                        Load::First(rows) | Load::Done(Ok(rows)) => this.entries = rows.into(),
-                        Load::Done(Err(error)) => {
-                            this.entries = Arc::default();
-                            this.status = Some(match error {
-                                ListingError::Cancelled => "Открытие папки отменено".into(),
-                                ListingError::Io(error)
-                                    if error.kind() == std::io::ErrorKind::NotFound =>
-                                {
-                                    "Папка не найдена".into()
-                                }
-                                ListingError::Io(error)
-                                    if error.kind() == std::io::ErrorKind::PermissionDenied =>
-                                {
-                                    "Нет доступа к папке".into()
-                                }
-                                ListingError::Io(error) => {
-                                    format!("Не удалось открыть папку ({error})")
-                                }
-                            });
+                if entity
+                    .update(cx, |this, cx| {
+                        let Some(pane) = this.panes.get_mut(side) else {
+                            return;
+                        };
+                        if !pane
+                            .listing
+                            .as_ref()
+                            .is_some_and(|job| Arc::ptr_eq(job, &cancel))
+                        {
+                            return;
                         }
-                    }
-                    this.loading = !done;
-                    this.refilter(cx);
-                });
+                        match update {
+                            Load::First(rows) | Load::Done(Ok(rows)) => pane.entries = rows.into(),
+                            Load::Done(Err(error)) => {
+                                pane.entries = Arc::default();
+                                pane.status = Some(listing_error(error));
+                            }
+                        }
+                        pane.loading = !done;
+                        this.refilter(side, cx);
+                    })
+                    .is_err()
+                    || done
+                {
+                    break;
+                }
             }
         })
         .detach();
         cx.notify();
     }
 
-    fn refilter(&mut self, cx: &mut Context<Self>) {
-        self.filter_task = None;
-        let entries = self.entries.clone();
-        let query = self.filter.query.clone();
-        let hidden = self.filter.show_hidden;
-        let sort = self.sort;
+    fn refilter(&mut self, side: PaneSide, cx: &mut Context<Self>) {
+        let Some(pane) = self.panes.get_mut(side) else {
+            return;
+        };
+        pane.filter_task = None;
+        let entries = pane.entries.clone();
+        let query = pane.query.clone();
+        let hidden = self.show_hidden;
+        let sort = pane.sort;
         if entries.len() < 2048 {
             let visible = visible_order(&entries, &query, hidden, sort);
-            self.apply_filter(entries, visible, cx);
+            self.apply_filter(side, entries, visible, cx);
             return;
         }
         let task = cx.background_spawn(async move {
             let visible = visible_order(&entries, &query, hidden, sort);
             (entries, visible)
         });
-        self.filter_task = Some(cx.spawn(async move |entity, cx| {
+        pane.filter_task = Some(cx.spawn(async move |entity, cx| {
             let (entries, visible) = task.await;
-            let _ = entity.update(cx, |this, cx| this.apply_filter(entries, visible, cx));
+            let _ = entity.update(cx, |this, cx| this.apply_filter(side, entries, visible, cx));
         }));
         cx.notify();
     }
 
-    fn apply_filter(&mut self, entries: Arc<[Entry]>, visible: Vec<usize>, cx: &mut Context<Self>) {
-        self.rows = entries;
-        self.visible = visible;
-        let previous_count = self.selection.len();
-        self.selection
-            .retain_visible(self.visible.iter().map(|&i| self.rows[i].name.as_os_str()));
-        if self.selection.len() != previous_count {
+    fn apply_filter(
+        &mut self,
+        side: PaneSide,
+        entries: Arc<[Entry]>,
+        visible: Vec<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(pane) = self.panes.get_mut(side) else {
+            return;
+        };
+        pane.rows = entries;
+        pane.visible = visible;
+        let previous_count = pane.selection.len();
+        pane.selection
+            .retain_visible(pane.visible.iter().map(|&i| pane.rows[i].name.as_os_str()));
+        if pane.selection.len() != previous_count && self.panes.active_side() == side {
             self.update_preview(cx);
         } else {
             cx.notify();
@@ -549,14 +645,16 @@ impl PathWindow {
     }
 
     fn sort_by_column(&mut self, column: SortColumn, cx: &mut Context<Self>) {
-        self.sort = self.sort.click(column);
-        self.refilter(cx);
+        let pane = self.panes.active_mut();
+        pane.sort = pane.sort.click(column);
+        self.refilter(self.panes.active_side(), cx);
         self.save_preferences();
     }
 
     fn selected_entry(&self) -> Option<&Entry> {
-        let name = self.selection.lead()?;
-        self.rows.iter().find(|row| row.name == *name)
+        let pane = self.panes.active();
+        let name = pane.selection.lead()?;
+        pane.rows.iter().find(|entry| entry.name == name)
     }
 
     fn select(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -564,17 +662,19 @@ impl PathWindow {
     }
 
     fn select_mode(&mut self, index: usize, mode: SelectionMode, cx: &mut Context<Self>) {
-        self.selection.choose(
+        let pane = self.panes.active_mut();
+        pane.selection.choose(
             index,
-            self.visible.iter().map(|&i| self.rows[i].name.as_os_str()),
+            pane.visible.iter().map(|&i| pane.rows[i].name.as_os_str()),
             mode,
         );
         self.update_preview(cx);
     }
 
     fn select_all(&mut self, cx: &mut Context<Self>) {
-        self.selection
-            .all(self.visible.iter().map(|&i| &self.rows[i].name));
+        let pane = self.panes.active_mut();
+        pane.selection
+            .all(pane.visible.iter().map(|&i| &pane.rows[i].name));
         self.update_preview(cx);
     }
 
@@ -583,7 +683,9 @@ impl PathWindow {
         self.preview_generation = self.preview_generation.wrapping_add(1);
         let generation = self.preview_generation;
         cx.notify();
-        if !(self.preview_on || self.compact_preview_open) || self.selection.len() != 1 {
+        if !(self.preview_on || self.compact_preview_open)
+            || self.panes.active().selection.len() != 1
+        {
             return;
         }
         let Some(entry) = self.selected_entry() else {
@@ -610,19 +712,24 @@ impl PathWindow {
     }
 
     fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
-        if self.visible.is_empty() {
+        if self.panes.active().visible.is_empty() {
             return;
         }
-        let current = self.selection.lead().and_then(|name| {
-            self.visible
+        let current = self.panes.active().selection.lead().and_then(|name| {
+            self.panes
+                .active()
+                .visible
                 .iter()
-                .position(|i| self.rows[*i].name == *name)
+                .position(|i| self.panes.active().rows[*i].name == *name)
         });
         let index = current
             .map_or(0, |i| i.saturating_add_signed(delta))
-            .min(self.visible.len() - 1);
+            .min(self.panes.active().visible.len() - 1);
         self.select(index, cx);
-        self.scroll.scroll_to_item(index, ScrollStrategy::Top);
+        self.panes
+            .active()
+            .scroll
+            .scroll_to_item(index, ScrollStrategy::Top);
     }
 
     fn open_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -637,7 +744,8 @@ impl PathWindow {
             cx.spawn(async move |entity, cx| {
                 if !task.await {
                     let _ = entity.update(cx, |this, cx| {
-                        this.status = Some("Windows не удалось открыть файл".into());
+                        this.panes.active_mut().status =
+                            Some("Windows не удалось открыть файл".into());
                         cx.notify();
                     });
                 }
@@ -647,14 +755,16 @@ impl PathWindow {
     }
 
     fn selected_paths(&self) -> Vec<PathBuf> {
-        self.selection
+        self.panes
+            .active()
+            .selection
             .iter()
             .map(|name| self.path().join(name))
             .collect()
     }
 
     fn pin_target(&self) -> Option<PathBuf> {
-        match self.selection.len() {
+        match self.panes.active().selection.len() {
             0 => Some(self.path().to_owned()),
             1 => self
                 .selected_entry()
@@ -667,7 +777,7 @@ impl PathWindow {
     fn toggle_pin(&mut self, path: &Path, cx: &mut Context<Self>) {
         let pinned = self.pins.toggle(path);
         self.save_preferences();
-        self.status = Some(
+        self.panes.active_mut().status = Some(
             if pinned {
                 "Папка закреплена"
             } else {
@@ -689,7 +799,7 @@ impl PathWindow {
             .collect::<Vec<_>>()
             .join("\r\n");
         cx.write_to_clipboard(ClipboardItem::new_string(text));
-        self.status = Some(if paths.len() == 1 {
+        self.panes.active_mut().status = Some(if paths.len() == 1 {
             "Путь скопирован".into()
         } else {
             format!("Скопировано путей: {}", paths.len())
@@ -707,7 +817,7 @@ impl PathWindow {
         if paths.is_empty() {
             return;
         }
-        self.status = Some(
+        self.panes.active_mut().status = Some(
             match file_ops::put_clipboard(file_ops::window_id(window), &paths, operation) {
                 Ok(()) if operation == file_ops::Operation::Move => {
                     format!("Готово к переносу: {}", paths.len())
@@ -725,7 +835,7 @@ impl PathWindow {
                 self.file_operation(operation, paths, self.path().to_owned(), window, cx)
             }
             other => {
-                self.status = Some(match other {
+                self.panes.active_mut().status = Some(match other {
                     Err(error) => format!("Не удалось прочитать буфер ({error})"),
                     _ => "В буфере обмена нет файлов".into(),
                 });
@@ -745,6 +855,46 @@ impl PathWindow {
         );
     }
 
+    fn transfer_to_peer(
+        &mut self,
+        operation: file_ops::Operation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.transfer_to_side(
+            self.panes.active_side().other(),
+            operation,
+            self.selected_paths(),
+            window,
+            cx,
+        );
+    }
+
+    fn transfer_to_side(
+        &mut self,
+        side: PaneSide,
+        operation: file_ops::Operation,
+        files: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(pane) = self.panes.get(side) else {
+            return;
+        };
+        let target = pane.path().to_owned();
+        if valid_transfer(&files, &target) {
+            self.file_operation(operation, files, target, window, cx);
+        }
+    }
+
+    fn refresh_folder(&mut self, path: &Path, cx: &mut Context<Self>) {
+        for side in [PaneSide::Left, PaneSide::Right] {
+            if self.panes.get(side).is_some_and(|pane| pane.path() == path) {
+                self.scan(side, false, cx);
+            }
+        }
+    }
+
     fn file_operation(
         &mut self,
         operation: file_ops::Operation,
@@ -756,9 +906,13 @@ impl PathWindow {
         if self.busy || paths.is_empty() {
             return;
         }
-        let origin = self.path().to_owned();
+        let origin = paths
+            .first()
+            .and_then(|path| path.parent())
+            .unwrap_or(self.path())
+            .to_owned();
         self.busy = true;
-        self.status = Some(
+        self.panes.active_mut().status = Some(
             match operation {
                 file_ops::Operation::Copy => "Копирование…",
                 file_ops::Operation::Move => "Перенос…",
@@ -778,12 +932,13 @@ impl PathWindow {
                 .recv()
                 .await
                 .unwrap_or_else(|_| Err("Операция прервана".into()));
-            let _ = entity.update_in(cx, |this, window, cx| {
+            let _ = entity.update_in(cx, |this, _, cx| {
                 this.busy = false;
-                if this.path() == destination || this.path() == origin {
-                    this.reload(window, cx);
+                this.refresh_folder(&origin, cx);
+                if destination != origin {
+                    this.refresh_folder(&destination, cx);
                 }
-                this.status = Some(match result {
+                this.panes.active_mut().status = Some(match result {
                     Ok(true) => "Операция завершена".into(),
                     Ok(false) => "Операция отменена".into(),
                     Err(error) => format!("Операция не выполнена ({error})"),
@@ -809,7 +964,8 @@ impl PathWindow {
         cx.spawn(async move |entity, cx| {
             if let Ok(Err(error)) = receive.recv().await {
                 let _ = entity.update(cx, |this, cx| {
-                    this.status = Some(format!("Не удалось открыть свойства ({error})"));
+                    this.panes.active_mut().status =
+                        Some(format!("Не удалось открыть свойства ({error})"));
                     cx.notify();
                 });
             }
@@ -820,10 +976,15 @@ impl PathWindow {
     fn set_density(&mut self, density: Density, cx: &mut Context<Self>) {
         if self.density != density {
             self.density = density;
-            self.scroll = UniformListScrollHandle::new();
-            if let Some(name) = self.selection.lead() {
-                if let Some(index) = self.visible.iter().position(|&i| self.rows[i].name == name) {
-                    self.scroll.scroll_to_item(index, ScrollStrategy::Top);
+            for side in [PaneSide::Left, PaneSide::Right] {
+                if let Some(pane) = self.panes.get_mut(side) {
+                    pane.scroll = UniformListScrollHandle::new();
+                    if let Some(name) = pane.selection.lead()
+                        && let Some(index) =
+                            pane.visible.iter().position(|&i| pane.rows[i].name == name)
+                    {
+                        pane.scroll.scroll_to_item(index, ScrollStrategy::Top);
+                    }
                 }
             }
             self.save_preferences();
@@ -863,7 +1024,7 @@ impl PathWindow {
 
     fn commit_editor(&mut self, value: &str, window: &mut Window, cx: &mut Context<Self>) {
         if !valid_file_name(value) {
-            self.status = Some("Введите допустимое имя файла или папки".into());
+            self.panes.active_mut().status = Some("Введите допустимое имя файла или папки".into());
             cx.notify();
             return;
         }
@@ -885,7 +1046,8 @@ impl PathWindow {
                     match result {
                         Ok(()) => this.reload(window, cx),
                         Err(error) => {
-                            this.status = Some(format!("Операция не выполнена ({error})"));
+                            this.panes.active_mut().status =
+                                Some(format!("Операция не выполнена ({error})"));
                             cx.notify();
                         }
                     }
@@ -970,13 +1132,13 @@ impl PathWindow {
         let data = Preferences {
             mica: self.mica,
             preview_on: self.preview_on,
-            show_hidden: self.filter.show_hidden,
+            show_hidden: self.show_hidden,
             density: self.density,
-            sort: self.sort,
+            sort: self.panes.active().sort,
             pins: self.pins.clone(),
         };
         if writer.send.try_send(data).is_err() {
-            self.status = Some("Не удалось сохранить настройки Path".into());
+            self.panes.active_mut().status = Some("Не удалось сохранить настройки Path".into());
         }
     }
 
@@ -1001,6 +1163,19 @@ impl PathWindow {
             });
         })
         .detach();
+    }
+}
+
+fn listing_error(error: ListingError) -> String {
+    match error {
+        ListingError::Cancelled => "Открытие папки отменено".into(),
+        ListingError::Io(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            "Папка не найдена".into()
+        }
+        ListingError::Io(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+            "Нет доступа к папке".into()
+        }
+        ListingError::Io(error) => format!("Не удалось открыть папку ({error})"),
     }
 }
 

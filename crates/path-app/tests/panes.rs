@@ -1,5 +1,8 @@
 #[path = "../src/app/panes.rs"]
-#[expect(dead_code, reason = "The executable uses side labels and mutable lookup")]
+#[expect(
+    dead_code,
+    reason = "The executable uses side labels and mutable lookup"
+)]
 mod panes;
 
 use panes::{PaneSide, Panes, Tab, valid_transfer};
@@ -39,6 +42,9 @@ fn closing_the_other_side_keeps_the_current_folder() {
 fn drag_rejects_the_source_and_descendants_and_accepts_a_peer_folder() {
     let files = [PathBuf::from(r"C:\Projects\Path")];
     assert!(!valid_transfer(&files, Path::new(r"c:\projects")));
-    assert!(!valid_transfer(&files, Path::new(r"c:\projects\path\target")));
+    assert!(!valid_transfer(
+        &files,
+        Path::new(r"c:\projects\path\target")
+    ));
     assert!(valid_transfer(&files, Path::new(r"D:\Archive")));
 }

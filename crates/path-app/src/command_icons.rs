@@ -48,6 +48,7 @@ command_icons! {
     Close => "xmark",
     ChevronRight => "chevron-right",
     Preview => "layout-side-content-right",
+    Split => "layout-columns",
     Settings => "gear",
     Open => "folder-open",
     Copy => "copy",
