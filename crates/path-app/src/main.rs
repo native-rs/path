@@ -2,6 +2,7 @@
 
 mod app;
 mod command_icons;
+mod drag_out;
 mod file_ops;
 mod folder_launch;
 mod install;

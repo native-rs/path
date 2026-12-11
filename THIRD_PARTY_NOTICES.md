@@ -1,6 +1,6 @@
 # Third-party notices
 
-Local instance forwarding, Windows folder launch registration and Shell icon decoding in Path are adapted from [rustyfiles](https://github.com/gelenmedya/rustyfiles), revision `0a638aa62b340f90cfd3138972535c84c0621192`, by Özer Güzel (gelenmedya), under the [MIT license](licenses/rustyfiles.txt).
+Local instance forwarding, Windows folder launch registration, Shell icon decoding and outgoing Windows OLE file drag in Path are adapted from [rustyfiles](https://github.com/gelenmedya/rustyfiles), revision `0a638aa62b340f90cfd3138972535c84c0621192`, by Özer Güzel (gelenmedya), under the [MIT license](licenses/rustyfiles.txt).
 
 Path uses [GPUI 0.3](https://github.com/zed-industries/gpui) for rendering with the native. UI kit. The text field is adapted from GPUI's input example under the [Apache License 2.0](licenses/gpui-apache.txt).
 

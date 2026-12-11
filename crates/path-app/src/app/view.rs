@@ -39,6 +39,34 @@ impl Render for InvisibleDrag {
 struct DraggedFiles {
     folder: PathBuf,
     entries: RefCell<FileDragPaths>,
+    handed_off: Cell<bool>,
+}
+
+fn file_selection_row(
+    theme: NativeTheme,
+    selected: bool,
+    focused: bool,
+    joins_above: bool,
+    joins_below: bool,
+) -> Div {
+    theme
+        .list_row(Interaction {
+            selected,
+            ..Interaction::default()
+        })
+        .relative()
+        .when(joins_above, |row| row.rounded_t_none())
+        .when(joins_below, |row| row.rounded_b_none())
+        .when(focused, |row| {
+            row.child(
+                div()
+                    .absolute()
+                    .inset(px(2.))
+                    .rounded(px(4.))
+                    .border_1()
+                    .border_color(gpui_rgb(theme.tokens.colors.muted)),
+            )
+        })
 }
 
 struct DragLabel {
@@ -230,6 +258,7 @@ impl Render for PathWindow {
             .window_surface()
             .id("path-window")
             .relative()
+            .on_drag_move::<DraggedFiles>(cx.listener(Self::start_shell_drag))
             .when(!self.quick_look, |root| root.key_context("Path"))
             .when(!self.mica, |root| {
                 root.bg(gpui_rgb(theme.tokens.colors.canvas))
@@ -1278,7 +1307,7 @@ impl PathWindow {
                         }),
                     )
                     .when(!self.busy, |list| {
-                        self.file_drop_target(list, side, drop_destination, cx)
+                        self.file_drop_target(list, side, drop_destination, false, cx)
                     })
                     .on_mouse_down(
                         MouseButton::Right,
@@ -1696,21 +1725,29 @@ impl PathWindow {
                 let directory = item.directory;
                 let name = std::ffi::OsStr::new(&path);
                 let selected = archive.selection.contains(name);
-                theme
-                    .list_row(Interaction {
-                        selected,
-                        keyboard_focus: keyboard && archive.selection.lead() == Some(name),
-                        ..Interaction::default()
+                let selected_at = |index: usize| {
+                    items.get(index).is_some_and(|item| {
+                        archive.selection.contains(std::ffi::OsStr::new(&item.path))
                     })
-                    .id(("archive-row", i))
+                };
+                let row = file_selection_row(
+                    theme,
+                    selected,
+                    keyboard && archive.selection.lead() == Some(name),
+                    selected && i.checked_sub(1).is_some_and(selected_at),
+                    selected && selected_at(i + 1),
+                );
+                row.id(("archive-row", i))
                     .w_full()
                     .h(px(self.density.row_height()))
                     .px_2()
                     .gap_2()
                     .flex()
                     .items_center()
-                    .when(!selected, |row| {
-                        row.hover(move |style| style.bg(gpui_rgb(theme.tokens.colors.hover)))
+                    .when(!selected && !cx.has_active_drag(), |row| {
+                        row.hover(move |style| {
+                            style.bg(gpui_rgb(theme.tokens.colors.hover).opacity(0.45))
+                        })
                     })
                     .child(if directory {
                         file_glyph("folder", Rgb::from_hex(0xDC9A32), self.density.icon_size())
@@ -1807,25 +1844,82 @@ impl PathWindow {
             .collect()
     }
 
+    fn start_shell_drag(
+        &mut self,
+        event: &DragMoveEvent<DraggedFiles>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.event.pressed_button != Some(MouseButton::Left)
+            || Bounds::new(Point::default(), window.viewport_size()).contains(&event.event.position)
+        {
+            return;
+        }
+        let owner = file_ops::window_id(window);
+        let drag = event.drag(cx);
+        if owner == 0 || drag.handed_off.replace(true) {
+            return;
+        }
+        let paths: Vec<_> = drag
+            .entries
+            .borrow()
+            .entries()
+            .iter()
+            .map(|(path, _)| path.clone())
+            .collect();
+        let origin = drag.folder.clone();
+        cx.defer_in(window, move |_, window, cx| {
+            cx.stop_active_drag(window);
+            let (send, receive) = async_channel::bounded(1);
+            std::thread::spawn(move || {
+                let _ = send.send_blocking(crate::drag_out::run(owner, &paths));
+            });
+            cx.spawn_in(window, async move |entity, cx| {
+                if let Ok(result) = receive.recv().await {
+                    let _ = entity.update_in(cx, |this, _, cx| match result {
+                        Ok(true) => this.refresh_folder(&origin, cx),
+                        Ok(false) => {}
+                        Err(error) => {
+                            this.panes.active_mut().status =
+                                Some(format!("Не удалось перетащить файлы ({error})"));
+                            cx.notify();
+                        }
+                    });
+                }
+            })
+            .detach();
+        });
+    }
+
     fn file_drop_target(
         &self,
         element: Stateful<Div>,
         side: PaneSide,
         destination: PathBuf,
+        highlight_folder: bool,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let color = gpui_rgb(self.theme.tokens.colors.hover);
+        let outline = gpui_rgb(self.theme.tokens.colors.muted).opacity(0.55);
         let internal_target = destination.clone();
         let highlight_target = destination.clone();
         element
-            .drag_over::<DraggedFiles>(move |style, drag, _, _| {
-                if drag.folder == highlight_target {
-                    style
-                } else {
-                    style.bg(color)
-                }
+            .when(highlight_folder, |folder| {
+                folder
+                    .drag_over::<DraggedFiles>(move |style, drag, _, _| {
+                        if drag
+                            .entries
+                            .borrow()
+                            .entries()
+                            .iter()
+                            .any(|(path, _)| highlight_target.starts_with(path))
+                        {
+                            style
+                        } else {
+                            style.border_color(outline)
+                        }
+                    })
+                    .drag_over::<ExternalPaths>(move |style, _, _, _| style.border_color(outline))
             })
-            .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(color))
             .on_drop(cx.listener(move |this, drag: &DraggedFiles, window, cx| {
                 let files = drag
                     .entries
@@ -1875,6 +1969,11 @@ impl PathWindow {
             .map(|index| {
                 let entry = &pane.rows[pane.visible[index]];
                 let selected = pane.selection.contains(&entry.name);
+                let selected_at = |index| {
+                    pane.entry(index)
+                        .is_some_and(|entry| pane.selection.contains(&entry.name))
+                };
+                let join_selection = selected && grid.is_none();
                 let modified = entry
                     .modified
                     .map(DateTime::<Local>::from)
@@ -1920,33 +2019,29 @@ impl PathWindow {
                 let drag_path = path.clone();
                 let drag_entity = entity.clone();
                 let details = format!("{kind} · {} · {modified}", file_size(entry));
-                theme
-                    .list_row(Interaction {
-                        selected,
-                        keyboard_focus: focused
-                            && pane.selection.lead() == Some(entry.name.as_os_str()),
-                        ..Interaction::default()
-                    })
-                    .id(("row", index))
+                let row = file_selection_row(
+                    theme,
+                    selected,
+                    focused && pane.selection.lead() == Some(entry.name.as_os_str()),
+                    join_selection && index.checked_sub(1).is_some_and(selected_at),
+                    join_selection && selected_at(index + 1),
+                );
+                row.id(("row", index))
                     .w_full()
                     .flex()
                     .items_center()
                     .gap_2()
                     .px_2()
                     .h(px(self.density.row_height()))
-                    .border_2()
-                    .border_color(
-                        if focused && pane.selection.lead() == Some(entry.name.as_os_str()) {
-                            gpui_rgb(theme.tokens.colors.focus)
-                        } else {
-                            transparent_black().into()
-                        },
-                    )
-                    .when(!selected, |row| {
-                        row.hover(move |style| style.bg(gpui_rgb(theme.tokens.colors.hover)))
+                    .border_1()
+                    .border_color(transparent_black())
+                    .when(!selected && !cx.has_active_drag(), |row| {
+                        row.hover(move |style| {
+                            style.bg(gpui_rgb(theme.tokens.colors.hover).opacity(0.45))
+                        })
                     })
                     .when(is_directory && !self.busy, |row| {
-                        self.file_drop_target(row, side, path.clone(), cx)
+                        self.file_drop_target(row, side, path.clone(), true, cx)
                     })
                     .when_some(grid, |tile, grid| {
                         let size = grid.artwork_size();
@@ -2036,6 +2131,7 @@ impl PathWindow {
                         DraggedFiles {
                             folder: pane.path().to_owned(),
                             entries: RefCell::default(),
+                            handed_off: Cell::new(false),
                         },
                         move |drag, _, _, cx| {
                             let selection = drag_entity.upgrade().and_then(|entity| {
@@ -2062,11 +2158,6 @@ impl PathWindow {
                             })
                         },
                     )
-                    .external_drag_payload(|drag: &DraggedFiles, _, _| {
-                        let entries = drag.entries.borrow();
-                        (!entries.entries().is_empty())
-                            .then(|| ExternalDragPayload::Files(entries.clone()))
-                    })
                     .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                         cx.stop_propagation();
                         this.activate_pane(side, window, cx);
@@ -2084,12 +2175,14 @@ impl PathWindow {
                             }
                         }
                     }))
-                    .tooltip(move |_, cx| {
-                        cx.new(|_| FileTooltip {
-                            name: name.clone(),
-                            details: details.clone(),
+                    .when(!cx.has_active_drag(), |row| {
+                        row.tooltip(move |_, cx| {
+                            cx.new(|_| FileTooltip {
+                                name: name.clone(),
+                                details: details.clone(),
+                            })
+                            .into()
                         })
-                        .into()
                     })
                     .on_mouse_down(
                         MouseButton::Right,
