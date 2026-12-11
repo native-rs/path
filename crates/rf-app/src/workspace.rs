@@ -3417,7 +3417,6 @@ impl Workspace {
             } else {
                 None
             };
-            let windows_home_tab = windows_theme && matches!(&location, Location::Home);
             let term_dir = tab_terminal.then(|| tab_terminal_dir(&location)).flatten().filter(|_| !pinned);
             let path_title: Option<SharedString> = tab_dir.as_ref().filter(|_| tab_path && custom.is_none()).map(|d| d.display().to_string().into());
             // A dual-pane tab shows both panes' folders, left pane first ("ebooks | Children of Time"), instead of only the focused
@@ -3517,9 +3516,6 @@ impl Workspace {
                         Some(image) => {
                             img(image).size(px(14.)).flex_shrink_0().into_any_element()
                         }
-                        None if flat_chrome => div().text_color(if active { p.accent } else { p.text_secondary })
-                            .child(path_controls::icon(icon, px(14.))).into_any_element(),
-                        None if windows_home_tab => crate::icons::windows_home_icon(px(14.)),
                         None => Icon::new(icon).size(px(14.)).flex_shrink_0().text_color(if active { p.accent } else { p.text_secondary }).into_any_element(),
                     })
                     .child(
@@ -3581,7 +3577,7 @@ impl Workspace {
                                         gpui_kit::component::tooltip::Tooltip::new(t!("Terminalde aç")).build(w, cx)
                                     })
                                 })
-                                .child(Icon::new(L::SquareTerminal).size(px(12.)))
+                                .child(Icon::new(L::SquareTerminal).size(px(14.)).text_color(p.text_secondary))
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .on_click(cx.listener(move |_this, _, _, cx| {
                                     let dir = dir.clone();
@@ -3605,7 +3601,7 @@ impl Workspace {
                             .when(!roomy && !active, |d| d.invisible())
                             .group_hover("tab", |s| s.visible())
                             .hover(|s| s.bg(p.pressed))
-                            .child(if flat_chrome { path_controls::icon(L::X, px(12.)) } else { Icon::new(L::X).size(px(12.)).into_any_element() })
+                            .child(Icon::new(L::X).size(px(12.)))
                             // the press stays with the x: the tab's own press would bring the tab forward first, so closing a tab in the
                             // back showed it for a moment (#145)
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -3699,32 +3695,7 @@ impl Workspace {
         let plus_lens = self.tab_lens;
         self.plus_lens_claimed = plus_lens;
         // outside the scrolling strip: always reachable
-        let fluent_plus = || {
-            div()
-                .size(px(14.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(px(14.))
-                .child("+")
-                .into_any_element()
-        };
-        let new_tab_icon = if flat_chrome {
-            path_controls::icon(L::Plus, px(16.))
-        } else if windows_theme {
-            #[cfg(target_os = "windows")]
-            {
-                crate::icons::windows_theme_icon_glyph(L::Plus)
-                    .map(|glyph| crate::icons::windows_theme_glyph(glyph, px(14.)))
-                    .unwrap_or_else(fluent_plus)
-            }
-            #[cfg(not(target_os = "windows"))]
-            {
-                fluent_plus()
-            }
-        } else {
-            Icon::new(L::Plus).size(px(14.)).into_any_element()
-        };
+        let new_tab_icon = Icon::new(L::Plus).size(px(16.));
         let new_tab = div()
             .id("new-tab")
             .role(Role::Button)
@@ -4549,15 +4520,6 @@ impl Workspace {
         f: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> AnyElement {
         let path_style = crate::themes::flat_chrome();
-        #[cfg(target_os = "windows")]
-        let windows_nav_icon = cx
-            .global::<crate::settings::Settings>()
-            .windows_file_explorer_theme
-            .then(|| crate::icons::windows_theme_icon_glyph(icon))
-            .flatten()
-            .map(|glyph| crate::icons::windows_theme_glyph(glyph, px(16.)));
-        #[cfg(not(target_os = "windows"))]
-        let windows_nav_icon = None;
         div()
             .id(id)
             .role(Role::Button)
@@ -4576,11 +4538,7 @@ impl Workspace {
                     .on_click(cx.listener(move |this, _, window, cx| f(this, window, cx)))
             })
             .when(path_style, |d| path_controls::button(d, p, enabled, ButtonTone::Quiet))
-            .child(if path_style {
-                path_controls::icon(icon, px(16.))
-            } else {
-                windows_nav_icon.unwrap_or_else(|| Icon::new(icon).size(px(16.)).into_any_element())
-            })
+            .child(Icon::new(icon).size(px(16.)).text_color(if enabled { p.text_secondary } else { p.text_tertiary }))
             .into_any_element()
     }
 
@@ -4662,7 +4620,7 @@ impl Workspace {
                 .hover(|s| s.bg(p.hover))
                 .when(!popups_open, |d| d.tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(crate::i18n::t(tip)).build(w, cx)))
                 .when(flat_chrome, |d| path_controls::button(d, p, true, if on { ButtonTone::Selected } else { ButtonTone::Quiet }))
-                .child(if flat_chrome { path_controls::icon(icon, px(16.)) } else { Icon::new(icon).size(px(15.)).into_any_element() })
+                .child(Icon::new(icon).size(px(16.)))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |this, _, window, cx| f(this, window, cx)))
         };
@@ -4848,20 +4806,7 @@ impl Workspace {
         let paste_ok = (in_folder || in_shell) && rf_win::clipboard::can_paste();
         // (Settings > Appearance > Toolbar buttons: the pictures' size, issue 248)
         let icon_px = px(crate::toolbar_layout::icon_px(cx.global::<crate::settings::Settings>().toolbar_icon_size));
-        // (Windows' own pictures in the Explorer look, and in the other one when asked for: issue 382)
-        let windows_icons = windows_theme || cx.global::<crate::settings::Settings>().toolbar_windows_icons;
-        let toolbar_icon = |icon: L| {
-            if path_style {
-                return path_controls::icon(icon, icon_px);
-            }
-            #[cfg(target_os = "windows")]
-            if windows_icons {
-                if let Some(glyph) = crate::icons::windows_theme_icon_glyph(icon) {
-                    return crate::icons::windows_theme_glyph(glyph, icon_px);
-                }
-            }
-            Icon::new(icon).size(icon_px).into_any_element()
-        };
+        let toolbar_icon = |icon: L| Icon::new(icon).size(icon_px);
         // how each button is shown (picture, word or both: issue 374)
         let looks = cx.global::<crate::settings::Settings>().toolbar_look.clone();
         let look = |name: &str| crate::toolbar_layout::look_of(&looks, name);
@@ -4893,7 +4838,7 @@ impl Workspace {
                         .on_click(cx.listener(move |this, _, window, cx| run(this, window, cx)))
                 })
                 .when(path_style, |d| path_controls::button(d, p, enabled, ButtonTone::Quiet))
-                .when(look.icon(), |d| d.child(div().flex().when(accent_icons && enabled, |d| d.text_color(p.accent)).child(toolbar_icon(icon))))
+                .when(look.icon(), |d| d.child(div().flex().when(accent_icons && enabled, |d| d.text_color(p.accent)).when(!accent_icons && enabled, |d| d.text_color(p.text_secondary)).child(toolbar_icon(icon))))
                 .children(word.map(|w| div().whitespace_nowrap().child(w)))
         };
         let hidden_shown = self.active_tab().read(cx).filter.show_hidden;
@@ -4919,10 +4864,10 @@ impl Workspace {
                 .text_sm()
                 .text_color(if enabled { p.text } else { p.text_tertiary })
                 .when(!popups_open, |d| d.tooltip(move |w, cx| crate::preview::clear_of_preview(gpui_kit::component::tooltip::Tooltip::new(crate::i18n::t(tip)).build(w, cx), cx)))
-                .when(look.icon(), |d| d.child(div().flex().when(accent_icons && enabled, |d| d.text_color(p.accent)).child(toolbar_icon(icon))))
+                .when(look.icon(), |d| d.child(div().flex().when(accent_icons && enabled, |d| d.text_color(p.accent)).when(!accent_icons && enabled, |d| d.text_color(p.text_secondary)).child(toolbar_icon(icon))))
                 .children(label.map(|l| div().whitespace_nowrap().child(l)))
-                // (Explorer's "See more" has no arrow, issue 229; nor with Windows' pictures in the other look, issue 403)
-                .when(!(windows_icons && id == "cb-more"), |d| d.child(div().text_color(p.text_secondary).child(toolbar_icon(L::ChevronDown))))
+                // The narrow overflow button only needs its ellipsis.
+                .when(!(windows_theme && id == "cb-more"), |d| d.child(div().text_color(p.text_secondary).child(toolbar_icon(L::ChevronDown))))
                 .when(enabled, |d| {
                     d.hover(|s| s.bg(p.hover)).active(|s| s.bg(p.pressed)).on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                         let menu = which(this, cx);
@@ -5276,17 +5221,8 @@ impl Workspace {
         let windows_theme = cx.global::<crate::settings::Settings>().windows_file_explorer_theme;
         // (Settings > Appearance > Toolbar buttons: the pictures' size)
         let icon_px = px(crate::toolbar_layout::icon_px(cx.global::<crate::settings::Settings>().toolbar_icon_size));
-        let windows_icons = windows_theme || cx.global::<crate::settings::Settings>().toolbar_windows_icons;
         let accent_icons = cx.global::<crate::settings::Settings>().toolbar_accent_icons;
-        let toolbar_icon = |icon: L| {
-            #[cfg(target_os = "windows")]
-            if windows_icons {
-                if let Some(glyph) = crate::icons::windows_theme_icon_glyph(icon) {
-                    return crate::icons::windows_theme_glyph(glyph, icon_px);
-                }
-            }
-            Icon::new(icon).size(icon_px).into_any_element()
-        };
+        let toolbar_icon = |icon: L| Icon::new(icon).size(icon_px);
         // (the bin's buttons always carry their word, as the page's own header had them: three of these names mean nothing as a picture
         // alone, and Settings would not say which settings it opens)
         let cmd = |id: &'static str, icon: L, tip: &'static str, enabled: bool| {
@@ -5308,7 +5244,7 @@ impl Workspace {
                 .text_color(if enabled { p.text } else { p.text_tertiary })
                 .tooltip(move |w, cx| crate::preview::clear_of_preview(gpui_kit::component::tooltip::Tooltip::new(crate::i18n::t_tip(tip)).build(w, cx), cx))
                 .when(enabled, |d| d.hover(|s| s.bg(p.hover)).active(|s| s.bg(p.pressed)))
-                .child(div().flex().when(accent_icons && enabled, |d| d.text_color(p.accent)).child(toolbar_icon(icon)))
+                .child(div().flex().when(accent_icons && enabled, |d| d.text_color(p.accent)).when(!accent_icons && enabled, |d| d.text_color(p.text_secondary)).child(toolbar_icon(icon)))
                 .child(div().whitespace_nowrap().child(word))
         };
 
@@ -5433,7 +5369,6 @@ impl Workspace {
             hidden = Some(loc);
         }
         let n = crumbs.len();
-        let windows_theme = cx.global::<crate::settings::Settings>().windows_file_explorer_theme;
         let home_icon = div()
             .id("crumb-home")
             .role(Role::Button)
@@ -5445,11 +5380,7 @@ impl Workspace {
             .px_1()
             .rounded(theme::RADIUS_SM)
             .hover(|s| s.bg(p.hover))
-            .child(if windows_theme {
-                crate::icons::windows_home_icon(px(14.))
-            } else {
-                Icon::new(L::House).size(px(14.)).text_color(p.text_secondary).into_any_element()
-            })
+            .child(Icon::new(L::House).size(px(16.)).text_color(p.text_secondary))
             .on_click(cx.listener(|this, _, window, cx| {
                 cx.stop_propagation();
                 this.navigate(Location::Home, window, cx);
@@ -5730,7 +5661,6 @@ impl Workspace {
         let eject_hover = p.pressed;
         // Windows' own pictures: the Explorer look's, or the other look's with its switch on (issue 1211)
         let windows_icons = windows_theme || cx.global::<crate::settings::Settings>().sidebar_windows_icons;
-        let windows_home = windows_icons && matches!(&target, Location::Home);
         let recycle_icon_watch = windows_icons && matches!(&target, Location::RecycleBin);
         let shell_icon = if windows_icons {
             let icon_px = if rail { 18 } else { 16 };
@@ -5800,7 +5730,6 @@ impl Workspace {
                         Some(picture) => img(picture).size(px(icon_px)).object_fit(ObjectFit::Contain).flex_shrink_0().into_any_element(),
                         None => match shell_icon {
                             Some(image) => img(image).size(px(icon_px)).into_any_element(),
-                            None if windows_home => crate::icons::windows_home_icon(px(icon_px)),
                             None => Icon::new(icon).size(px(icon_px)).text_color(icon_color).into_any_element(),
                         },
                     })

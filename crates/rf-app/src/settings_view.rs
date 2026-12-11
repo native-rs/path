@@ -1829,16 +1829,6 @@ fn general(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         Some(t!("Kapalıyken diğer uygulamaların öğeleri menünün sonunda listelenir.")),
         sw("shell-sub", p, s.menu.shell_submenu, |s, v| s.menu.shell_submenu = v),
     ));
-    // Windows' pictures in the menus without the rest of the Explorer look (issue 407); in that look they are there already
-    if !s.windows_file_explorer_theme {
-        v.push(card(
-            p,
-            L::Image,
-            t!("Menülerde Windows simgeleri"),
-            Some(t!("Sağ tık menülerinde Windows Dosya Gezgini'nin simgeleri, görünümün geri kalanı değişmeden")),
-            sw("menu-win-icons", p, s.menu_windows_icons, |s, v| s.menu_windows_icons = v),
-        ));
-    }
     v.push(card(
         p,
         L::ListFilter,
@@ -3210,7 +3200,6 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     let bar_order = crate::toolbar_layout::order(&s.toolbar_order, explorer);
     let bar_looks = s.toolbar_look.clone();
     let icon_size = s.toolbar_icon_size;
-    let windows_icons = s.toolbar_windows_icons;
     // the switch and the buttons it shows stand together (issue 111)
     v.push((ag(AppearanceGroup::Toolbar), card(p, L::PanelTop, t!("Araç çubuğunu göster"), Some("Ctrl+Shift+B"), sw("toolbar", p, s.show_toolbar, |s, v| s.show_toolbar = v))));
     v.push((ag(AppearanceGroup::Toolbar), expander(
@@ -3324,15 +3313,6 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                     },
                 ),
             ));
-            // Windows' own pictures, as in the Explorer look (issue 382)
-            if !explorer {
-                rows.push(sub(
-                    &pp,
-                    t!("Windows simgeleri"),
-                    Some(t!("Araç çubuğunda Windows Dosya Gezgini'nin simgeleri")),
-                    switch("tb-win-icons", &pp, windows_icons, move |_, cx| settings::update(cx, |s| s.toolbar_windows_icons = !windows_icons)),
-                ));
-            }
             // the pictures in the accent colour (issue 413)
             let accent_icons = s.toolbar_accent_icons;
             rows.push(sub(

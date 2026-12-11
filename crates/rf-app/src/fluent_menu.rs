@@ -390,7 +390,7 @@ fn show_ex(
         liquid,
         explorer_context,
         path_context,
-        windows_icons: explorer_context || cx.global::<crate::settings::Settings>().menu_windows_icons,
+        windows_icons: explorer_context,
         background,
         original_icons,
         min_w,
@@ -1286,7 +1286,7 @@ impl MenuView {
                     .child(if self.original_icons {
                         Icon::new(q.icon).size(px(16.)).into_any_element()
                     } else if self.windows_icons {
-                        lucide_menu_icon(icon, true, false, tint)
+                        command_icon(icon, tint)
                     } else {
                         Icon::new(q.icon).size(px(16.)).into_any_element()
                     }),
@@ -1416,7 +1416,7 @@ impl MenuView {
                         .active(|d| d.bg(p.pressed))
                         .map(|d| if crate::settings::compact_menus() { d.text_size(px(12.)) } else { d.text_sm() })
                         .text_color(p.text)
-                        .child(div().w(px(16.)).flex_shrink_0().flex().items_center().justify_center().child(lucide_menu_icon(h.icon, self.windows_icons, self.original_icons, None)))
+                        .child(div().w(px(16.)).flex_shrink_0().flex().items_center().justify_center().child(command_icon(h.icon, None)))
                         .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(h.label.clone()))
                         .on_click(cx.listener(move |_, _, window, cx| run_in_main(run.clone(), window, cx)))
                 };
@@ -1604,9 +1604,9 @@ fn row_content(
         MenuIcon::None => div().into_any_element(),
         MenuIcon::Lucide(l) => {
             let tint = (!original_icons && explorer_context).then(|| explorer_icon_color(l, p.dark)).flatten();
-            lucide_menu_icon(l, explorer_context, original_icons, tint)
+            command_icon(l, tint)
         }
-        MenuIcon::Tinted(l, c) => lucide_menu_icon(l, explorer_context, original_icons, Some(c)),
+        MenuIcon::Tinted(l, c) => command_icon(l, (!original_icons).then_some(c)),
         MenuIcon::Image(img) => div()
             .when(!enabled, |d| d.opacity(0.45))
             .child(gpui_kit::img(img).size(px(16.)))
@@ -1651,18 +1651,7 @@ fn menu_tooltip(tip: impl Into<SharedString>, window: &mut Window, cx: &mut App)
     if crate::settings::compact_menus() { tooltip.text_size(px(12.)).build(window, cx) } else { tooltip.build(window, cx) }
 }
 
-fn lucide_menu_icon(icon: L, explorer_context: bool, original_icons: bool, tint: Option<Hsla>) -> AnyElement {
-    #[cfg(target_os = "windows")]
-    if explorer_context && !original_icons {
-        if let Some(glyph) = crate::icons::windows_theme_icon_glyph(icon) {
-            return crate::icons::windows_theme_glyph(glyph, px(16.));
-        }
-    }
-
-    if original_icons {
-        return Icon::new(icon).size(px(16.)).into_any_element();
-    }
-
+fn command_icon(icon: L, tint: Option<Hsla>) -> AnyElement {
     let icon = Icon::new(icon).size(px(16.));
     match tint {
         Some(color) => icon.text_color(color).into_any_element(),

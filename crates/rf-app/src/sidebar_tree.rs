@@ -884,7 +884,6 @@ impl SidebarTree {
             })
         })
         .flatten();
-        let windows_home = windows_icons && root == Some(RootKind::Profile);
         let icon_color = match root {
             Some(RootKind::Profile) => p.accent,
             Some(_) => p.text_secondary,
@@ -971,7 +970,6 @@ impl SidebarTree {
                     .flex_shrink_0()
                     .child(match folder_picture.or(root_drive_icon) {
                         Some(picture) => img(picture).size(px(16.)).into_any_element(),
-                        None if windows_home => crate::icons::windows_home_icon(px(16.)),
                         None => Icon::new(Self::row_icon(root, expanded))
                             .size(px(16.))
                             .text_color(icon_color)
