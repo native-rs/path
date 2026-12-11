@@ -21,6 +21,29 @@ pub struct Filter {
     pub spec: String,
 }
 
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ControlKind {
+    Group,
+    Text,
+    Separator,
+    Checkbox { checked: bool },
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct Control {
+    pub id: u32,
+    pub label: String,
+    pub group: Option<u32>,
+    pub enabled: bool,
+    pub kind: ControlKind,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CheckValue {
+    pub id: u32,
+    pub checked: bool,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
 pub struct Request {
     pub mode: Mode,
@@ -28,6 +51,12 @@ pub struct Request {
     pub multi: bool,
     pub title: String,
     pub ok_label: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub cancel_label: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub file_name_label: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub controls: Vec<Control>,
     /// Folder to start in (the app's choice, else its default).
     pub folder: Option<String>,
     pub file_name: String,
@@ -75,6 +104,9 @@ pub struct Response {
     /// up as the app asked. (A rustyfiles older than this field does not send it.)
     #[serde(default)]
     pub windows: bool,
+    /// Presence also acknowledges that the picker rendered the additional controls.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checks: Option<Vec<CheckValue>>,
 }
 
 /// The programs whose Open / Save windows stay Windows' own (issue 371: "a per-app blacklist ... One incompatible app wouldn't

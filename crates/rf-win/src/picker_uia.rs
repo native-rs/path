@@ -2,10 +2,8 @@
 //! Windows UI Automation (UIA) provider for RustyFiles's Open / Save / Folder picker window.
 //!
 //! GPUI draws its controls on a single DirectComposition surface without Win32 child `HWND`s, so UIA-based screen readers and
-//! automation tools cannot otherwise inspect or drive the file name box or the Save / Open / Cancel buttons. Subclassing the picker
-//! `HWND` on `WM_GETOBJECT` exposes a minimal 4-node UIA tree (`Window` -> `Edit` `"1001"`, accept `Button` `"1"`, cancel `Button`
-//! `"2"`) that matches standard Windows file dialog automation IDs and patterns (`ValuePattern`, `InvokePattern`), and pushes UIA
-//! commands directly through a caller-supplied callback so the UI side wakes only when a command arrives (no idle polling).
+//! automation tools cannot otherwise inspect the picker. Subclassing the window exposes
+//! the standard file name and command IDs, plus checkboxes declared by the calling app.
 
 use std::ffi::c_void;
 use std::sync::{Arc, Mutex};
@@ -17,12 +15,12 @@ use windows::Win32::System::Variant::{VARIANT, VT_I4};
 use windows::Win32::UI::Accessibility::{
     IInvokeProvider, IInvokeProvider_Impl, IRawElementProviderFragment, IRawElementProviderFragment_Impl,
     IRawElementProviderFragmentRoot, IRawElementProviderFragmentRoot_Impl, IRawElementProviderSimple, IRawElementProviderSimple_Impl,
-    IValueProvider, IValueProvider_Impl, NavigateDirection, NavigateDirection_FirstChild, NavigateDirection_LastChild,
+    IToggleProvider, IToggleProvider_Impl, IValueProvider, IValueProvider_Impl, NavigateDirection, NavigateDirection_FirstChild, NavigateDirection_LastChild,
     NavigateDirection_NextSibling, NavigateDirection_Parent, NavigateDirection_PreviousSibling, ProviderOptions,
     ProviderOptions_ServerSideProvider, ProviderOptions_UseComThreading, UIA_AutomationIdPropertyId, UIA_ButtonControlTypeId,
-    UIA_ClassNamePropertyId, UIA_ControlTypePropertyId, UIA_EditControlTypeId, UIA_InvokePatternId, UIA_IsEnabledPropertyId,
+    ToggleState, ToggleState_Off, ToggleState_On, UIA_CheckBoxControlTypeId, UIA_ClassNamePropertyId, UIA_ControlTypePropertyId, UIA_EditControlTypeId, UIA_E_ELEMENTNOTENABLED, UIA_InvokePatternId, UIA_IsEnabledPropertyId,
     UIA_IsInvokePatternAvailablePropertyId, UIA_IsKeyboardFocusablePropertyId, UIA_IsValuePatternAvailablePropertyId,
-    UIA_NamePropertyId, UIA_PATTERN_ID, UIA_PROPERTY_ID, UIA_ValuePatternId, UIA_WindowControlTypeId, UiaAppendRuntimeId,
+    UIA_NamePropertyId, UIA_PATTERN_ID, UIA_PROPERTY_ID, UIA_TogglePatternId, UIA_IsTogglePatternAvailablePropertyId, UIA_ValuePatternId, UIA_WindowControlTypeId, UiaAppendRuntimeId,
     UiaDisconnectProvider, UiaHostProviderFromHwnd, UiaRect, UiaReturnRawElementProvider, UiaRootObjectId,
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
@@ -35,8 +33,18 @@ const SUBCLASS_ID: usize = 0x5246_5549; // "RFUI"
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PickerUiaCmd {
     SetName(String),
+    SetCheckbox(u32, bool),
+    FocusCheckbox(u32),
     Accept,
     Cancel,
+}
+
+#[derive(Debug, Clone)]
+pub struct PickerUiaCheck {
+    pub id: u32,
+    pub label: String,
+    pub enabled: bool,
+    pub checked: bool,
 }
 
 /// Static labels and initial state used to expose the picker over UIA.
@@ -48,6 +56,7 @@ pub struct PickerUiaConfig {
     /// The Cancel button's name in the interface's language (it was always "Cancel").
     pub cancel_label: String,
     pub initial_name: String,
+    pub checks: Vec<PickerUiaCheck>,
 }
 
 /// The parts of the picker a UIA client sees, for [`PickerUiaHandle::set_bounds`].
@@ -56,6 +65,7 @@ pub enum PickerPart {
     Name,
     Accept,
     Cancel,
+    Checkbox(u32),
 }
 
 struct SharedState {
@@ -67,13 +77,26 @@ struct SharedState {
     name: Mutex<String>,
     /// Where each part was last drawn, in the window's client pixels (left, top, width, height), in `ChildKind::index` order: what a
     /// screen reader outlines. `None` until the first frame; then the estimate below is used.
-    drawn: Mutex<[Option<(i32, i32, i32, i32)>; 3]>,
+    drawn: Mutex<Vec<Option<(i32, i32, i32, i32)>>>,
+    checks: Mutex<Vec<PickerUiaCheck>>,
+    focused_check: Mutex<Option<usize>>,
     /// Cleared deterministically when `PickerUiaHandle` drops (or on `WM_NCDESTROY`) so any lingering COM reference held by
     /// UIAutomationCore cannot keep the UI command channel open after the picker closes.
     on_cmd: Mutex<Option<Box<dyn Fn(PickerUiaCmd) + Send + Sync>>>,
 }
 
 impl SharedState {
+    fn children(&self) -> impl Iterator<Item = ChildKind> {
+        let count = self.checks.lock().unwrap_or_else(|p| p.into_inner()).len();
+        std::iter::once(ChildKind::Edit)
+            .chain((0..count).map(ChildKind::Checkbox))
+            .chain([ChildKind::Accept, ChildKind::Cancel])
+    }
+
+    fn check_index(&self, id: u32) -> Option<usize> {
+        self.checks.lock().unwrap_or_else(|p| p.into_inner()).iter().position(|check| check.id == id)
+    }
+
     fn emit(&self, cmd: PickerUiaCmd) {
         if let Some(cb) = self.on_cmd.lock().unwrap_or_else(|p| p.into_inner()).as_ref() {
             cb(cmd);
@@ -131,32 +154,26 @@ impl SharedState {
                 width: btn_w,
                 height: strip_h,
             },
+            ChildKind::Checkbox(_) => UiaRect::default(),
         }
     }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ChildKind {
-    Edit = 1,
-    Accept = 2,
-    Cancel = 3,
+    Edit,
+    Accept,
+    Cancel,
+    Checkbox(usize),
 }
 
 impl ChildKind {
-    fn from_index(i: usize) -> Option<Self> {
-        match i {
-            0 => Some(Self::Edit),
-            1 => Some(Self::Accept),
-            2 => Some(Self::Cancel),
-            _ => None,
-        }
-    }
-
     fn index(self) -> usize {
         match self {
             Self::Edit => 0,
             Self::Accept => 1,
             Self::Cancel => 2,
+            Self::Checkbox(i) => 3 + i,
         }
     }
 }
@@ -183,11 +200,7 @@ struct RootProvider {
 
 impl RootProvider {
     fn child(&self, kind: ChildKind) -> IRawElementProviderFragment {
-        match kind {
-            ChildKind::Edit => EditProvider { state: self.state.clone() }.into(),
-            ChildKind::Accept => ButtonProvider { state: self.state.clone(), kind: ChildKind::Accept }.into(),
-            ChildKind::Cancel => ButtonProvider { state: self.state.clone(), kind: ChildKind::Cancel }.into(),
-        }
+        make_child(&self.state, kind)
     }
 }
 
@@ -249,9 +262,9 @@ impl IRawElementProviderFragment_Impl for RootProvider_Impl {
 
 impl IRawElementProviderFragmentRoot_Impl for RootProvider_Impl {
     fn ElementProviderFromPoint(&self, x: f64, y: f64) -> Result<IRawElementProviderFragment> {
-        for kind in [ChildKind::Edit, ChildKind::Accept, ChildKind::Cancel] {
+        for kind in self.state.children() {
             let r = self.state.child_rect(kind);
-            if x >= r.left && x <= r.left + r.width && y >= r.top && y <= r.top + r.height {
+            if r.width > 0. && r.height > 0. && x >= r.left && x <= r.left + r.width && y >= r.top && y <= r.top + r.height {
                 return Ok(self.child(kind));
             }
         }
@@ -259,7 +272,8 @@ impl IRawElementProviderFragmentRoot_Impl for RootProvider_Impl {
     }
 
     fn GetFocus(&self) -> Result<IRawElementProviderFragment> {
-        Ok(self.child(ChildKind::Edit))
+        let focused = *self.state.focused_check.lock().unwrap_or_else(|p| p.into_inner());
+        Ok(self.child(focused.map_or(ChildKind::Edit, ChildKind::Checkbox)))
     }
 }
 
@@ -303,7 +317,7 @@ impl IRawElementProviderFragment_Impl for EditProvider_Impl {
     }
 
     fn GetRuntimeId(&self) -> Result<*mut windows::Win32::System::Com::SAFEARRAY> {
-        runtime_id_array(ChildKind::Edit as i32)
+        runtime_id_array(ChildKind::Edit.index() as i32 + 1)
     }
 
     fn BoundingRectangle(&self) -> Result<UiaRect> {
@@ -365,7 +379,7 @@ impl IRawElementProviderSimple_Impl for ButtonProvider_Impl {
         let (auto_id, name) = match self.kind {
             ChildKind::Accept => ("1", self.state.ok_label.as_str()),
             ChildKind::Cancel => ("2", self.state.cancel_label.as_str()),
-            ChildKind::Edit => unreachable!(),
+            _ => unreachable!(),
         };
         match propertyid {
             UIA_ControlTypePropertyId => Ok(VARIANT::from(UIA_ButtonControlTypeId.0)),
@@ -388,7 +402,7 @@ impl IRawElementProviderFragment_Impl for ButtonProvider_Impl {
     }
 
     fn GetRuntimeId(&self) -> Result<*mut windows::Win32::System::Com::SAFEARRAY> {
-        runtime_id_array(self.kind as i32)
+        runtime_id_array(self.kind.index() as i32 + 1)
     }
 
     fn BoundingRectangle(&self) -> Result<UiaRect> {
@@ -414,7 +428,7 @@ impl IInvokeProvider_Impl for ButtonProvider_Impl {
         let cmd = match self.kind {
             ChildKind::Accept => PickerUiaCmd::Accept,
             ChildKind::Cancel => PickerUiaCmd::Cancel,
-            ChildKind::Edit => return Ok(()),
+            _ => return Ok(()),
         };
         self.state.emit(cmd);
         Ok(())
@@ -422,18 +436,18 @@ impl IInvokeProvider_Impl for ButtonProvider_Impl {
 }
 
 fn navigate_child(state: &Arc<SharedState>, kind: ChildKind, direction: NavigateDirection) -> Result<IRawElementProviderFragment> {
-    let idx = kind.index();
+    let index = || state.children().position(|child| child == kind);
     match direction {
         NavigateDirection_Parent => {
             let root: IRawElementProviderFragment = RootProvider { state: state.clone() }.into();
             Ok(root)
         }
         NavigateDirection_PreviousSibling => {
-            let prev = idx.checked_sub(1).and_then(ChildKind::from_index).ok_or_else(windows::core::Error::empty)?;
+            let prev = index().and_then(|i| i.checked_sub(1)).and_then(|i| state.children().nth(i)).ok_or_else(windows::core::Error::empty)?;
             Ok(make_child(state, prev))
         }
         NavigateDirection_NextSibling => {
-            let next = ChildKind::from_index(idx + 1).ok_or_else(windows::core::Error::empty)?;
+            let next = index().and_then(|i| state.children().nth(i + 1)).ok_or_else(windows::core::Error::empty)?;
             Ok(make_child(state, next))
         }
         _ => Err(windows::core::Error::empty()),
@@ -445,6 +459,103 @@ fn make_child(state: &Arc<SharedState>, kind: ChildKind) -> IRawElementProviderF
         ChildKind::Edit => EditProvider { state: state.clone() }.into(),
         ChildKind::Accept => ButtonProvider { state: state.clone(), kind: ChildKind::Accept }.into(),
         ChildKind::Cancel => ButtonProvider { state: state.clone(), kind: ChildKind::Cancel }.into(),
+        ChildKind::Checkbox(index) => CheckProvider { state: state.clone(), index }.into(),
+    }
+}
+
+#[implement(IRawElementProviderSimple, IRawElementProviderFragment, IToggleProvider)]
+struct CheckProvider {
+    state: Arc<SharedState>,
+    index: usize,
+}
+
+impl IRawElementProviderSimple_Impl for CheckProvider_Impl {
+    fn ProviderOptions(&self) -> Result<ProviderOptions> {
+        Ok(ProviderOptions_ServerSideProvider | ProviderOptions_UseComThreading)
+    }
+
+    fn GetPatternProvider(&self, pattern: UIA_PATTERN_ID) -> Result<IUnknown> {
+        if pattern == UIA_TogglePatternId {
+            self.as_interface::<IToggleProvider>().cast()
+        } else {
+            Err(windows::core::Error::empty())
+        }
+    }
+
+    fn GetPropertyValue(&self, property: UIA_PROPERTY_ID) -> Result<VARIANT> {
+        let checks = self.state.checks.lock().unwrap_or_else(|p| p.into_inner());
+        let check = &checks[self.index];
+        match property {
+            UIA_ControlTypePropertyId => Ok(VARIANT::from(UIA_CheckBoxControlTypeId.0)),
+            UIA_NamePropertyId => Ok(VARIANT::from(BSTR::from(check.label.as_str()))),
+            UIA_AutomationIdPropertyId => Ok(VARIANT::from(BSTR::from(format!("PathOption{}", check.id)))),
+            UIA_ClassNamePropertyId => Ok(VARIANT::from(BSTR::from("CheckBox"))),
+            UIA_IsTogglePatternAvailablePropertyId => Ok(VARIANT::from(true)),
+            UIA_IsEnabledPropertyId | UIA_IsKeyboardFocusablePropertyId => Ok(VARIANT::from(check.enabled)),
+            windows::Win32::UI::Accessibility::UIA_HasKeyboardFocusPropertyId => {
+                Ok(VARIANT::from(*self.state.focused_check.lock().unwrap_or_else(|p| p.into_inner()) == Some(self.index)))
+            }
+            _ => Ok(VARIANT::default()),
+        }
+    }
+
+    fn HostRawElementProvider(&self) -> Result<IRawElementProviderSimple> {
+        Err(windows::core::Error::empty())
+    }
+}
+
+impl IRawElementProviderFragment_Impl for CheckProvider_Impl {
+    fn Navigate(&self, direction: NavigateDirection) -> Result<IRawElementProviderFragment> {
+        navigate_child(&self.state, ChildKind::Checkbox(self.index), direction)
+    }
+
+    fn GetRuntimeId(&self) -> Result<*mut windows::Win32::System::Com::SAFEARRAY> {
+        runtime_id_array(ChildKind::Checkbox(self.index).index() as i32 + 1)
+    }
+
+    fn BoundingRectangle(&self) -> Result<UiaRect> {
+        Ok(self.state.child_rect(ChildKind::Checkbox(self.index)))
+    }
+
+    fn GetEmbeddedFragmentRoots(&self) -> Result<*mut windows::Win32::System::Com::SAFEARRAY> {
+        Ok(std::ptr::null_mut())
+    }
+
+    fn SetFocus(&self) -> Result<()> {
+        let (id, enabled) = {
+            let checks = self.state.checks.lock().unwrap_or_else(|p| p.into_inner());
+            (checks[self.index].id, checks[self.index].enabled)
+        };
+        if !enabled {
+            return Err(windows::core::Error::from_hresult(windows::core::HRESULT(UIA_E_ELEMENTNOTENABLED as i32)));
+        }
+        self.state.emit(PickerUiaCmd::FocusCheckbox(id));
+        Ok(())
+    }
+
+    fn FragmentRoot(&self) -> Result<IRawElementProviderFragmentRoot> {
+        Ok(RootProvider { state: self.state.clone() }.into())
+    }
+}
+
+impl IToggleProvider_Impl for CheckProvider_Impl {
+    fn Toggle(&self) -> Result<()> {
+        let (id, value) = {
+            let mut checks = self.state.checks.lock().unwrap_or_else(|p| p.into_inner());
+            let check = &mut checks[self.index];
+            if !check.enabled {
+                return Err(windows::core::Error::from_hresult(windows::core::HRESULT(UIA_E_ELEMENTNOTENABLED as i32)));
+            }
+            check.checked = !check.checked;
+            (check.id, check.checked)
+        };
+        self.state.emit(PickerUiaCmd::SetCheckbox(id, value));
+        Ok(())
+    }
+
+    fn ToggleState(&self) -> Result<ToggleState> {
+        let checks = self.state.checks.lock().unwrap_or_else(|p| p.into_inner());
+        Ok(if checks[self.index].checked { ToggleState_On } else { ToggleState_Off })
     }
 }
 
@@ -481,12 +592,27 @@ impl PickerUiaHandle {
         *self.state.name.lock().unwrap_or_else(|p| p.into_inner()) = name.to_string();
     }
 
+    pub fn set_check(&self, id: u32, checked: bool) {
+        if let Some(check) = self.state.checks.lock().unwrap_or_else(|p| p.into_inner()).iter_mut().find(|check| check.id == id) {
+            check.checked = checked;
+        }
+    }
+
+    pub fn set_focused_check(&self, id: Option<u32>) {
+        let index = id.and_then(|id| self.state.check_index(id));
+        *self.state.focused_check.lock().unwrap_or_else(|p| p.into_inner()) = index;
+    }
+
     /// Where `part` was drawn, in the window's client pixels: UIA clients get its real place on the screen.
     pub fn set_bounds(&self, part: PickerPart, rect: (i32, i32, i32, i32)) {
         let i = match part {
             PickerPart::Name => ChildKind::Edit.index(),
             PickerPart::Accept => ChildKind::Accept.index(),
             PickerPart::Cancel => ChildKind::Cancel.index(),
+            PickerPart::Checkbox(id) => {
+                let Some(i) = self.state.check_index(id) else { return };
+                ChildKind::Checkbox(i).index()
+            }
         };
         self.state.drawn.lock().unwrap_or_else(|p| p.into_inner())[i] = Some(rect);
     }
@@ -519,7 +645,9 @@ pub fn attach(hwnd: isize, cfg: PickerUiaConfig, on_cmd: impl Fn(PickerUiaCmd) +
         ok_label: cfg.ok_label,
         cancel_label: cfg.cancel_label,
         name: Mutex::new(cfg.initial_name),
-        drawn: Mutex::new([None; 3]),
+        drawn: Mutex::new(vec![None; 3 + cfg.checks.len()]),
+        checks: Mutex::new(cfg.checks),
+        focused_check: Mutex::new(None),
         on_cmd: Mutex::new(Some(Box::new(on_cmd))),
     });
     let root: IRawElementProviderSimple = RootProvider { state: state.clone() }.into();
@@ -543,6 +671,37 @@ mod tests {
     };
 
     #[test]
+    fn picker_exposes_opt_in_checkboxes_and_keeps_disabled_state() {
+        let (tx, rx) = mpsc::channel();
+        let state = Arc::new(SharedState {
+            hwnd: 0,
+            title: "Export".into(),
+            edit_label: "Export as".into(),
+            ok_label: "Export".into(),
+            cancel_label: "Back".into(),
+            name: Mutex::new("example.txt".into()),
+            drawn: Mutex::new(vec![None; 5]),
+            checks: Mutex::new(vec![
+                PickerUiaCheck { id: 41, label: "Include details".into(), enabled: true, checked: false },
+                PickerUiaCheck { id: 42, label: "Read-only option".into(), enabled: false, checked: true },
+            ]),
+            focused_check: Mutex::new(None),
+            on_cmd: Mutex::new(Some(Box::new(move |cmd| { let _ = tx.send(cmd); }))),
+        });
+        let root: IRawElementProviderFragment = RootProvider { state }.into();
+        let edit = unsafe { root.Navigate(NavigateDirection_FirstChild) }.unwrap();
+        let check = unsafe { edit.Navigate(NavigateDirection_NextSibling) }.unwrap();
+        let disabled = unsafe { check.Navigate(NavigateDirection_NextSibling) }.unwrap();
+        let toggle: IToggleProvider = check.cast().unwrap();
+        assert_eq!(unsafe { toggle.ToggleState() }.unwrap(), ToggleState_Off);
+        unsafe { toggle.Toggle() }.unwrap();
+        assert_eq!(unsafe { toggle.ToggleState() }.unwrap(), ToggleState_On);
+        assert_eq!(rx.try_recv().unwrap(), PickerUiaCmd::SetCheckbox(41, true));
+        assert!(unsafe { disabled.cast::<IToggleProvider>().unwrap().Toggle() }.is_err());
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
     fn uia_tree_exposes_standard_ids_and_drives_value_and_invoke() {
         let (tx, rx) = mpsc::channel();
         let state = Arc::new(SharedState {
@@ -552,7 +711,9 @@ mod tests {
             ok_label: "Save".into(),
             cancel_label: "Cancel".into(),
             name: Mutex::new("initial.txt".into()),
-            drawn: Mutex::new([None; 3]),
+            drawn: Mutex::new(vec![None; 3]),
+            checks: Mutex::new(Vec::new()),
+            focused_check: Mutex::new(None),
             on_cmd: Mutex::new(Some(Box::new(move |cmd| {
                 let _ = tx.send(cmd);
             }))),
@@ -622,6 +783,7 @@ mod tests {
                     ok_label: "Save".into(),
                     cancel_label: "Cancel".into(),
                     initial_name: "a.txt".into(),
+                    checks: Vec::new(),
                 },
                 move |cmd| {
                     let _ = tx.send(cmd);

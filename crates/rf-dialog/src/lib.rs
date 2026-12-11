@@ -3,9 +3,8 @@
 //! the common file dialog load it.
 //!
 //! Each object wraps Windows' real dialog (taken straight from comdlg32.dll, whatever the
-//! registry says): every call the app makes is recorded and passed on to it. `Show` asks
-//! rustyfiles (see `ipc`); if the app added its own controls to the dialog, or rustyfiles
-//! can't be reached, the real dialog is shown instead, already set up exactly as the app asked.
+//! registry says). `Show` asks Path (see `ipc`). The real dialog stays available for
+//! controls whose behavior the Path window cannot represent, or when Path cannot be reached.
 
 #![allow(non_snake_case)]
 
@@ -52,7 +51,7 @@ mod com {
     use windows::core::{GUID, HRESULT, IUnknown, Interface, PCWSTR, PWSTR, Ref, Result, implement, w};
     use windows_core::{BOOL as WBOOL, IUnknownImpl as _};
 
-    use crate::proto::{Filter, Mode, Request};
+    use crate::proto::{CheckValue, Control, ControlKind, Filter, Mode, Request};
 
     /// How long to wait before offering a pick to the app again after its OnFileOk said S_FALSE: Firefox's input protection waits
     /// `security.notification_enable_delay`, 500 ms out of the box, after the first folder.
@@ -181,14 +180,18 @@ mod com {
         options: FILEOPENDIALOGOPTIONS,
         title: String,
         ok_label: String,
+        cancel_label: String,
+        file_name_label: String,
         filters: Vec<Filter>,
         type_index: u32,
         default_ext: String,
         folder: Option<String>,
         default_folder: Option<String>,
         file_name: String,
-        /// The app added its own controls: only the real dialog can show them.
-        customized: bool,
+        /// These controls live in Windows' dialog as well, so switching to it stays possible.
+        controls: Vec<Control>,
+        active_group: Option<u32>,
+        unsupported_controls: bool,
         sinks: Vec<(u32, IFileDialogEvents)>,
         /// The properties the app gave with SetProperties (a save dialog hands them back).
         properties: Option<IPropertyStore>,
@@ -339,6 +342,9 @@ mod com {
                 multi: st.options.0 & FOS_ALLOWMULTISELECT.0 != 0,
                 title: st.title.clone(),
                 ok_label: st.ok_label.clone(),
+                cancel_label: st.cancel_label.clone(),
+                file_name_label: st.file_name_label.clone(),
+                controls: Vec::new(),
                 folder,
                 file_name: clean_file_name,
                 filters: st.filters.clone(),
@@ -351,6 +357,69 @@ mod com {
                 folder_from_app: Some(folder_from_app),
             }
         }
+
+        fn passive_controls(&self) -> Option<Vec<Control>> {
+            let controls = {
+                let state = self.st.borrow();
+                if state.unsupported_controls {
+                    return None;
+                }
+                if state.controls.is_empty() {
+                    return Some(Vec::new());
+                }
+                // Event handlers may change controls as the user navigates or changes an option.
+                if !state.sinks.is_empty() {
+                    return None;
+                }
+                state.controls.clone()
+            };
+            let native: IFileDialogCustomize = self.real.cast().ok()?;
+            let mut shown = Vec::new();
+            for mut control in controls {
+                let mut flags = unsafe { native.GetControlState(control.id) }.ok()?.0;
+                if let Some(group) = control.group {
+                    flags &= unsafe { native.GetControlState(group) }.ok()?.0;
+                }
+                if flags & CDCS_VISIBLE.0 == 0 {
+                    continue;
+                }
+                control.enabled = flags & CDCS_ENABLED.0 != 0;
+                if let ControlKind::Checkbox { checked } = &mut control.kind {
+                    *checked = unsafe { native.GetCheckButtonState(control.id) }.ok()?.as_bool();
+                }
+                shown.push(control);
+            }
+            Some(shown)
+        }
+
+        fn apply_checks(&self, controls: &[Control], values: Option<&[CheckValue]>) -> bool {
+            if controls.is_empty() {
+                return true;
+            }
+            let Some(values) = values else { return false };
+            let expected: Vec<_> = controls.iter().filter_map(|control| match control.kind {
+                ControlKind::Checkbox { checked } => Some((control, checked)),
+                _ => None,
+            }).collect();
+            if expected.len() != values.len()
+                || expected.iter().zip(values).any(|((control, checked), value)| {
+                    control.id != value.id || (!control.enabled && *checked != value.checked)
+                })
+            {
+                return false;
+            }
+            let Ok(native) = self.real.cast::<IFileDialogCustomize>() else { return false };
+            let changed: Vec<_> = expected.into_iter().zip(values).filter(|((_, initial), value)| initial != &value.checked).collect();
+            for (i, ((control, _), value)) in changed.iter().enumerate() {
+                if unsafe { native.SetCheckButtonState(control.id, value.checked) }.is_err() {
+                    for ((control, old), _) in &changed[..i] {
+                        let _ = unsafe { native.SetCheckButtonState(control.id, *old) };
+                    }
+                    return false;
+                }
+            }
+            true
+        }
     }
 
     /// A folder and a file that every Windows has, for asking an app what its OK button says for each.
@@ -361,6 +430,21 @@ mod com {
     }
 
     impl Dialog_Impl {
+        fn show_windows(&self, owner: HWND, reason: &str) -> Result<()> {
+            self.st.borrow_mut().showing_owner = None;
+            crate::log(&format!("show: Windows' dialog ({reason})"));
+            unsafe { self.real.Show(Some(owner)) }
+        }
+
+        fn record_control(&self, id: u32, label: String, kind: ControlKind) {
+            let mut state = self.st.borrow_mut();
+            let group = state.active_group;
+            state.controls.push(Control { id, label, group, enabled: true, kind });
+            if kind == ControlKind::Group {
+                state.active_group = Some(id);
+            }
+        }
+
         /// What the app's OK button says while a FOLDER is selected, when that is something else than for a file: such an app takes
         /// the folder as the answer (`proto::folder_label_from` says why). Asked of the app's own event sinks before the picker is
         /// shown, as Windows' dialog asks them on every change of the selection: once with a folder "selected", once with a file.
@@ -411,10 +495,12 @@ mod com {
                 }
             }
             let _shown = Shown(&self.st);
-            let off = std::env::var_os("RUSTYFILES_DIALOG_OFF").is_some();
-            if off || self.st.borrow().customized {
-                crate::log(&format!("show: Windows' dialog (customized={})", self.st.borrow().customized));
-                return unsafe { self.real.Show(Some(owner)) };
+            self.st.borrow_mut().result = None;
+            if std::env::var_os("RUSTYFILES_DIALOG_OFF").is_some() {
+                return self.show_windows(owner, "override disabled");
+            }
+            if self.passive_controls().is_none() {
+                return self.show_windows(owner, "custom controls require Windows");
             }
             let folder_label = self.folder_label();
             let mut req = self.request(owner);
@@ -430,11 +516,6 @@ mod com {
                 let front = unsafe { GetForegroundWindow() } == owner;
                 crate::log(&format!("show: {:?}, owner {:?} of process {pid}, owner in front: {front}", req.mode, owner.0));
             }
-            if has_owner {
-                unsafe {
-                    let _ = EnableWindow(owner, false);
-                }
-            }
             // Windows' dialog tells its event sinks that its first folder is in place (OnFolderChange) as it opens. Firefox's input
             // protection (FileDialogInputProtector) refuses any OnFileOk that comes before that, or within its delay after it, with
             // S_FALSE: without this every pick in Firefox was refused (issue 116). Told now, before the user is asked.
@@ -446,6 +527,15 @@ mod com {
                     for s in &sinks {
                         let _ = unsafe { (Interface::vtable(s).OnFolderChange)(Interface::as_raw(s), Interface::as_raw(&me)) };
                     }
+                }
+            }
+            let Some(controls) = self.passive_controls() else {
+                return self.show_windows(owner, "custom controls changed during initialization");
+            };
+            req.controls = controls;
+            if has_owner {
+                unsafe {
+                    let _ = EnableWindow(owner, false);
                 }
             }
             // (from here until Show returns the app may ask for the dialog's window: WPF does in OnFileOk, see `IOleWindow_Impl`)
@@ -461,18 +551,18 @@ mod com {
                 }
             }
             let Some(resp) = answer else {
-                // rustyfiles couldn't help: Windows' dialog, set up as the app asked
-                crate::log(&format!("show: no answer from Path ({:?}), Windows' dialog", req.mode));
-                return unsafe { self.real.Show(Some(owner)) };
+                return self.show_windows(owner, "no answer from Path");
             };
             if resp.windows {
                 // "Use Windows' dialog for this app": this time already (later ones are not wrapped at all, see the factory)
-                crate::log("show: the user chose Windows' dialog for this app");
-                return unsafe { self.real.Show(Some(owner)) };
+                return self.show_windows(owner, "chosen for this app");
             }
             if !resp.ok || resp.paths.is_empty() {
                 crate::log("show: cancelled");
                 return Err(ERROR_CANCELLED.to_hresult().into());
+            }
+            if !self.apply_checks(&req.controls, resp.checks.as_deref()) {
+                return self.show_windows(owner, "option values unavailable from Path");
             }
             crate::log(&format!("show: {:?} picked {} item(s), {} event sink(s)", req.mode, resp.paths.len(), self.st.borrow().sinks.len()));
             {
@@ -550,7 +640,9 @@ mod com {
     impl IFileDialog2_Impl for Dialog_Impl {
         fn SetCancelButtonLabel(&self, label: &PCWSTR) -> Result<()> {
             trace("SetCancelButtonLabel");
-            unsafe { self.real.cast::<IFileDialog2>()?.SetCancelButtonLabel(*label) }
+            unsafe { self.real.cast::<IFileDialog2>()?.SetCancelButtonLabel(*label) }?;
+            self.st.borrow_mut().cancel_label = wstr(label);
+            Ok(())
         }
         fn SetNavigationRoot(&self, psi: Ref<IShellItem>) -> Result<()> {
             trace("SetNavigationRoot");
@@ -678,7 +770,9 @@ mod com {
         }
         fn SetFileNameLabel(&self, label: &PCWSTR) -> Result<()> {
             trace("SetFileNameLabel");
-            unsafe { self.real.SetFileNameLabel(*label) }
+            unsafe { self.real.SetFileNameLabel(*label) }?;
+            self.st.borrow_mut().file_name_label = wstr(label);
+            Ok(())
         }
         fn GetResult(&self) -> Result<IShellItem> {
             trace("GetResult");
@@ -852,17 +946,15 @@ mod com {
         }
     }
 
-    /// Every control the app adds marks the dialog as one only Windows' own can show.
     macro_rules! custom {
         ($self:ident, $mark:expr, $call:expr) => {{
-            if $mark {
-                $self.st.borrow_mut().customized = true;
-            }
             let c: IFileDialogCustomize = $self.real.cast()?;
             #[allow(unused_unsafe)]
-            unsafe {
-                $call(c)
+            let result = unsafe { $call(c) };
+            if $mark && result.is_ok() {
+                $self.st.borrow_mut().unsupported_controls = true;
             }
+            result
         }};
     }
 
@@ -883,19 +975,30 @@ mod com {
             custom!(self, true, |c: IFileDialogCustomize| c.AddRadioButtonList(id))
         }
         fn AddCheckButton(&self, id: u32, label: &PCWSTR, checked: WBOOL) -> Result<()> {
-            custom!(self, true, |c: IFileDialogCustomize| c.AddCheckButton(id, *label, checked.as_bool()))
+            let checked = checked.as_bool();
+            custom!(self, false, |c: IFileDialogCustomize| c.AddCheckButton(id, *label, checked))?;
+            self.record_control(id, wstr(label), ControlKind::Checkbox { checked });
+            Ok(())
         }
         fn AddEditBox(&self, id: u32, text: &PCWSTR) -> Result<()> {
             custom!(self, true, |c: IFileDialogCustomize| c.AddEditBox(id, *text))
         }
         fn AddSeparator(&self, id: u32) -> Result<()> {
-            custom!(self, true, |c: IFileDialogCustomize| c.AddSeparator(id))
+            custom!(self, false, |c: IFileDialogCustomize| c.AddSeparator(id))?;
+            self.record_control(id, String::new(), ControlKind::Separator);
+            Ok(())
         }
         fn AddText(&self, id: u32, text: &PCWSTR) -> Result<()> {
-            custom!(self, true, |c: IFileDialogCustomize| c.AddText(id, *text))
+            custom!(self, false, |c: IFileDialogCustomize| c.AddText(id, *text))?;
+            self.record_control(id, wstr(text), ControlKind::Text);
+            Ok(())
         }
         fn SetControlLabel(&self, id: u32, label: &PCWSTR) -> Result<()> {
-            custom!(self, false, |c: IFileDialogCustomize| c.SetControlLabel(id, *label))
+            custom!(self, false, |c: IFileDialogCustomize| c.SetControlLabel(id, *label))?;
+            if let Some(control) = self.st.borrow_mut().controls.iter_mut().find(|control| control.id == id) {
+                control.label = wstr(label);
+            }
+            Ok(())
         }
         fn GetControlState(&self, id: u32) -> Result<CDCONTROLSTATEF> {
             custom!(self, false, |c: IFileDialogCustomize| c.GetControlState(id))
@@ -937,10 +1040,14 @@ mod com {
             custom!(self, false, |c: IFileDialogCustomize| c.SetSelectedControlItem(id, item))
         }
         fn StartVisualGroup(&self, id: u32, label: &PCWSTR) -> Result<()> {
-            custom!(self, true, |c: IFileDialogCustomize| c.StartVisualGroup(id, *label))
+            custom!(self, false, |c: IFileDialogCustomize| c.StartVisualGroup(id, *label))?;
+            self.record_control(id, wstr(label), ControlKind::Group);
+            Ok(())
         }
         fn EndVisualGroup(&self) -> Result<()> {
-            custom!(self, false, |c: IFileDialogCustomize| c.EndVisualGroup())
+            custom!(self, false, |c: IFileDialogCustomize| c.EndVisualGroup())?;
+            self.st.borrow_mut().active_group = None;
+            Ok(())
         }
         fn MakeProminent(&self, id: u32) -> Result<()> {
             custom!(self, false, |c: IFileDialogCustomize| c.MakeProminent(id))
@@ -961,7 +1068,7 @@ mod com {
             unsafe {
                 let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
                 let instance = windows::core::ComObject::new(Dialog::new(true).unwrap());
-                let dialog: IFileDialog = instance.to_interface();
+                let dialog: IFileDialog = instance.to_interface::<IFileSaveDialog>().cast().unwrap();
                 let custom: IFileDialogCustomize = dialog.cast().unwrap();
                 dialog.cast::<IFileDialog2>().unwrap().SetCancelButtonLabel(w!("Back")).unwrap();
                 dialog.SetFileNameLabel(w!("Export as")).unwrap();
@@ -1001,6 +1108,11 @@ mod com {
                 dialog.Show(None).unwrap();
                 assert!(custom.GetCheckButtonState(41).unwrap().as_bool());
                 assert!(custom.GetCheckButtonState(42).unwrap().as_bool());
+
+                let sink: IFileDialogEvents = WpfLike { got: Default::default() }.into();
+                let cookie = dialog.Advise(&sink).unwrap();
+                assert!(instance.passive_controls().is_none());
+                dialog.Unadvise(cookie).unwrap();
             }
         }
 
@@ -1229,7 +1341,7 @@ mod com {
             let temp = std::env::temp_dir();
             let temp = temp.canonicalize().map(|p| std::path::PathBuf::from(p.to_string_lossy().trim_start_matches(r"\\?\"))).unwrap_or(temp);
             let picked = temp.join("rf-dialog-wpf-test.mp4").to_string_lossy().into_owned();
-            CANNED.with(|c| *c.borrow_mut() = Some(crate::proto::Response { ok: true, paths: vec![picked.clone()], filter_index: 1, windows: false }));
+            CANNED.with(|c| *c.borrow_mut() = Some(crate::proto::Response { ok: true, paths: vec![picked.clone()], filter_index: 1, ..Default::default() }));
             // (no owner window: the "dialog window" is then the null window, as the app's own would be)
             unsafe { dialog.Show(None).unwrap() };
             let (_, path) = got.borrow().clone().expect("OnFileOk ran and read the result");
@@ -1297,7 +1409,7 @@ mod com {
                     }
                 }
                 let picked = if folder_picker { dir_s.clone() } else { dir.join("a file.txt").to_string_lossy().into_owned() };
-                CANNED.with(|c| *c.borrow_mut() = Some(crate::proto::Response { ok: true, paths: vec![picked], filter_index: 1, windows: false }));
+                CANNED.with(|c| *c.borrow_mut() = Some(crate::proto::Response { ok: true, paths: vec![picked], filter_index: 1, ..Default::default() }));
                 unsafe { dialog.Show(None).unwrap() };
                 assert_eq!(at_ok.borrow().as_deref(), Some(dir_s.as_str()), "folder picker: {folder_picker}");
             }

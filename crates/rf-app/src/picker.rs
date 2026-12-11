@@ -14,7 +14,8 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rf_core::Location;
-use path_dialog::proto::{Mode, Request, Response, first_ext, read_msg, write_msg};
+use path_dialog::proto::{CheckValue, ControlKind, Mode, Request, Response, first_ext, read_msg, write_msg};
+use gpui_kit::component::scroll::ScrollableElement;
 
 use crate::folder_view::FolderView;
 use crate::t;
@@ -34,6 +35,8 @@ pub struct PickSession {
     pub name: Entity<InputState>,
     /// 1-based, as in the request.
     pub filter_ix: Cell<u32>,
+    checks: RefCell<Vec<CheckValue>>,
+    check_focus: Vec<(u32, FocusHandle)>,
     /// The selection the name box was last filled from.
     last_selection: RefCell<Vec<PathBuf>>,
     /// The user has picked something in the list (a click in it, the arrow keys there). Until then a Save dialog's name box keeps
@@ -54,6 +57,17 @@ impl PickSession {
 
     pub fn folders_only(&self) -> bool {
         self.req.mode == Mode::Folder
+    }
+
+    fn set_check(&self, id: u32, checked: bool) {
+        if self.req.controls.iter().any(|control| control.id == id && control.enabled)
+            && let Some(value) = self.checks.borrow_mut().iter_mut().find(|value| value.id == id)
+        {
+            value.checked = checked;
+            if let Some(uia) = &self.uia {
+                uia.set_check(id, checked);
+            }
+        }
     }
 
     /// Written right here, before the window closes: when rustyfiles was started only for this
@@ -82,7 +96,7 @@ impl Drop for PickSession {
     /// Whatever closed the window, the app must not wait forever: an unanswered request is
     /// cancelled.
     fn drop(&mut self) {
-        self.answer(Response { ok: false, paths: Vec::new(), filter_index: self.filter_ix.get(), windows: false });
+        self.answer(Response { filter_index: self.filter_ix.get(), ..Default::default() });
     }
 }
 
@@ -165,7 +179,7 @@ fn use_windows_dialog(ws: &mut Workspace, window: &mut Window, cx: &mut Context<
             }
         });
     }
-    s.answer(Response { ok: false, paths: Vec::new(), filter_index: s.filter_ix.get(), windows: true });
+    s.answer(Response { filter_index: s.filter_ix.get(), windows: true, ..Default::default() });
     Workspace::release_preview_host(window);
     window.remove_window();
 }
@@ -262,7 +276,7 @@ fn mode_title(mode: Mode) -> &'static str {
 
 fn ok_label(req: &Request) -> SharedString {
     if !req.ok_label.trim().is_empty() {
-        return req.ok_label.replace('&', "").into();
+        return caption(&req.ok_label).into();
     }
     match req.mode {
         Mode::Open => t!("Aç"),
@@ -270,6 +284,21 @@ fn ok_label(req: &Request) -> SharedString {
         Mode::Folder => t!("Klasörü seç"),
     }
     .into()
+}
+
+fn caption(label: &str) -> String {
+    let mut chars = label.chars().peekable();
+    let mut display = String::new();
+    while let Some(c) = chars.next() {
+        if c != '&' || chars.next_if_eq(&'&').is_some() {
+            display.push(c);
+        }
+    }
+    display
+}
+
+fn cancel_label(req: &Request) -> SharedString {
+    if req.cancel_label.trim().is_empty() { t!("İptal").into() } else { caption(&req.cancel_label).into() }
 }
 
 /// The size the user left the dialog at, else room for the list and the preview side by side: 1100x700, at most 70 % of the screen
@@ -432,18 +461,29 @@ fn open_window(pipe: File, req: Request, cx: &mut App) {
                 ws.add_quiet_tab(Location::Path(p), window, cx);
             }
             // (the box's own words, shown while it is empty: the strip has no label beside it any more)
-            let edit_label = if req.mode == Mode::Folder { t!("Klasör:") } else { t!("Dosya adı:") };
+            let edit_label = if req.file_name_label.trim().is_empty() {
+                if req.mode == Mode::Folder { t!("Klasör:").to_string() } else { t!("Dosya adı:").to_string() }
+            } else {
+                caption(&req.file_name_label)
+            };
             let hint = edit_label.trim_end_matches(':').to_string();
             let ok_text = ok_label(&req).to_string();
+            let checks: Vec<_> = req.controls.iter().filter_map(|control| match control.kind {
+                ControlKind::Checkbox { checked } => Some(rf_win::picker_uia::PickerUiaCheck {
+                    id: control.id, label: caption(&control.label), enabled: control.enabled, checked,
+                }),
+                _ => None,
+            }).collect();
             let (uia_tx, mut uia_rx) = futures::channel::mpsc::unbounded();
             let uia = rf_win::picker_uia::attach(
                 hwnd,
                 rf_win::picker_uia::PickerUiaConfig {
                     title: uia_title,
-                    edit_label: edit_label.to_string(),
+                    edit_label,
                     ok_label: ok_text,
-                    cancel_label: t!("İptal").to_string(),
+                    cancel_label: cancel_label(&req).to_string(),
                     initial_name: req.file_name.clone(),
+                    checks: checks.clone(),
                 },
                 move |cmd| {
                     let _ = uia_tx.unbounded_send(cmd);
@@ -453,6 +493,8 @@ fn open_window(pipe: File, req: Request, cx: &mut App) {
             let name = cx.new(|cx| InputState::new(window, cx).placeholder(hint).default_value(req.file_name.clone()));
             let session = Rc::new(PickSession {
                 filter_ix: Cell::new(req.filter_index.max(1)),
+                checks: RefCell::new(checks.iter().map(|check| CheckValue { id: check.id, checked: check.checked }).collect()),
+                check_focus: checks.iter().filter(|check| check.enabled).map(|check| (check.id, cx.focus_handle().tab_stop(true))).collect(),
                 req,
                 pipe: RefCell::new(pipe),
                 name: name.clone(),
@@ -487,6 +529,23 @@ fn open_window(pipe: File, req: Request, cx: &mut App) {
                                             if let Some(s) = ws.picker() {
                                                 s.touched.set(true);
                                                 s.name.update(cx, |st, cx| st.set_value(val, window, cx));
+                                            }
+                                        });
+                                    }
+                                    rf_win::picker_uia::PickerUiaCmd::SetCheckbox(id, value) => {
+                                        ws_ent.update(cx, |ws, cx| {
+                                            if let Some(s) = ws.picker() {
+                                                s.set_check(id, value);
+                                                cx.notify();
+                                            }
+                                        });
+                                    }
+                                    rf_win::picker_uia::PickerUiaCmd::FocusCheckbox(id) => {
+                                        ws_ent.update(cx, |ws, cx| {
+                                            if let Some(s) = ws.picker()
+                                                && let Some((_, focus)) = s.check_focus.iter().find(|(control, _)| *control == id)
+                                            {
+                                                window.focus(focus, cx);
                                             }
                                         });
                                     }
@@ -765,7 +824,13 @@ fn finish(ws: &mut Workspace, paths: Vec<PathBuf>, window: &mut Window, cx: &mut
                 st.dialog_last_folders.insert(key, dir.display().to_string());
             });
         }
-        s.answer(Response { ok: true, paths: paths.iter().map(|p| p.to_string_lossy().into_owned()).collect(), filter_index: s.filter_ix.get(), windows: false });
+        s.answer(Response {
+            ok: true,
+            paths: paths.iter().map(|p| p.to_string_lossy().into_owned()).collect(),
+            filter_index: s.filter_ix.get(),
+            checks: (!s.req.controls.is_empty()).then(|| s.checks.borrow().clone()),
+            ..Default::default()
+        });
     }
     Workspace::release_preview_host(window);
     window.remove_window();
@@ -780,7 +845,7 @@ pub(crate) fn cancel(ws: &mut Workspace, window: &mut Window) {
 /// The window is closing anyway (X, Alt+F4): just tell the app.
 pub(crate) fn answer_cancel(ws: &mut Workspace) {
     if let Some(s) = ws.picker() {
-        s.answer(Response { ok: false, paths: Vec::new(), filter_index: s.filter_ix.get(), windows: false });
+        s.answer(Response { filter_index: s.filter_ix.get(), ..Default::default() });
     }
 }
 
@@ -1006,15 +1071,56 @@ fn tell(msg: &str, window: &mut Window, cx: &mut App) {
     crate::prompt::show(msg.to_string(), None, None, vec![crate::prompt::Button::new(t!("Tamam"), crate::prompt::Kind::Primary, |_, _, _| Ok(()))], window, cx);
 }
 
+fn custom_options(s: &Rc<PickSession>, p: &Palette, cx: &mut Context<Workspace>) -> Option<AnyElement> {
+    if s.req.controls.is_empty() {
+        return None;
+    }
+    let checks = s.checks.borrow();
+    let rows = s.req.controls.iter().map(|control| {
+        let label = caption(&control.label);
+        match control.kind {
+            ControlKind::Group => div().pt_1().text_sm().font_weight(FontWeight::SEMIBOLD).child(label).into_any_element(),
+            ControlKind::Text => div().text_sm().text_color(p.text_secondary).child(label).into_any_element(),
+            ControlKind::Separator => div().h(px(1.)).bg(p.divider).into_any_element(),
+            ControlKind::Checkbox { checked } => {
+                let id = control.id;
+                let checked = checks.iter().find(|option| option.id == id).map_or(checked, |option| option.checked);
+                let focus = s.check_focus.iter().find(|(control, _)| *control == id).map(|(_, focus)| focus);
+                let row = h_flex().id(("pick-option", id as usize)).gap_2().px_2().py_1().min_h(px(28.)).text_sm()
+                    .relative().when_some(focus, |row, focus| row.track_focus(focus))
+                    .child(div().size(px(16.)).flex_shrink_0().flex().items_center().justify_center().rounded(px(4.))
+                        .border_1().border_color(p.text_tertiary)
+                        .when(checked, |d| d.bg(p.selection).child(Icon::new(gpui_kit::assets::IconName::Check).size(px(12.)).text_color(p.text))))
+                    .child(div().min_w_0().child(label))
+                    .child(uia_place(s, rf_win::picker_uia::PickerPart::Checkbox(id)));
+                crate::path_controls::button(row, p, control.enabled, crate::path_controls::ButtonTone::Quiet)
+                    .when(control.enabled, |row| row.on_click(cx.listener(move |ws, _, _, cx| {
+                        if let Some(s) = ws.picker() {
+                            let next = s.checks.borrow().iter().find(|check| check.id == id).map_or(!checked, |check| !check.checked);
+                            s.set_check(id, next);
+                            cx.notify();
+                        }
+                    })))
+                    .into_any_element()
+            }
+        }
+    }).collect::<Vec<_>>();
+    Some(v_flex().id("picker-options").max_h(px(136.)).gap_1().children(rows).overflow_y_scrollbar().into_any_element())
+}
+
 /// The strip at the bottom of the window.
 pub(crate) fn footer(ws: &mut Workspace, s: &Rc<PickSession>, p: &Palette, window: &mut Window, cx: &mut Context<Workspace>) -> AnyElement {
     sync_name(ws, s, window, cx);
+    if !s.check_focus.is_empty() && let Some(uia) = &s.uia {
+        let focused = s.check_focus.iter().find_map(|(id, focus)| focus.is_focused(window).then_some(*id));
+        uia.set_focused_check(focused);
+    }
     // the button says what it will do: the app's own words for a folder while a folder is what OK answers with
     let ok: SharedString = {
         let dir = ws.active_view().read(cx).current_dir();
         let typed = s.name.read(cx).value().to_string();
         match folder_choice(takes_folders(&s.req), &selection(ws, cx), &typed, dir.as_deref()) {
-            Some(_) => s.req.folder_label.replace('&', "").into(),
+            Some(_) => caption(&s.req.folder_label).into(),
             None => ok_label(&s.req),
         }
     };
@@ -1042,7 +1148,7 @@ pub(crate) fn footer(ws: &mut Workspace, s: &Rc<PickSession>, p: &Palette, windo
         }))
     });
     let button = |id: &'static str, label: SharedString, primary: bool| {
-        div()
+        let element = div()
             .id(id)
             .h(px(36.))
             .min_w(px(104.))
@@ -1054,9 +1160,10 @@ pub(crate) fn footer(ws: &mut Workspace, s: &Rc<PickSession>, p: &Palette, windo
             .rounded(theme::RADIUS_SM)
             .text_sm()
             .cursor_pointer()
-            .when(primary, |d| d.bg(p.accent).text_color(p.accent_text).font_weight(FontWeight::SEMIBOLD).hover(|d| d.opacity(0.9)))
+            .when(primary, |d| d.border_1().border_color(p.border).bg(p.selection).font_weight(FontWeight::SEMIBOLD).hover(|d| d.bg(p.pressed)))
             .when(!primary, |d| d.border_1().border_color(p.border).bg(p.card_bg).hover(|d| d.bg(p.hover)))
-            .child(label)
+            .child(label);
+        crate::path_controls::keyboard_stop(element, crate::path_controls::focus_color(p))
     };
     // Two rows, as Windows' own dialog has them: the name over the whole width (it had what the type box and the buttons left over,
     // less its label), then the window's switches, the file type, and the buttons at the right.
@@ -1074,6 +1181,9 @@ pub(crate) fn footer(ws: &mut Workspace, s: &Rc<PickSession>, p: &Palette, windo
         .bg(p.hover)
         .border_1()
         .border_color(p.border)
+        .when(!s.req.file_name_label.trim().is_empty(), |row| row.child(
+            div().mr_2().max_w(px(180.)).truncate().text_sm().text_color(p.text_secondary).child(caption(&s.req.file_name_label))
+        ))
         .child(div().flex_1().min_w_0().child(crate::text_menu::input(&s.name).appearance(false).prefix(prefix)))
         .relative()
         .child(uia_place(s, rf_win::picker_uia::PickerPart::Name));
@@ -1095,7 +1205,7 @@ pub(crate) fn footer(ws: &mut Workspace, s: &Rc<PickSession>, p: &Palette, windo
                 .on_click(cx.listener(|ws, _, window, cx| accept(ws, window, cx)))
         })
         .child(
-            button("pick-cancel", t!("İptal").into(), false)
+            button("pick-cancel", cancel_label(&s.req), false)
                 .relative()
                 .child(uia_place(s, rf_win::picker_uia::PickerPart::Cancel))
                 .on_click(cx.listener(|ws, _, window, _| cancel(ws, window))),
@@ -1111,6 +1221,7 @@ pub(crate) fn footer(ws: &mut Workspace, s: &Rc<PickSession>, p: &Palette, windo
         // over glass this strip (name field, file type, buttons) has a wash of its own, as the window's layers are thin there
         .bg(p.bar_bg)
         .child(name_row)
+        .children(custom_options(s, p, cx))
         .child(action_row)
         .into_any_element()
 }
