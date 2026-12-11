@@ -3,6 +3,8 @@
 mod app;
 mod install;
 mod instance;
+mod file_ops;
+mod preview;
 mod update;
 
 use gpui_kit::*;

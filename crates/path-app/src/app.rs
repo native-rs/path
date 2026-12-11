@@ -1,4 +1,5 @@
 mod view;
+mod selection;
 
 use crate::update;
 use gpui_kit::component::input::{InputEvent, InputState};
