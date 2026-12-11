@@ -1937,6 +1937,79 @@ mod tests {
     }
 
     #[test]
+    fn replaced_files_restore_both_versions_on_undo_and_redo() {
+        for kind in [Transfer::Copy, Transfer::Move] {
+            let b = base("replace-history");
+            let src = b.join("source");
+            let dst = b.join("destination");
+            std::fs::create_dir(&src).unwrap();
+            std::fs::create_dir(&dst).unwrap();
+            let from = src.join("report.txt");
+            let to = dst.join("report.txt");
+            std::fs::write(&from, b"incoming").unwrap();
+            std::fs::write(&to, b"previous").unwrap();
+            let mut permissions = std::fs::metadata(&to).unwrap().permissions();
+            permissions.set_readonly(true);
+            std::fs::set_permissions(&to, permissions).unwrap();
+
+            let t = Arc::new(answering(Resolve::Replace));
+            t.record_replacements.store(true, Ordering::Relaxed);
+            assert!(transfer(kind, &[from.clone()], &dst, t.clone()).unwrap());
+            assert!(!t.unrecorded_replace.load(Ordering::Relaxed));
+            assert_eq!(std::fs::read(&to).unwrap(), b"incoming");
+            assert_eq!(from.exists(), kind == Transfer::Copy);
+            let saved = std::mem::take(&mut *t.replacements.lock().unwrap());
+            assert_eq!(saved.len(), 1);
+            let history = &saved[0];
+            assert_eq!(history.source(), &from);
+            assert_eq!(history.destination(), &to);
+
+            // Repeat the sequence, including the read-only destination that has to go back to
+            // the history directory on redo.
+            for _ in 0..2 {
+                assert!(history.replay(kind, true, &tracker()).unwrap());
+                assert_eq!(std::fs::read(&to).unwrap(), b"previous");
+                assert!(std::fs::metadata(&to).unwrap().permissions().readonly());
+                assert_eq!(std::fs::read(&from).unwrap(), b"incoming");
+                assert!(history.replay(kind, false, &tracker()).unwrap());
+                assert_eq!(std::fs::read(&to).unwrap(), b"incoming");
+                assert_eq!(from.exists(), kind == Transfer::Copy);
+            }
+            drop(saved);
+            assert_eq!(std::fs::read_dir(&dst).unwrap().count(), 1);
+            std::fs::remove_dir_all(&b).unwrap();
+        }
+    }
+
+    #[test]
+    fn replacement_history_leaves_edited_and_unrelated_files_alone() {
+        let b = base("replace-history-edited");
+        let dst = b.join("destination");
+        std::fs::create_dir(&dst).unwrap();
+        let from = b.join("report.txt");
+        let to = dst.join("report.txt");
+        std::fs::write(&from, b"incoming").unwrap();
+        std::fs::write(&to, b"previous").unwrap();
+        let t = Arc::new(answering(Resolve::Replace));
+        t.record_replacements.store(true, Ordering::Relaxed);
+        assert!(transfer(Transfer::Move, &[from.clone()], &dst, t.clone()).unwrap());
+        let saved = std::mem::take(&mut *t.replacements.lock().unwrap());
+        std::fs::write(&from, b"some other report").unwrap();
+
+        assert!(saved[0].replay(Transfer::Move, true, &tracker()).is_err());
+        assert_eq!(std::fs::read(&from).unwrap(), b"some other report");
+        assert_eq!(std::fs::read(&to).unwrap(), b"incoming");
+        std::fs::remove_file(&from).unwrap();
+        std::fs::write(&to, b"new edits to the incoming file").unwrap();
+
+        assert!(saved[0].replay(Transfer::Move, true, &tracker()).is_err());
+        assert!(!from.exists());
+        assert_eq!(std::fs::read(&to).unwrap(), b"new edits to the incoming file");
+        drop(saved);
+        std::fs::remove_dir_all(&b).unwrap();
+    }
+
+    #[test]
     fn moves_on_one_volume_rename_and_merge() {
         let base = base("rename");
         let (src, dst) = (base.join("kaynak"), base.join("hedef"));
