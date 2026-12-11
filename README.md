@@ -3,7 +3,7 @@
   <img src="media/path-light.svg" alt="Path — файловый менеджер" width="100%">
 </picture>
 
-Открой рабочую папку, найди нужный файл и разложи остальные. Файловый менеджер для повседневной работы в Windows.
+<picture><source media="(prefers-color-scheme: dark)" srcset="media/logo-dark.svg"><img src="media/logo-light.svg" width="24" height="24" alt=""></picture> Открой рабочую папку, найди нужный файл и разложи остальные. Файловый менеджер для повседневной работы в Windows.
 
 В разработке · [Предложить сценарий](https://github.com/native-rs/path/issues/new)
 
