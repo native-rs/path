@@ -119,6 +119,27 @@ pub fn tidy<T>(items: Vec<Option<T>>) -> Vec<Option<T>> {
     out
 }
 
+pub fn needs_overflow(width: f32, button_width: f32, icon: f32, hidden: &[String], extras: usize, labels: usize, commands: usize) -> bool {
+    let standard = |names: &[&str]| names.iter().filter(|n| !hidden.iter().any(|key| key == **n)).count() as f32;
+    let buttons = standard(&["cut", "copy", "paste", "rename", "share", "delete", "props", "preview", "filter"]);
+    let menus = standard(&["new", "sort", "view", "more"]);
+    // Include the gaps, separators and group toggle. Custom labels may be longer in some languages.
+    let needed = 48. + buttons * (button_width + 2.) + (menus + extras as f32) * (22. + 2. * icon)
+        + labels as f32 * 128. + commands as f32 * 164.;
+    width < needed
+}
+
+pub fn compact_direct(name: &str, width: f32) -> bool {
+    let clipboard_slots = ((width - 300.).max(0.) / 38.) as usize;
+    match name {
+        "new" | "sort" | "view" => true,
+        "copy" => clipboard_slots >= 1,
+        "paste" => clipboard_slots >= 2,
+        "cut" => clipboard_slots >= 3,
+        _ => false,
+    }
+}
+
 /// How a button is shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Look {
@@ -207,6 +228,19 @@ mod tests {
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn overflow_accounts_for_the_space_the_sidebar_leaves_and_for_custom_commands() {
+        assert!(needs_overflow(470., 36., 16., &[], 0, 0, 0));
+        assert!(!needs_overflow(720., 36., 16., &[], 0, 0, 0));
+        assert!(needs_overflow(720., 36., 16., &[], 3, 0, 0));
+        assert!(needs_overflow(720., 36., 16., &[], 0, 0, 1));
+        assert!(compact_direct("view", 380.));
+        assert!(compact_direct("copy", 380.));
+        assert!(!compact_direct("cut", 380.));
+        assert!(compact_direct("cut", 470.));
+        assert!(!compact_direct("delete", 470.));
     }
 
     #[test]

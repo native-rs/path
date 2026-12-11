@@ -1040,7 +1040,7 @@ pub enum BarMenu {
     Sort,
     /// The "…" button: undo and redo, the selection commands, the folder's properties, Settings (issue 55: as Explorer's "See more"
     /// menu has them).
-    More,
+    More { additional: Vec<Item>, standard: bool },
     /// Layout + view toggles; the flags are workspace state shown as check marks.
     View { dual: bool, shelf: bool },
     /// The optional Compress button: the "Sıkıştır" submenu for the selection (discussion 677).
@@ -1057,7 +1057,7 @@ impl FolderView {
         let sort_menu = matches!(&which, BarMenu::Sort);
         let layout_menu = matches!(&which, BarMenu::View { .. });
         let original_icons = explorer_theme && (new_menu || sort_menu || layout_menu);
-        let context_style = matches!(&which, BarMenu::More) || original_icons;
+        let context_style = matches!(&which, BarMenu::More { .. }) || original_icons;
         let items = match which {
             BarMenu::New => {
                 let Some(dir) = self.current_dir() else { return };
@@ -1100,7 +1100,8 @@ impl FolderView {
                 }
                 extract_menu(&sel)
             }
-            BarMenu::More => {
+            BarMenu::More { additional, standard: false } => additional,
+            BarMenu::More { mut additional, standard: true } => {
                 // (what it holds: `MORE_KEYS`, less what `more_left_out` takes away)
                 let (undo, redo) = crate::undo::next_labels();
                 let none = self.selected.is_empty();
@@ -1163,7 +1164,11 @@ impl FolderView {
                     // (closing the window leaves rustyfiles running with background mode or the Dock: issue 410)
                     (MORE_EXIT, Item::action(t!("Çıkış"), icon(L::LogOut), |_, cx| cx.defer(crate::background::quit_all))),
                 ];
-                crate::fluent_menu::without_stray_separators(keyed.into_iter().filter(|(k, _)| k.is_empty() || !left_out(k)).map(|(_, it)| it).collect())
+                if !additional.is_empty() {
+                    additional.push(Item::Separator);
+                }
+                additional.extend(keyed.into_iter().filter(|(k, _)| k.is_empty() || !left_out(k)).map(|(_, it)| it));
+                crate::fluent_menu::without_stray_separators(additional)
             }
             BarMenu::Sort => {
                 // Files' layout: Sort ▸ / Group ▸, then the folder/file order; these apply to
@@ -1785,7 +1790,7 @@ fn convert_options_dialog(items: Vec<PathBuf>, format: rf_convert::PictureFormat
 
 /// The "Sıkıştır" submenu for `items`: the archive dialog, then ZIP, 7z and (with WinRAR) RAR at once. Also the toolbar's Compress
 /// button's menu (discussion 677).
-fn compress_menu(items: &[PathBuf]) -> Vec<Item> {
+pub(crate) fn compress_menu(items: &[PathBuf]) -> Vec<Item> {
     let zip_items = items.to_vec();
     let z7_items = items.to_vec();
     let dlg_items = items.to_vec();
@@ -1810,7 +1815,7 @@ fn compress_menu(items: &[PathBuf]) -> Vec<Item> {
 
 /// The "Çıkar" submenu for archives `items`: here, smartly, into a folder of its name, or to a folder chosen. Also the toolbar's
 /// Extract button's menu (discussion 677).
-fn extract_menu(items: &[PathBuf]) -> Vec<Item> {
+pub(crate) fn extract_menu(items: &[PathBuf]) -> Vec<Item> {
     use crate::status_center::ExtractTo;
     let list = items.to_vec();
     let act = |label: String, ic: L, to: ExtractTo| {

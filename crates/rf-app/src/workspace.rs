@@ -4782,7 +4782,7 @@ impl Workspace {
         if crate::themes::flat_chrome() || !windows_theme || p.dark || self.glass_shown || theme::light_explorer_uses_material() { p.divider } else { gpui_kit::rgb(0xDDE2E6).into() }
     }
 
-    fn render_commandbar(&mut self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_commandbar(&mut self, width: f32, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let path_style = crate::themes::flat_chrome();
         use crate::fluent_menu::{Item, Menu, MenuIcon};
 
@@ -4808,7 +4808,7 @@ impl Workspace {
         let renamable_sel = has_sel && !in_shell;
         let preview_open = self.preview_open && !self.preview_no_room;
         let windows_theme = cx.global::<crate::settings::Settings>().windows_file_explorer_theme;
-        let command_width = if windows_theme && self.viewport_w >= 1200. { px(46.) } else { px(36.) };
+        let wide_button = if windows_theme && self.viewport_w >= 1200. { 46. } else { 36. };
         let sort_label = (windows_theme && self.viewport_w >= 1200.).then(|| crate::i18n::tx("Sırala", "Sort"));
         let view_label = (windows_theme && self.viewport_w >= 1200.).then(|| crate::i18n::tx("Görünüm", "View"));
         let filter_on = self.filter_bar;
@@ -4818,15 +4818,47 @@ impl Workspace {
         let icon_px = px(crate::toolbar_layout::icon_px(cx.global::<crate::settings::Settings>().toolbar_icon_size));
         let toolbar_icon = |icon: L| Icon::new(icon).size(icon_px);
         // how each button is shown (picture, word or both: issue 374)
-        let looks = cx.global::<crate::settings::Settings>().toolbar_look.clone();
-        let look = |name: &str| crate::toolbar_layout::look_of(&looks, name);
+        let (looks, hidden, extras, commands) = {
+            let st = cx.global::<crate::settings::Settings>();
+            (st.toolbar_look.clone(), st.toolbar_hidden.clone(), st.toolbar_extra.clone(), st.toolbar_commands.clone())
+        };
+        let compact_bar = crate::toolbar_layout::needs_overflow(width, wide_button, f32::from(icon_px), &hidden, extras.len(), looks.len(), commands.len());
+        let command_width = px(if compact_bar { 36. } else { wide_button });
+        let look = |name: &str| if compact_bar { crate::toolbar_layout::Look::Icon } else { crate::toolbar_layout::look_of(&looks, name) };
+        let into_more = |name: &str| compact_bar && !crate::toolbar_layout::compact_direct(name, width);
+        let additional = std::cell::RefCell::new(Vec::new());
+        let on = |key: &str| !hidden.iter().any(|h| h == key);
+        let extra = |key: &str| extras.iter().any(|h| h == key);
 
         // (the pictures in the accent colour, as Files has them: issue 413)
         let accent_icons = cx.global::<crate::settings::Settings>().toolbar_accent_icons;
         // only while the folder is shown in groups (issue 181)
         let (has_groups, all_folded) = (tab.has_groups(), tab.all_groups_folded());
+        let hidden_shown = tab.filter.show_hidden;
+        let (ext_shown, dual_on, shelf_on) = (cx.global::<crate::settings::Settings>().show_extensions, self.tabs[self.active].right.is_some(), self.shelf_open);
 
         let cmd = |id: &'static str, icon: L, tip: &'static str, enabled: bool, look: crate::toolbar_layout::Look, cx: &mut Context<Self>, run: fn(&mut Self, &mut Window, &mut Context<Self>)| {
+            let name = id.strip_prefix("cb-").unwrap_or(id);
+            if into_more(name) {
+                let translated = crate::i18n::t_tip(tip);
+                let me = cx.entity().downgrade();
+                let mut item = Item::action(accessible_name(&translated), MenuIcon::Lucide(icon), move |window, cx| {
+                    let _ = me.update(cx, |this, cx| run(this, window, cx));
+                })
+                .enabled(enabled)
+                .checked(match name {
+                    "hidden" => hidden_shown,
+                    "extensions" => ext_shown,
+                    "dual" => dual_on,
+                    "shelf" => shelf_on,
+                    _ => false,
+                });
+                if let Some((_, keys)) = translated.split_once("  (") {
+                    item = item.hint(keys.trim_end_matches(')').to_owned());
+                }
+                additional.borrow_mut().push(item);
+                return div().id(id);
+            }
             // (the word is the tooltip's, without its key: "Kes  (Ctrl+X)" is "Kes")
             let word = look.word_shown(false).then(|| crate::i18n::t_tip(tip).split("  ").next().unwrap_or_default().to_string());
             div()
@@ -4851,14 +4883,28 @@ impl Workspace {
                 .when(look.icon(), |d| d.child(div().flex().when(accent_icons && enabled, |d| d.text_color(p.accent)).when(!accent_icons && enabled, |d| d.text_color(p.text_secondary)).child(toolbar_icon(icon))))
                 .children(word.map(|w| div().whitespace_nowrap().child(w)))
         };
-        let hidden_shown = self.active_tab().read(cx).filter.show_hidden;
         let (can_undo, can_redo) = {
             let (u, r) = crate::undo::next_labels();
             (u.is_some(), r.is_some())
         };
-        let (ext_shown, dual_on, shelf_on) = (cx.global::<crate::settings::Settings>().show_extensions, self.tabs[self.active].right.is_some(), self.shelf_open);
+        let standard_more = on("more") && !crate::ctx_menu::more_all_disabled(cx.global::<crate::settings::Settings>(), can_undo, can_redo, has_sel);
         let popups_open = self.popups_open(cx);
         let drop = |id: &'static str, icon: L, label: Option<&'static str>, tip: &'static str, enabled: bool, look: crate::toolbar_layout::Look, cx: &mut Context<Self>, which: fn(&Self, &App) -> crate::ctx_menu::BarMenu| {
+            let archive_menu = match id {
+                "cb-compress" => Some(crate::ctx_menu::compress_menu as fn(&[PathBuf]) -> Vec<Item>),
+                "cb-extract" => Some(crate::ctx_menu::extract_menu as fn(&[PathBuf]) -> Vec<Item>),
+                _ => None,
+            };
+            if compact_bar && let Some(items) = archive_menu {
+                let label = crate::i18n::t(tip);
+                let picture = MenuIcon::Lucide(icon);
+                additional.borrow_mut().push(if enabled {
+                    Item::sub(label, picture, items(&self.active_tab().read(cx).selection_paths()))
+                } else {
+                    Item::action(label, picture, |_, _| {}).enabled(false)
+                });
+                return h_flex().id(id);
+            }
             // (a word of its own, or the tooltip's: "Sırala ve gruplandır")
             let label: Option<SharedString> = look.word_shown(label.is_some()).then(|| label.map(SharedString::from).unwrap_or_else(|| crate::i18n::t(tip).into()));
             h_flex()
@@ -4866,7 +4912,8 @@ impl Workspace {
                 .role(Role::Button)
                 .aria_label(accessible_name(crate::i18n::t(tip)))
                 .h(px(theme::command_button_px()))
-                .px_2()
+                .when(!compact_bar, |d| d.px_2())
+                .when(compact_bar, |d| d.w(command_width).justify_center())
                 .gap_1()
                 .flex_shrink_0()
                 .items_center()
@@ -4877,7 +4924,7 @@ impl Workspace {
                 .when(look.icon(), |d| d.child(div().flex().when(accent_icons && enabled, |d| d.text_color(p.accent)).when(!accent_icons && enabled, |d| d.text_color(p.text_secondary)).child(toolbar_icon(icon))))
                 .children(label.map(|l| div().whitespace_nowrap().child(l)))
                 // The narrow overflow button only needs its ellipsis.
-                .when(!(windows_theme && id == "cb-more"), |d| d.child(div().text_color(p.text_secondary).child(toolbar_icon(L::ChevronDown))))
+                .when(!compact_bar && !(windows_theme && id == "cb-more"), |d| d.child(div().text_color(p.text_secondary).child(toolbar_icon(L::ChevronDown))))
                 .when(enabled, |d| {
                     d.hover(|s| s.bg(p.hover)).active(|s| s.bg(p.pressed)).on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                         let menu = which(this, cx);
@@ -4890,19 +4937,12 @@ impl Workspace {
                 .when(path_style, |d| path_controls::button(d, p, enabled, ButtonTone::Quiet))
         };
         let sep = || div().w(px(1.)).h(px(20.)).mx_1().bg(p.divider);
-        // which buttons the user wants (Settings > Appearance > Toolbar buttons)
-        let (hidden, extras, commands) = {
-            let st = cx.global::<crate::settings::Settings>();
-            (st.toolbar_hidden.clone(), st.toolbar_extra.clone(), st.toolbar_commands.clone())
-        };
-        let on = |k: &str| !hidden.iter().any(|h| h == k);
-        let extra = |k: &str| extras.iter().any(|h| h == k);
         let mut inline_commands = Vec::new();
         let mut menu_commands = Vec::new();
         for (i, command) in commands.into_iter().enumerate() {
             let picture = command.icon_path()
                 .and_then(|path| self.images.update(cx, |cache, cx| cache.shell_icon(&path, 32, cx)));
-            if command.in_menu {
+            if command.in_menu || compact_bar {
                 let label = command.menu_label().to_owned();
                 let icon = picture.map_or(MenuIcon::Lucide(L::SquareTerminal), MenuIcon::Image);
                 let view = self.active_tab().downgrade();
@@ -4927,7 +4967,9 @@ impl Workspace {
             let slots = if right_side { &mut slots_right } else { &mut slots };
             let el: Option<AnyElement> = match name.as_str() {
                 crate::toolbar_layout::SEP => {
-                    slots.push(None);
+                    if !compact_bar {
+                        slots.push(None);
+                    }
                     continue;
                 }
                 crate::toolbar_layout::GAP => {
@@ -5044,11 +5086,11 @@ impl Workspace {
                 // (off unless asked for: discussion 677) the archive submenus of the right-click menu, for the selection
                 "compress" => extra("compress").then(|| drop("cb-compress", L::Archive, None, "Sıkıştır", has_sel && in_folder, look("compress"), cx, |_, _| crate::ctx_menu::BarMenu::Compress).into_any_element()),
                 "extract" => extra("extract").then(|| drop("cb-extract", L::FolderOutput, None, "Çıkar", archives_sel, look("extract"), cx, |_, _| crate::ctx_menu::BarMenu::Extract).into_any_element()),
-                "more" => (on("more") && {
-                    let (undo, redo) = crate::undo::next_labels();
-                    !crate::ctx_menu::more_all_disabled(cx.global::<crate::settings::Settings>(), undo.is_some(), redo.is_some(), has_sel)
-                })
-                .then(|| drop("cb-more", L::Ellipsis, None, "Diğer", in_folder, look("more"), cx, |_, _| crate::ctx_menu::BarMenu::More).into_any_element()),
+                "more" => (!compact_bar && standard_more).then(|| {
+                    drop("cb-more", L::Ellipsis, None, "Diğer", in_folder, look("more"), cx, |_, _| {
+                        crate::ctx_menu::BarMenu::More { additional: Vec::new(), standard: true }
+                    }).into_any_element()
+                }),
                 // (in the Explorer look only: in the other one they stand in the right group)
                 "sort" => on("sort").then(|| drop("cb-sort", L::ArrowUpDown, sort_label, "Sırala ve gruplandır", can_organize, look("sort"), cx, |_, _| crate::ctx_menu::BarMenu::Sort).into_any_element()),
                 "view" => on("view").then(|| {
@@ -5056,13 +5098,23 @@ impl Workspace {
                 }),
                 _ => None,
             };
-            if let Some(el) = el {
+            if let Some(el) = el && !into_more(name) {
                 slots.push(Some(el));
             }
         }
         let left_group: Vec<AnyElement> = crate::toolbar_layout::tidy(slots).into_iter().map(|el| el.unwrap_or_else(|| sep().into_any_element())).collect();
         let moved_right: Vec<AnyElement> = crate::toolbar_layout::tidy(slots_right).into_iter().map(|el| el.unwrap_or_else(|| sep().into_any_element())).collect();
         let menu_name = crate::i18n::tx("Özel komutlar", "Custom commands");
+        let overflow = compact_bar.then(|| {
+            let mut rows = additional.take();
+            if !menu_commands.is_empty() {
+                if !rows.is_empty() {
+                    rows.push(Item::Separator);
+                }
+                rows.push(Item::sub(menu_name, MenuIcon::Lucide(L::Layers), std::mem::take(&mut menu_commands)));
+            }
+            rows
+        }).filter(|rows| !rows.is_empty() || standard_more && in_folder);
         let bar_border = self.bar_border(p, windows_theme);
         // under the bookmarks bar its line is the bar's top edge (two lines made the top a pixel thicker)
         let bookmarks_above = self.picker.is_none() && cx.global::<crate::settings::Settings>().bookmarks_bar;
@@ -5220,6 +5272,21 @@ impl Workspace {
                 }
                 els
             })
+            .children(overflow.map(|additional| {
+                let label = t!("Diğer");
+                let standard = standard_more && in_folder;
+                let button = h_flex().id("cb-more").role(Role::Button).aria_label(label)
+                    .w(command_width).h(px(theme::command_button_px())).flex_shrink_0().items_center().justify_center()
+                    .rounded(theme::RADIUS_SM).text_color(p.text_secondary).cursor_pointer().hover(|s| s.bg(p.hover))
+                    .child(toolbar_icon(L::Ellipsis))
+                    .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                        let bars = theme::address_row_h(windows_theme) + theme::command_bar_h(windows_theme);
+                        let pos = point(ev.position().x - px(14.), theme::titlebar_h() + px(bars));
+                        let menu = crate::ctx_menu::BarMenu::More { additional: additional.clone(), standard };
+                        this.with_tab(cx, |view, cx| view.show_bar_menu(menu, pos, window, cx));
+                    }));
+                if path_style { path_controls::button(button, p, true, ButtonTone::Quiet) } else { button }
+            }))
             // (Settings, when it is a button of its own, stands in the address row: issue 399)
             .into_any_element()
     }
@@ -7887,9 +7954,6 @@ impl Render for Workspace {
         // issue 229; its own switch can hide it there, issue 1734)
         // (over the Recycle Bin it carries the bin's own commands: the page had a bar of its own and still jumped, as 229 did)
         let show_commandbar = matches!(self.active_tab().read(cx).location(), Location::Path(_) | Location::Search { .. } | Location::Library { .. } | Location::Tag(_) | Location::Shell { .. } | Location::RecycleBin);
-        let commandbar = (show_commandbar && show_toolbar).then(|| self.render_commandbar(&p, window, cx).into_any_element());
-        // (Settings › "The command bar over the list only" keeps it over the list in the Windows look too, clear of the sidebar)
-        let content_commandbar = commandbar;
         let filter_strip = self.render_filter_bar(&p, window, cx);
         // Adaptive layout (as Files does): a narrow window gives the list its room first by
         // hiding the preview, then the sidebar. The settings themselves are not changed.
@@ -7903,6 +7967,9 @@ impl Render for Workspace {
         // The content card keeps its outer margin on both sides when there is no sidebar.
         let left_inset = if !windows_theme && !compact && !show_sidebar { 8. } else { 0. };
         let content_side_used = side_used + left_inset;
+        let card_edge = if windows_theme || compact { 1. } else { 10. };
+        let content_commandbar = (show_commandbar && show_toolbar)
+            .then(|| self.render_commandbar(self.viewport_w - content_side_used - card_edge, &p, window, cx));
         // (the height and the split's shape matter only to the bottom position: the right one reads nothing else)
         let (viewport_h, preview_stacked) = if preview_bottom { (f32::from(window.viewport_size().height), self.preview_stacked(cx)) } else { (0., false) };
         let room_for_preview = self.preview_room(preview_bottom, preview_stacked, content_side_used, viewport_h);
