@@ -1225,9 +1225,31 @@ impl PathWindow {
             return;
         };
         let target = pane.path().to_owned();
-        if valid_transfer(&files, &target) {
+        if pane.archive.is_none() && valid_transfer(&files, &target) {
             self.file_operation(operation, files, target, window, cx);
         }
+    }
+
+    fn drop_files(
+        &mut self,
+        side: PaneSide,
+        operation: file_ops::Operation,
+        files: Vec<PathBuf>,
+        target: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(pane) = self.panes.get(side) else {
+            return;
+        };
+        if pane.archive.is_some()
+            || (target != pane.path() && target.parent() != Some(pane.path()))
+            || !valid_transfer(&files, &target)
+        {
+            return;
+        }
+        self.activate_pane(side, window, cx);
+        self.file_operation(operation, files, target, window, cx);
     }
 
     fn refresh_folder(&mut self, path: &Path, cx: &mut Context<Self>) {

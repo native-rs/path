@@ -1152,6 +1152,7 @@ impl PathWindow {
         let keys_per_row = grid.map_or(1, |grid| grid.columns);
 
         let theme = self.theme;
+        let drop_destination = pane.path().to_owned();
         let message = if pane.loading {
             "Открываем папку…"
         } else if pane.status.is_some() {
@@ -1276,41 +1277,9 @@ impl PathWindow {
                             this.activate_pane(side, window, cx)
                         }),
                     )
-                    .drag_over::<DraggedFiles>({
-                        let destination = pane.path().to_owned();
-                        move |style, drag, _, _| {
-                            if drag.folder != destination {
-                                style.bg(gpui_rgb(theme.tokens.colors.hover))
-                            } else {
-                                style
-                            }
-                        }
+                    .when(!self.busy, |list| {
+                        self.file_drop_target(list, side, drop_destination, cx)
                     })
-                    .on_drop(cx.listener(move |this, drag: &DraggedFiles, window, cx| {
-                        let files = drag
-                            .entries
-                            .borrow()
-                            .entries()
-                            .iter()
-                            .map(|(path, _)| path.clone())
-                            .collect();
-                        let mods = window.modifiers();
-                        let operation = if mods.shift && !mods.control {
-                            file_ops::Operation::Move
-                        } else {
-                            file_ops::Operation::Copy
-                        };
-                        this.transfer_to_side(side, operation, files, window, cx);
-                    }))
-                    .on_drop(cx.listener(move |this, drag: &ExternalPaths, window, cx| {
-                        this.transfer_to_side(
-                            side,
-                            file_ops::Operation::Copy,
-                            drag.paths().to_vec(),
-                            window,
-                            cx,
-                        );
-                    }))
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |this, event: &MouseDownEvent, window, cx| {
@@ -1838,6 +1807,53 @@ impl PathWindow {
             .collect()
     }
 
+    fn file_drop_target(
+        &self,
+        element: Stateful<Div>,
+        side: PaneSide,
+        destination: PathBuf,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let color = gpui_rgb(self.theme.tokens.colors.hover);
+        let internal_target = destination.clone();
+        let highlight_target = destination.clone();
+        element
+            .drag_over::<DraggedFiles>(move |style, drag, _, _| {
+                if drag.folder == highlight_target {
+                    style
+                } else {
+                    style.bg(color)
+                }
+            })
+            .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(color))
+            .on_drop(cx.listener(move |this, drag: &DraggedFiles, window, cx| {
+                let files = drag
+                    .entries
+                    .borrow()
+                    .entries()
+                    .iter()
+                    .map(|(path, _)| path.clone())
+                    .collect();
+                let mods = window.modifiers();
+                let operation = if mods.shift && !mods.control {
+                    file_ops::Operation::Move
+                } else {
+                    file_ops::Operation::Copy
+                };
+                this.drop_files(side, operation, files, internal_target.clone(), window, cx);
+            }))
+            .on_drop(cx.listener(move |this, drag: &ExternalPaths, window, cx| {
+                this.drop_files(
+                    side,
+                    file_ops::Operation::Copy,
+                    drag.paths().to_vec(),
+                    destination.clone(),
+                    window,
+                    cx,
+                );
+            }))
+    }
+
     fn file_rows(
         &self,
         side: PaneSide,
@@ -1928,6 +1944,9 @@ impl PathWindow {
                     )
                     .when(!selected, |row| {
                         row.hover(move |style| style.bg(gpui_rgb(theme.tokens.colors.hover)))
+                    })
+                    .when(is_directory && !self.busy, |row| {
+                        self.file_drop_target(row, side, path.clone(), cx)
                     })
                     .when_some(grid, |tile, grid| {
                         let size = grid.artwork_size();
