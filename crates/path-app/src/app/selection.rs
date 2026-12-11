@@ -159,6 +159,15 @@ impl Density {
             Self::ExtraLarge => base + 14.,
         }
     }
+
+    pub const fn tile_width(self) -> f32 {
+        match self {
+            Self::Compact => 104.,
+            Self::Normal => 128.,
+            Self::Large => 152.,
+            Self::ExtraLarge => 184.,
+        }
+    }
 }
 
 #[cfg(test)]

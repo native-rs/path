@@ -22,7 +22,7 @@ impl FileColumns {
 pub(super) struct FileLayout {
     pub sidebar: f32,
     pub inspector: Option<f32>,
-    pub columns: FileColumns,
+    pub list_width: f32,
 }
 
 impl FileLayout {
@@ -38,8 +38,43 @@ impl FileLayout {
         Self {
             sidebar,
             inspector,
-            columns: FileColumns::for_width(list_width),
+            list_width,
         }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct GridLayout {
+    pub columns: usize,
+    pub tile_width: f32,
+}
+
+impl GridLayout {
+    pub fn new(width: f32, preferred: f32) -> Self {
+        let available = (width - 16.).max(0.);
+        let tile_width = preferred.min(available);
+        let columns = ((available + 8.) / (preferred + 8.)).floor().max(1.) as usize;
+        Self {
+            columns,
+            tile_width,
+        }
+    }
+
+    pub fn rows(self, files: usize) -> usize {
+        files.div_ceil(self.columns)
+    }
+
+    pub fn entries(self, row: usize, files: usize) -> Range<usize> {
+        let start = row.saturating_mul(self.columns).min(files);
+        start..start.saturating_add(self.columns).min(files)
+    }
+
+    pub fn row_for(self, item: usize) -> usize {
+        item / self.columns
+    }
+
+    pub fn artwork_size(self) -> f32 {
+        (self.tile_width - 24.).clamp(16., 140.)
     }
 }
 
@@ -59,4 +94,27 @@ pub(super) fn popup_origin(
         cursor.1 - popup.1 - GAP
     };
     (cursor.0.clamp(EDGE, rightmost), top.clamp(EDGE, lowest))
+}
+use serde::{Deserialize, Serialize};
+use std::ops::Range;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum FileView {
+    #[default]
+    Details,
+    Grid,
+}
+
+impl FileView {
+    pub fn toggled(self) -> Self {
+        match self {
+            Self::Details => Self::Grid,
+            Self::Grid => Self::Details,
+        }
+    }
+
+    pub fn grid(self, width: f32, tile_width: f32) -> Option<GridLayout> {
+        (self == Self::Grid).then(|| GridLayout::new(width, tile_width))
+    }
 }

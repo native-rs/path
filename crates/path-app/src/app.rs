@@ -11,6 +11,7 @@ use crate::{file_ops, folder_launch, preview, shell_icons::ShellIcons, update};
 use archive::ArchiveView;
 use gpui::{prelude::*, *};
 use input::{InputEvent, InputState};
+use layout::FileView;
 use native_config::JsonFile;
 use native_fs::{Drive, DriveKind, Entry, ListingError, VolumeSpace};
 use native_ui::{ColorScheme, gpui_kit::NativeTheme};
@@ -44,6 +45,8 @@ actions!(
         Open,
         Previous,
         Next,
+        GridLeft,
+        GridRight,
         Escape,
         Rename,
         NewFolder,
@@ -76,6 +79,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", Open, Some("PathRows")),
         KeyBinding::new("up", Previous, Some("PathRows")),
         KeyBinding::new("down", Next, Some("PathRows")),
+        KeyBinding::new("left", GridLeft, Some("PathGrid")),
+        KeyBinding::new("right", GridRight, Some("PathGrid")),
         KeyBinding::new("f2", Rename, Some("PathRows")),
         KeyBinding::new("ctrl-shift-n", NewFolder, Some("Path")),
         KeyBinding::new("ctrl-a", SelectAll, Some("PathRows")),
@@ -105,6 +110,7 @@ struct FilePane {
     rows: Arc<[Entry]>,
     visible: Vec<usize>,
     sort: Sort,
+    view: FileView,
     filter_task: Option<Task<()>>,
     selection: Selection,
     query: String,
@@ -116,7 +122,7 @@ struct FilePane {
 }
 
 impl FilePane {
-    fn new(path: PathBuf, sort: Sort) -> Self {
+    fn new(path: PathBuf, sort: Sort, view: FileView) -> Self {
         Self {
             tabs: vec![Tab::new(path)],
             active: 0,
@@ -124,6 +130,7 @@ impl FilePane {
             rows: Arc::default(),
             visible: Vec::new(),
             sort,
+            view,
             filter_task: None,
             selection: Selection::default(),
             query: String::new(),
@@ -141,6 +148,22 @@ impl FilePane {
 
     fn entry(&self, index: usize) -> Option<&Entry> {
         self.visible.get(index).map(|&index| &self.rows[index])
+    }
+
+    fn lead_index(&self) -> Option<usize> {
+        let name = self.selection.lead()?;
+        self.visible.iter().position(|&i| self.rows[i].name == name)
+    }
+
+    fn reset_scroll(&mut self, width: f32, density: Density) {
+        self.scroll = UniformListScrollHandle::new();
+        if let Some(index) = self.lead_index() {
+            let row = self
+                .view
+                .grid(width, density.tile_width())
+                .map_or(index, |grid| grid.row_for(index));
+            self.scroll.scroll_to_item(row, ScrollStrategy::Top);
+        }
     }
 
     fn selected_items(&self) -> impl Iterator<Item = &Entry> {
@@ -172,6 +195,7 @@ struct Preferences {
     show_hidden: bool,
     density: Density,
     sort: Sort,
+    view: FileView,
     pins: Pins,
 }
 
@@ -197,6 +221,7 @@ impl Default for Preferences {
             show_hidden: false,
             density: Density::default(),
             sort: Sort::default(),
+            view: FileView::Details,
             pins: Pins::default(),
         }
     }
@@ -362,6 +387,7 @@ impl PathWindow {
                     .filter(|p| p.is_absolute())
                     .unwrap_or_else(|| home.clone()),
                 defaults.sort,
+                defaults.view,
             )),
             home,
             show_hidden: defaults.show_hidden,
@@ -487,7 +513,7 @@ impl PathWindow {
             }
         } else {
             let left = self.panes.active();
-            let right = FilePane::new(left.path().to_owned(), left.sort);
+            let right = FilePane::new(left.path().to_owned(), left.sort, left.view);
             self.panes.split(right);
             self.scan(PaneSide::Right, true, cx);
         }
@@ -722,25 +748,20 @@ impl PathWindow {
         .detach();
     }
 
-    fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
-        if self.panes.active().visible.is_empty() {
+    fn move_selection(&mut self, delta: isize, columns: usize, cx: &mut Context<Self>) {
+        let pane = self.panes.active();
+        if pane.visible.is_empty() {
             return;
         }
-        let current = self.panes.active().selection.lead().and_then(|name| {
-            self.panes
-                .active()
-                .visible
-                .iter()
-                .position(|i| self.panes.active().rows[*i].name == *name)
-        });
-        let index = current
+        let index = pane
+            .lead_index()
             .map_or(0, |i| i.saturating_add_signed(delta))
-            .min(self.panes.active().visible.len() - 1);
+            .min(pane.visible.len() - 1);
         self.select(index, cx);
         self.panes
             .active()
             .scroll
-            .scroll_to_item(index, ScrollStrategy::Top);
+            .scroll_to_item(index / columns, ScrollStrategy::Nearest);
     }
 
     fn open_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1087,23 +1108,26 @@ impl PathWindow {
         .detach();
     }
 
-    fn set_density(&mut self, density: Density, cx: &mut Context<Self>) {
+    fn set_density(&mut self, density: Density, width: f32, cx: &mut Context<Self>) {
         if self.density != density {
             self.density = density;
             for side in [PaneSide::Left, PaneSide::Right] {
                 if let Some(pane) = self.panes.get_mut(side) {
-                    pane.scroll = UniformListScrollHandle::new();
-                    if let Some(name) = pane.selection.lead()
-                        && let Some(index) =
-                            pane.visible.iter().position(|&i| pane.rows[i].name == name)
-                    {
-                        pane.scroll.scroll_to_item(index, ScrollStrategy::Top);
-                    }
+                    pane.reset_scroll(width, density);
                 }
             }
             self.save_preferences();
             cx.notify();
         }
+    }
+
+    fn toggle_file_view(&mut self, width: f32, window: &mut Window, cx: &mut Context<Self>) {
+        let pane = self.panes.active_mut();
+        pane.view = pane.view.toggled();
+        pane.reset_scroll(width, self.density);
+        window.focus(&self.rows_focus, cx);
+        self.save_preferences();
+        cx.notify();
     }
 
     fn edit_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1252,6 +1276,7 @@ impl PathWindow {
             show_hidden: self.show_hidden,
             density: self.density,
             sort: self.panes.active().sort,
+            view: self.panes.active().view,
             pins: self.pins.clone(),
         };
         if writer.send.try_send(data).is_err() {

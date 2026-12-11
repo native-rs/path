@@ -49,6 +49,8 @@ command_icons! {
     ChevronRight => "chevron-right",
     Preview => "layout-side-content-right",
     Split => "layout-columns",
+    Grid => "layout-cells",
+    Details => "list-ul",
     Settings => "gear",
     Open => "folder-open",
     Copy => "copy",

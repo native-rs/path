@@ -2,7 +2,7 @@ use super::*;
 use crate::command_icons::CommandIcon;
 use crate::shell_icons::IconKey;
 use chrono::{DateTime, Days, Local};
-use layout::{FileColumns, FileLayout, popup_origin};
+use layout::{FileColumns, FileLayout, GridLayout, popup_origin};
 use native_ui::{Button, Icon, Interaction, Rgb, gpui_kit::gpui_rgb};
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
@@ -212,10 +212,10 @@ impl Render for PathWindow {
             FileLayout::new(viewport, sidebar, None)
         };
         let sidebar_width = px(layout.sidebar);
-        let columns = if split {
-            FileColumns::for_width((viewport - layout.sidebar - 7.) / 2.)
+        let pane_width = if split {
+            (layout.list_width - 1.) / 2.
         } else {
-            layout.columns
+            layout.list_width
         };
         theme
             .window_surface()
@@ -264,7 +264,7 @@ impl Render for PathWindow {
             }))
             .child(self.titlebar(window, cx))
             .child(self.navigation(window, cx))
-            .child(self.toolbar(compact_preview, cx))
+            .child(self.toolbar(compact_preview, viewport < 830., pane_width, cx))
             .child(
                 div()
                     .relative()
@@ -309,7 +309,7 @@ impl Render for PathWindow {
                                     .flex_1()
                                     .min_w_0()
                                     .h_full()
-                                    .child(self.directory(PaneSide::Left, columns, split, cx)),
+                                    .child(self.directory(PaneSide::Left, pane_width, split, cx)),
                             )
                             .when(split, |body| {
                                 body.child(
@@ -325,7 +325,12 @@ impl Render for PathWindow {
                                         .flex_1()
                                         .min_w_0()
                                         .h_full()
-                                        .child(self.directory(PaneSide::Right, columns, true, cx)),
+                                        .child(self.directory(
+                                            PaneSide::Right,
+                                            pane_width,
+                                            true,
+                                            cx,
+                                        )),
                                 )
                             })
                             .into_any_element()
@@ -767,7 +772,13 @@ impl PathWindow {
             })
     }
 
-    fn toolbar(&self, compact_preview: bool, cx: &Context<Self>) -> Div {
+    fn toolbar(
+        &self,
+        compact_preview: bool,
+        compact_commands: bool,
+        pane_width: f32,
+        cx: &Context<Self>,
+    ) -> Div {
         let theme = self.theme;
         let folder_view = self.panes.active().archive.is_none();
         theme
@@ -783,24 +794,43 @@ impl PathWindow {
                         ),
                 )
             })
-            .when(folder_view && self.selected_entry().is_some(), |bar| {
-                bar.child(button(theme, "rename").child("Переименовать").on_click(
-                    cx.listener(|this, _, window, cx| this.begin_editor(true, window, cx)),
-                ))
-                .child(
-                    button(theme, "copy-path")
-                        .child("Копировать путь")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(entry) = this.selected_entry() {
-                                let path = this.path().join(&entry.name);
-                                cx.write_to_clipboard(ClipboardItem::new_string(
-                                    path.to_string_lossy().into_owned(),
-                                ));
-                            }
+            .when(
+                folder_view && !compact_commands && self.selected_entry().is_some(),
+                |bar| {
+                    bar.child(button(theme, "rename").child("Переименовать").on_click(
+                        cx.listener(|this, _, window, cx| this.begin_editor(true, window, cx)),
+                    ))
+                    .child(
+                        button(theme, "copy-path")
+                            .child("Копировать путь")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(entry) = this.selected_entry() {
+                                    let path = this.path().join(&entry.name);
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        path.to_string_lossy().into_owned(),
+                                    ));
+                                }
+                            })),
+                    )
+                },
+            )
+            .child(div().flex_1())
+            .when(!self.settings && folder_view, |bar| {
+                let grid = self.panes.active().view == FileView::Grid;
+                let (icon, label) = if grid {
+                    (CommandIcon::Details, "Список")
+                } else {
+                    (CommandIcon::Grid, "Сетка")
+                };
+                bar.child(
+                    button(theme, "file-view")
+                        .child(icon.render(theme))
+                        .child(label)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.toggle_file_view(pane_width, window, cx)
                         })),
                 )
             })
-            .child(div().flex_1())
             .child(
                 button(theme, "split-panes")
                     .child(CommandIcon::Split.render(theme))
@@ -1078,18 +1108,16 @@ impl PathWindow {
             )
     }
 
-    fn directory(
-        &self,
-        side: PaneSide,
-        columns: FileColumns,
-        split: bool,
-        cx: &Context<Self>,
-    ) -> Div {
+    fn directory(&self, side: PaneSide, width: f32, split: bool, cx: &Context<Self>) -> Div {
         let pane = self.panes.get(side).expect("only open panes are rendered");
         if let Some(archive) = &pane.archive {
             return self.archive_view(side, pane, archive, cx);
         }
         let active = side == self.panes.active_side();
+        let columns = FileColumns::for_width(width);
+        let grid = pane.view.grid(width, self.density.tile_width());
+        let keys_per_row = grid.map_or(1, |grid| grid.columns);
+
         let theme = self.theme;
         let message = if pane.loading {
             "Открываем папку…"
@@ -1158,7 +1186,11 @@ impl PathWindow {
             .child(
                 div()
                     .id(("file-list", side as usize))
-                    .key_context("PathRows")
+                    .key_context(if grid.is_some() {
+                        "PathRows PathGrid"
+                    } else {
+                        "PathRows"
+                    })
                     .when(active, |list| list.track_focus(&self.rows_focus))
                     .flex()
                     .flex_col()
@@ -1167,8 +1199,18 @@ impl PathWindow {
                     .on_action(
                         cx.listener(|this, _: &Open, window, cx| this.open_selected(window, cx)),
                     )
-                    .on_action(cx.listener(|this, _: &Previous, _, cx| this.move_selection(-1, cx)))
-                    .on_action(cx.listener(|this, _: &Next, _, cx| this.move_selection(1, cx)))
+                    .on_action(cx.listener(move |this, _: &Previous, _, cx| {
+                        this.move_selection(-(keys_per_row as isize), keys_per_row, cx);
+                    }))
+                    .on_action(cx.listener(move |this, _: &Next, _, cx| {
+                        this.move_selection(keys_per_row as isize, keys_per_row, cx);
+                    }))
+                    .on_action(cx.listener(move |this, _: &GridLeft, _, cx| {
+                        this.move_selection(-1, keys_per_row, cx);
+                    }))
+                    .on_action(cx.listener(move |this, _: &GridRight, _, cx| {
+                        this.move_selection(1, keys_per_row, cx);
+                    }))
                     .on_action(cx.listener(|this, _: &Rename, window, cx| {
                         this.begin_editor(true, window, cx)
                     }))
@@ -1244,58 +1286,60 @@ impl PathWindow {
                             cx.notify();
                         }),
                     )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .h(px(34.))
-                            .flex_shrink_0()
-                            .mx_2()
-                            .px_2()
-                            .text_size(px(11.))
-                            .text_color(rgb(theme.tokens.colors.muted.hex()))
-                            .border_b_1()
-                            .border_color(rgb(theme.tokens.colors.rule.hex()))
-                            .child(self.column(
-                                side,
-                                pane.sort,
-                                div().flex_1().min_w_0(),
-                                "Имя",
-                                SortColumn::Name,
-                                cx,
-                            ))
-                            .when(columns.modified, |row| {
-                                row.child(self.column(
+                    .when(grid.is_none(), |list| {
+                        list.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .h(px(34.))
+                                .flex_shrink_0()
+                                .mx_2()
+                                .px_2()
+                                .text_size(px(11.))
+                                .text_color(rgb(theme.tokens.colors.muted.hex()))
+                                .border_b_1()
+                                .border_color(rgb(theme.tokens.colors.rule.hex()))
+                                .child(self.column(
                                     side,
                                     pane.sort,
-                                    date_column(),
-                                    "Дата изменения",
-                                    SortColumn::Modified,
+                                    div().flex_1().min_w_0(),
+                                    "Имя",
+                                    SortColumn::Name,
                                     cx,
                                 ))
-                            })
-                            .when(columns.kind, |row| {
-                                row.child(self.column(
-                                    side,
-                                    pane.sort,
-                                    type_column(),
-                                    "Тип",
-                                    SortColumn::Kind,
-                                    cx,
-                                ))
-                            })
-                            .when(columns.size, |row| {
-                                row.child(self.column(
-                                    side,
-                                    pane.sort,
-                                    size_column(),
-                                    "Размер",
-                                    SortColumn::Size,
-                                    cx,
-                                ))
-                            }),
-                    )
+                                .when(columns.modified, |row| {
+                                    row.child(self.column(
+                                        side,
+                                        pane.sort,
+                                        date_column(),
+                                        "Дата изменения",
+                                        SortColumn::Modified,
+                                        cx,
+                                    ))
+                                })
+                                .when(columns.kind, |row| {
+                                    row.child(self.column(
+                                        side,
+                                        pane.sort,
+                                        type_column(),
+                                        "Тип",
+                                        SortColumn::Kind,
+                                        cx,
+                                    ))
+                                })
+                                .when(columns.size, |row| {
+                                    row.child(self.column(
+                                        side,
+                                        pane.sort,
+                                        size_column(),
+                                        "Размер",
+                                        SortColumn::Size,
+                                        cx,
+                                    ))
+                                }),
+                        )
+                    })
                     .when(active && self.editor.is_some(), |list| {
                         list.child(
                             div()
@@ -1340,16 +1384,18 @@ impl PathWindow {
                         list.child(
                             uniform_list(
                                 ("rows", side as usize),
-                                pane.visible.len(),
+                                grid.map_or(pane.visible.len(), |grid| {
+                                    grid.rows(pane.visible.len())
+                                }),
                                 cx.processor(move |this, range, window, cx| {
-                                    this.file_rows(side, range, columns, window, cx)
+                                    this.display_rows(side, range, columns, grid, window, cx)
                                 }),
                             )
                             .track_scroll(&pane.scroll)
-                            .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
+                            .on_scroll(cx.listener(move |this, event: &ScrollEvent, _, cx| {
                                 let delta = event.delta.pixel_delta(px(32.)).y;
                                 if event.modifiers.control && delta != px(0.) {
-                                    this.set_density(this.density.step(delta > px(0.)), cx);
+                                    this.set_density(this.density.step(delta > px(0.)), width, cx);
                                     cx.stop_propagation();
                                 }
                             }))
@@ -1585,11 +1631,50 @@ impl PathWindow {
             }))
     }
 
+    fn display_rows(
+        &self,
+        side: PaneSide,
+        range: Range<usize>,
+        columns: FileColumns,
+        grid: Option<GridLayout>,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Vec<AnyElement> {
+        let Some(grid) = grid else {
+            return self
+                .file_rows(side, range, columns, None, window, cx)
+                .into_iter()
+                .map(IntoElement::into_any_element)
+                .collect();
+        };
+        let Some(pane) = self.panes.get(side) else {
+            return Vec::new();
+        };
+        range
+            .map(|row| {
+                div()
+                    .flex()
+                    .gap_2()
+                    .pb_2()
+                    .children(self.file_rows(
+                        side,
+                        grid.entries(row, pane.visible.len()),
+                        columns,
+                        Some(grid),
+                        window,
+                        cx,
+                    ))
+                    .into_any_element()
+            })
+            .collect()
+    }
+
     fn file_rows(
         &self,
         side: PaneSide,
         range: Range<usize>,
         columns: FileColumns,
+        grid: Option<GridLayout>,
         window: &Window,
         cx: &Context<Self>,
     ) -> Vec<Stateful<Div>> {
@@ -1618,6 +1703,12 @@ impl PathWindow {
                             .image(IconKey::file(&path, entry.is_dir()), &path)
                     })
                     .flatten();
+                let thumbnail = grid
+                    .filter(|_| !entry.is_dir() && !entry.is_cloud_placeholder())
+                    .and_then(|_| {
+                        self.shell_icons
+                            .thumbnail(&path, entry.modified, entry.size, 160)
+                    });
                 let name = entry.display_name().into_owned();
                 let click_name = entry.name.clone();
                 let menu_name = entry.name.clone();
@@ -1652,17 +1743,53 @@ impl PathWindow {
                     .when(!selected, |row| {
                         row.hover(move |style| style.bg(gpui_rgb(theme.tokens.colors.hover)))
                     })
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(artwork(image, icon, tone, self.density.icon_size()))
-                            .child(div().truncate().child(name.clone())),
-                    )
-                    .when(columns.modified, |row| {
+                    .when_some(grid, |tile, grid| {
+                        let size = grid.artwork_size();
+                        tile.w(px(grid.tile_width))
+                            .h(px(size + 34.))
+                            .flex_shrink_0()
+                            .flex_col()
+                            .justify_center()
+                            .gap_1()
+                            .px_1()
+                            .child(
+                                div()
+                                    .size(px(size))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(if let Some(thumbnail) = thumbnail {
+                                        img(thumbnail)
+                                            .size_full()
+                                            .object_fit(ObjectFit::Contain)
+                                            .into_any_element()
+                                    } else {
+                                        artwork(image.clone(), icon, tone, size.min(50.))
+                                            .into_any_element()
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .truncate()
+                                    .text_center()
+                                    .text_size(px(12.))
+                                    .child(name.clone()),
+                            )
+                    })
+                    .when(grid.is_none(), |row| {
+                        row.child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(artwork(image, icon, tone, self.density.icon_size()))
+                                .child(div().truncate().child(name.clone())),
+                        )
+                    })
+                    .when(grid.is_none() && columns.modified, |row| {
                         row.child(
                             date_column()
                                 .text_size(px(12.))
@@ -1670,7 +1797,7 @@ impl PathWindow {
                                 .child(modified),
                         )
                     })
-                    .when(columns.kind, |row| {
+                    .when(grid.is_none() && columns.kind, |row| {
                         row.child(
                             type_column()
                                 .text_size(px(12.))
@@ -1678,7 +1805,7 @@ impl PathWindow {
                                 .child(kind),
                         )
                     })
-                    .when(columns.size, |row| {
+                    .when(grid.is_none() && columns.size, |row| {
                         row.child(
                             size_column()
                                 .text_size(px(12.))

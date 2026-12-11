@@ -1,16 +1,18 @@
 #[path = "../src/app/layout.rs"]
+#[expect(dead_code, reason = "The executable also uses the grid layout")]
 mod layout;
 
-use layout::{FileLayout, popup_origin};
+use layout::{FileColumns, FileLayout, popup_origin};
 
 #[test]
 fn narrow_window_prioritizes_names_and_hides_inspector() {
     let layout = FileLayout::new(680., 318., Some(420.));
     assert_eq!(layout.sidebar, 218.);
     assert_eq!(layout.inspector, None);
-    assert!(layout.columns.modified);
-    assert!(!layout.columns.kind);
-    assert!(layout.columns.size);
+    let columns = FileColumns::for_width(layout.list_width);
+    assert!(columns.modified);
+    assert!(!columns.kind);
+    assert!(columns.size);
 }
 
 #[test]
@@ -18,7 +20,8 @@ fn normal_window_keeps_all_columns_and_both_panes() {
     let layout = FileLayout::new(1120., 228., Some(248.));
     assert_eq!(layout.sidebar, 228.);
     assert_eq!(layout.inspector, Some(248.));
-    assert!(layout.columns.modified && layout.columns.kind && layout.columns.size);
+    let columns = FileColumns::for_width(layout.list_width);
+    assert!(columns.modified && columns.kind && columns.size);
 }
 
 #[test]

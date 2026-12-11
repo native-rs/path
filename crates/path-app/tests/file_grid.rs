@@ -1,5 +1,8 @@
 #[path = "../src/app/layout.rs"]
-#[expect(dead_code, reason = "The executable also uses details and popup layouts")]
+#[expect(
+    dead_code,
+    reason = "The executable also uses details and popup layouts"
+)]
 mod layout;
 
 use layout::GridLayout;
