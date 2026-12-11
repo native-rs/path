@@ -46,7 +46,7 @@ fn to_io(error: windows::core::Error) -> io::Error {
     io::Error::from_raw_os_error(error.code().0 & 0xFFFF)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 struct Stamp {
     id: (u32, u32, u32),
     size: (u32, u32),
@@ -86,6 +86,14 @@ struct Versions {
     preserve: bool,
 }
 
+/// Written to the transfer journal before a replacement moves either file.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Prepared {
+    directory: String,
+    previous: Stamp,
+    incoming: Stamp,
+}
+
 #[derive(Debug)]
 pub struct Replacement {
     source: PathBuf,
@@ -96,6 +104,15 @@ pub struct Replacement {
 
 impl Replacement {
     pub(crate) fn commit(source: &Path, incoming: &Path, destination: &Path) -> anyhow::Result<Self> {
+        let history = Self::prepare(source, incoming, destination)?;
+        {
+            let mut versions = history.versions.lock().unwrap();
+            history.swap(incoming, &history.previous(), &mut versions)?;
+        }
+        Ok(history)
+    }
+
+    pub(crate) fn prepare(source: &Path, incoming: &Path, destination: &Path) -> anyhow::Result<Self> {
         let previous = Stamp::read(destination).with_context(|| destination.display().to_string())?;
         let newer = Stamp::read(incoming).with_context(|| incoming.display().to_string())?;
         let parent = destination.parent().with_context(|| destination.display().to_string())?;
@@ -111,17 +128,21 @@ impl Replacement {
         };
         let wide = crate::wide::long_path(&directory);
         unsafe { let _ = SetFileAttributesW(windows::core::PCWSTR(wide.as_ptr()), FILE_ATTRIBUTE_HIDDEN); }
-        let history = Self {
+        Ok(Self {
             source: source.into(),
             destination: destination.into(),
             directory,
             versions: Mutex::new(Versions { previous, incoming: newer, preserve: false }),
-        };
-        {
-            let mut versions = history.versions.lock().unwrap();
-            history.swap(incoming, &history.previous(), &mut versions)?;
+        })
+    }
+
+    pub(crate) fn prepared(&self) -> Prepared {
+        let versions = self.versions.lock().unwrap();
+        Prepared {
+            directory: self.directory.file_name().unwrap().to_string_lossy().into_owned(),
+            previous: versions.previous,
+            incoming: versions.incoming,
         }
-        Ok(history)
     }
 
     pub fn source(&self) -> &Path {
@@ -132,7 +153,7 @@ impl Replacement {
         &self.destination
     }
 
-    fn previous(&self) -> PathBuf {
+    pub(crate) fn previous(&self) -> PathBuf {
         self.directory.join("previous")
     }
 

@@ -2044,6 +2044,41 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires a second writable filesystem via PATH_QA_SECOND_ROOT"]
+    fn replacement_history_moves_between_filesystems() {
+        let b = base("replace-between-filesystems");
+        let other = PathBuf::from(std::env::var_os("PATH_QA_SECOND_ROOT").expect("second filesystem fixture root"));
+        let remote = other.join(format!("transfer-{}", std::process::id()));
+        std::fs::create_dir(&remote).unwrap();
+        assert_ne!(crate::replace_history::file_id(&crate::replace_history::read_information(&b).unwrap()).0,
+                   crate::replace_history::file_id(&crate::replace_history::read_information(&remote).unwrap()).0);
+        for (src, dst) in [(&b, &remote), (&remote, &b)] {
+            let from = src.join("report.txt");
+            let to = dst.join("report.txt");
+            std::fs::write(&from, b"moving to another filesystem").unwrap();
+            std::fs::write(&to, b"previous file").unwrap();
+            let t = Arc::new(answering(Resolve::Replace));
+            t.record_replacements.store(true, Ordering::Relaxed);
+            t.set_verify(Verify::Full);
+            assert!(transfer(Transfer::Move, &[from.clone()], dst, t.clone()).unwrap());
+            assert!(!from.exists());
+            assert_eq!(std::fs::read(&to).unwrap(), b"moving to another filesystem");
+            let saved = std::mem::take(&mut *t.replacements.lock().unwrap());
+            assert_eq!(saved.len(), 1);
+            assert!(saved[0].replay(Transfer::Move, true, &tracker()).unwrap());
+            assert_eq!(std::fs::read(&from).unwrap(), b"moving to another filesystem");
+            assert_eq!(std::fs::read(&to).unwrap(), b"previous file");
+            assert!(saved[0].replay(Transfer::Move, false, &tracker()).unwrap());
+            assert!(!from.exists());
+            assert_eq!(std::fs::read(&to).unwrap(), b"moving to another filesystem");
+            drop(saved);
+            std::fs::remove_file(to).unwrap();
+        }
+        std::fs::remove_dir(&remote).unwrap();
+        std::fs::remove_dir(&b).unwrap();
+    }
+
+    #[test]
     fn moves_on_one_volume_rename_and_merge() {
         let base = base("rename");
         let (src, dst) = (base.join("kaynak"), base.join("hedef"));
@@ -2391,6 +2426,63 @@ mod tests {
         assert!(t.results.lock().unwrap().is_empty(), "cancelled replace must not record untouched undo pairs");
         assert_eq!(std::fs::read(dst.join("a.txt")).unwrap(), b"old");
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn resume_reconciles_replacement_before_and_after_publication() {
+        for kind in [Transfer::Copy, Transfer::Move] {
+            for published in [false, true] {
+                let b = base("replace-interrupted");
+                let destination = b.join("destination");
+                std::fs::create_dir(&destination).unwrap();
+                let src = b.join("report.txt");
+                let dst = destination.join("report.txt");
+                std::fs::write(&src, b"incoming data").unwrap();
+                std::fs::write(&dst, b"previous data").unwrap();
+                set_journal_dir(std::env::temp_dir().join("rf-journals-test"));
+                let rename = kind == Transfer::Move;
+                let mut p = plan(std::slice::from_ref(&src), &destination, rename);
+                p.resolve(&[Resolve::Replace]);
+                let jr = journal_start(kind, rename, Verify::Full, std::slice::from_ref(&src), &destination, &p).unwrap();
+                let journal = jr.path.clone();
+                let incoming = if rename {
+                    src.clone()
+                } else {
+                    let name = part_name(&dst, jr.path.file_stem().unwrap().to_str().unwrap());
+                    std::fs::copy(&src, &name).unwrap();
+                    let source_time = std::fs::metadata(&src).unwrap().modified().unwrap();
+                    std::fs::File::options().write(true).open(&name).unwrap().set_modified(source_time).unwrap();
+                    name
+                };
+                let saved = crate::replace_history::Replacement::prepare(&src, &incoming, &dst).unwrap();
+                let record = serde_json::to_string(&saved.prepared()).unwrap();
+                jr.w.lock().unwrap().0.record(&["R", "0", &record]).unwrap();
+                jr.sync();
+                crate::fileops::rename_no_replace(&dst, &saved.previous()).unwrap();
+                if published {
+                    crate::fileops::rename_no_replace(&incoming, &dst).unwrap();
+                }
+                let archived_path = saved.previous();
+                // Skip Drop to model a process dying before its finished-file record.
+                std::mem::forget(saved);
+                drop(jr);
+
+                let t = Arc::new(tracker());
+                t.record_replacements.store(true, Ordering::Relaxed);
+                assert!(resume(&journal, t.clone()).unwrap());
+                assert_eq!(std::fs::read(&dst).unwrap(), b"incoming data");
+                assert_eq!(src.exists(), kind == Transfer::Copy);
+                let history = std::mem::take(&mut *t.replacements.lock().unwrap());
+                assert_eq!(history.len(), 1);
+                assert!(history[0].replay(kind, true, &tracker()).unwrap());
+                assert_eq!(std::fs::read(&dst).unwrap(), b"previous data");
+                assert_eq!(std::fs::read(&src).unwrap(), b"incoming data");
+                drop(history);
+                assert!(!journal.exists());
+                assert!(!archived_path.exists());
+                std::fs::remove_dir_all(&b).unwrap();
+            }
+        }
     }
 
     #[test]
