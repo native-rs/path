@@ -1,3 +1,5 @@
+mod signature;
+
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
@@ -51,7 +53,7 @@ pub fn check() -> Result<State, String> {
         Duration::from_secs(8),
     );
     let response = match response {
-        Err(ureq::Error::StatusCode(401 | 403 | 404)) if release_token().is_none() => {
+        Err(ureq::Error::StatusCode(401 | 403)) if release_token().is_none() => {
             return Err("Для закрытых выпусков нужен доступ GitHub (PATH_RELEASE_TOKEN).".into());
         }
         Err(ureq::Error::StatusCode(404)) => {
@@ -102,7 +104,13 @@ fn select(metadata: Metadata) -> Result<State, String> {
 
 pub fn download_and_run(release: &Release) -> Result<(), String> {
     let asset = &release.asset;
-    let hash = digest(asset).ok_or_else(|| "У установщика отсутствует SHA-256.".to_string())?;
+    let exe = std::env::current_exe()
+        .map_err(|error| format!("Не удалось определить путь к установленному Path ({error})."))?;
+    let publisher = signature::trusted_publisher(&exe).map_err(|code| {
+        format!("Windows не подтвердила подпись установленного Path (0x{code:08X}).")
+    })?;
+    let expected_version = numeric_version(&release.version)
+        .ok_or_else(|| "У выпуска неверный номер версии.".to_string())?;
     let response = get(
         &format!("{API}/assets/{}", asset.id),
         "application/octet-stream",
@@ -114,11 +122,34 @@ pub fn download_and_run(release: &Release) -> Result<(), String> {
         .suffix(".exe")
         .tempfile()
         .map_err(|error| format!("Не удалось создать файл установщика ({error})"))?;
-    let mut reader = response.into_body().into_reader().take(asset.size + 1);
+    let (mut output, path) = file.into_parts();
+    write_verified_payload(asset, response.into_body().into_reader(), &mut output)?;
+    output
+        .sync_all()
+        .map_err(|_| "Не удалось сохранить установщик.".to_string())?;
+    drop(output);
+    signature::verify_setup(&path, expected_version, &publisher)?;
+    Command::new(&path)
+        .spawn()
+        .map_err(|error| format!("Не удалось запустить установщик ({error})"))?;
+    path.keep()
+        .map_err(|_| "Не удалось сохранить установщик.".to_string())?;
+    Ok(())
+}
+
+fn write_verified_payload(
+    asset: &Asset,
+    reader: impl Read,
+    mut output: impl Write,
+) -> Result<(), String> {
+    let hash = digest(asset).ok_or_else(|| "У установщика отсутствует SHA-256.".to_string())?;
+    if !(1..=MAX_SETUP).contains(&asset.size) {
+        return Err("Размер установщика выходит за допустимые пределы.".into());
+    }
+    let mut reader = reader.take(asset.size + 1);
     let mut buffer = [0; 64 * 1024];
     let mut written = 0u64;
     let mut hasher = Sha256::new();
-    let (mut output, path) = file.into_parts();
     loop {
         let n = reader
             .read(&mut buffer)
@@ -135,18 +166,12 @@ pub fn download_and_run(release: &Release) -> Result<(), String> {
             .write_all(&buffer[..n])
             .map_err(|_| "Не удалось записать установщик.".to_string())?;
     }
-    if written != asset.size || !format!("{:x}", hasher.finalize()).eq_ignore_ascii_case(hash) {
+    if written != asset.size {
+        return Err("Размер загруженного установщика не совпал с размером из выпуска.".into());
+    }
+    if !format!("{:x}", hasher.finalize()).eq_ignore_ascii_case(hash) {
         return Err("Установщик не прошёл проверку SHA-256.".into());
     }
-    output
-        .sync_all()
-        .map_err(|_| "Не удалось сохранить установщик.".to_string())?;
-    drop(output);
-    Command::new(&path)
-        .spawn()
-        .map_err(|error| format!("Не удалось запустить установщик ({error})"))?;
-    path.keep()
-        .map_err(|_| "Не удалось сохранить установщик.".to_string())?;
     Ok(())
 }
 
@@ -229,5 +254,60 @@ mod tests {
         ));
         assert!(select(metadata("v99.1.0-preview", digest())).is_err());
         assert!(select(metadata("v99.1.0", None)).is_err());
+    }
+
+    #[test]
+    fn update_payload_must_have_the_expected_contents_and_length() {
+        let payload = vec![0x4bu8; 128 * 1024 + 17];
+        let asset = Asset {
+            id: 2,
+            name: "Path-Setup-99.1.0.exe".into(),
+            state: "uploaded".into(),
+            size: payload.len() as u64,
+            digest: Some(format!("sha256:{:x}", Sha256::digest(&payload))),
+        };
+        let mut saved = Vec::new();
+        write_verified_payload(&asset, &payload[..], &mut saved).unwrap();
+        assert_eq!(saved, payload);
+        assert!(
+            write_verified_payload(&asset, &payload[..payload.len() - 1], &mut Vec::new()).is_err()
+        );
+        let mut corrupt = payload.clone();
+        corrupt[70_000] ^= 0x11;
+        assert!(write_verified_payload(&asset, &corrupt[..], &mut Vec::new()).is_err());
+        corrupt = payload;
+        corrupt.push(0);
+        let mut output = Vec::new();
+        assert!(write_verified_payload(&asset, &corrupt[..], &mut output).is_err());
+        assert!(output.len() as u64 <= asset.size);
+    }
+
+    #[test]
+    #[ignore = "requires PATH_TEST_UPDATE_INSTALLER and its .sha256 file"]
+    fn stages_the_built_installer_and_refuses_it_without_authenticode() {
+        let source =
+            std::path::PathBuf::from(std::env::var_os("PATH_TEST_UPDATE_INSTALLER").unwrap());
+        let checksum_path = source.with_extension("exe.sha256");
+        let checksum = std::fs::read_to_string(checksum_path).unwrap();
+        let hash = checksum.split_whitespace().next().unwrap();
+        let asset = Asset {
+            id: 2,
+            name: source.file_name().unwrap().to_string_lossy().into_owned(),
+            state: "uploaded".into(),
+            size: std::fs::metadata(&source).unwrap().len(),
+            digest: Some(format!("sha256:{hash}")),
+        };
+        let work = tempfile::tempdir().unwrap();
+        let staged = work.path().join("Path-Setup.exe");
+        let mut output = std::fs::File::create(&staged).unwrap();
+        write_verified_payload(&asset, std::fs::File::open(&source).unwrap(), &mut output).unwrap();
+        drop(output);
+        assert_eq!(
+            std::fs::read(&source).unwrap(),
+            std::fs::read(&staged).unwrap()
+        );
+        let version = numeric_version(env!("CARGO_PKG_VERSION")).unwrap();
+        let error = signature::verify_setup(&staged, version, b"").unwrap_err();
+        assert!(error.contains("подпись установщика"), "{error}");
     }
 }
