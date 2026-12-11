@@ -40,6 +40,8 @@ pub struct PickSession {
     controls: RefCell<Vec<Control>>,
     update_pending: Cell<bool>,
     check_focus: Vec<(u32, FocusHandle)>,
+    options_scroll: ScrollHandle,
+    focused_option: Cell<Option<u32>>,
     /// The selection the name box was last filled from.
     last_selection: RefCell<Vec<PathBuf>>,
     /// The user has picked something in the list (a click in it, the arrow keys there). Until then a Save dialog's name box keeps
@@ -673,6 +675,8 @@ fn open_window(pipe: File, req: Request, cx: &mut App) {
                 controls: RefCell::new(controls),
                 update_pending: Cell::new(false),
                 check_focus: checks.iter().map(|check| (check.id, cx.focus_handle().tab_stop(true))).collect(),
+                options_scroll: ScrollHandle::new(),
+                focused_option: Cell::new(None),
                 req,
                 pipe: RefCell::new(pipe),
                 name: name.clone(),
@@ -1275,14 +1279,14 @@ fn custom_options(s: &Rc<PickSession>, p: &Palette, cx: &mut Context<Workspace>)
     let rows = controls.iter().filter(|control| control.visible).map(|control| {
         let label = caption(&control.label);
         match control.kind {
-            ControlKind::Group => div().pt_1().text_sm().font_weight(FontWeight::SEMIBOLD).child(label).into_any_element(),
-            ControlKind::Text => div().text_sm().text_color(p.text_secondary).child(label).into_any_element(),
-            ControlKind::Separator => div().h(px(1.)).bg(p.divider).into_any_element(),
+            ControlKind::Group => div().flex_none().pt_1().text_sm().font_weight(FontWeight::SEMIBOLD).child(label).into_any_element(),
+            ControlKind::Text => div().flex_none().text_sm().text_color(p.text_secondary).child(label).into_any_element(),
+            ControlKind::Separator => div().flex_none().h(px(1.)).bg(p.divider).into_any_element(),
             ControlKind::Checkbox { checked } => {
                 let id = control.id;
                 let focus = s.check_focus.iter().find(|(control, _)| *control == id)
                     .and_then(|(_, focus)| control.enabled.then_some(focus));
-                let row = h_flex().id(("pick-option", id as usize)).gap_2().px_2().py_1().min_h(px(28.)).text_sm()
+                let row = h_flex().id(("pick-option", id as usize)).flex_none().gap_2().px_2().py_1().min_h(px(28.)).text_sm()
                     .relative().when_some(focus, |row, focus| row.track_focus(focus))
                     .child(div().size(px(16.)).flex_shrink_0().flex().items_center().justify_center().rounded(px(4.))
                         .border_1().border_color(p.text_tertiary)
@@ -1299,15 +1303,32 @@ fn custom_options(s: &Rc<PickSession>, p: &Palette, cx: &mut Context<Workspace>)
             }
         }
     }).collect::<Vec<_>>();
-    Some(v_flex().id("picker-options").max_h(px(136.)).gap_1().children(rows).overflow_y_scrollbar().into_any_element())
+    Some(v_flex()
+        .max_h(px(136.))
+        .min_h_0()
+        .relative()
+        .child(v_flex().id("picker-options").flex_auto().min_h_0().max_h_full().gap_1().pr_2().children(rows)
+            .overflow_y_scroll().track_scroll(&s.options_scroll))
+        .vertical_scrollbar(&s.options_scroll)
+        .into_any_element())
 }
 
 /// The strip at the bottom of the window.
 pub(crate) fn footer(ws: &mut Workspace, s: &Rc<PickSession>, p: &Palette, window: &mut Window, cx: &mut Context<Workspace>) -> AnyElement {
     sync_name(ws, s, window, cx);
-    if !s.check_focus.is_empty() && let Some(uia) = &s.uia {
+    if !s.check_focus.is_empty() {
         let focused = s.check_focus.iter().find_map(|(id, focus)| focus.is_focused(window).then_some(*id));
-        uia.set_focused_check(focused);
+        if s.focused_option.replace(focused) != focused {
+            if let Some(id) = focused
+                && let Some(index) = s.controls.borrow().iter().filter(|control| control.visible).position(|control| control.id == id)
+            {
+                // A clipped checkbox can have focus before GPUI knows its rendered focus path.
+                s.options_scroll.scroll_to_item(index);
+            }
+            if let Some(uia) = &s.uia {
+                uia.set_focused_check(focused);
+            }
+        }
     }
     // the button says what it will do: the app's own words for a folder while a folder is what OK answers with
     let ok: SharedString = {
@@ -1373,6 +1394,7 @@ pub(crate) fn footer(ws: &mut Workspace, s: &Rc<PickSession>, p: &Palette, windo
     let name_row = h_flex()
         .w_full()
         .h(px(36.))
+        .flex_none()
         .px_2()
         .items_center()
         .rounded(theme::RADIUS_SM)
@@ -1387,6 +1409,7 @@ pub(crate) fn footer(ws: &mut Workspace, s: &Rc<PickSession>, p: &Palette, windo
         .child(uia_place(s, rf_win::picker_uia::PickerPart::Name));
     let action_row = h_flex()
         .w_full()
+        .flex_none()
         .gap_3()
         .items_center()
         .children(start_pin(ws, s, p, cx))
@@ -1411,10 +1434,11 @@ pub(crate) fn footer(ws: &mut Workspace, s: &Rc<PickSession>, p: &Palette, windo
         );
     v_flex()
         .w_full()
-        .flex_shrink_0()
+        .min_h_0()
         .px_4()
         .py_3()
         .gap_2p5()
+        .when(window.viewport_size().height < px(480.), |footer| footer.py_2().gap_2())
         .border_t_1()
         .border_color(p.divider)
         // over glass this strip (name field, file type, buttons) has a wash of its own, as the window's layers are thin there

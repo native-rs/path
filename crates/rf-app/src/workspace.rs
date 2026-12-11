@@ -8659,7 +8659,8 @@ impl Render for Workspace {
                             .children(filter_strip)
                             // (in the Open / Save dialog, a click in the list is the user's own pick: PickSession::touched)
                             .child(div().flex_1().min_h_0().flex().flex_col().when(self.picker.is_some(), |d| {
-                                d.overflow_hidden().capture_any_mouse_down(cx.listener(|this, _: &MouseDownEvent, _, _| {
+                                // Keep the column header and at least one file row available in the smallest dialog.
+                                d.min_h(px(84.)).overflow_hidden().capture_any_mouse_down(cx.listener(|this, _: &MouseDownEvent, _, _| {
                                     if let Some(s) = this.picker() {
                                         s.touched.set(true);
                                     }
