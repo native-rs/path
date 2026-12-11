@@ -27,13 +27,27 @@ use windows::{
 
 const CACHE_LIMIT: usize = 384;
 const REQUEST_LIMIT: usize = 64;
-const LIST_ICON_PIXELS: u32 = 48;
+const DEFAULT_ICON_PIXELS: u32 = 48;
 const E_PENDING: HRESULT = HRESULT(0x8000_000a_u32 as i32);
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum IconSize {
+    List(u32),
+    Grid(u32),
+}
+
+impl IconSize {
+    fn pixels(self) -> u32 {
+        match self {
+            Self::List(pixels) | Self::Grid(pixels) => pixels,
+        }
+    }
+}
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub enum IconKey {
-    Location(PathBuf, u32),
-    FileType(String, u32),
+    Location(PathBuf, IconSize),
+    FileType(String, IconSize),
     Thumbnail {
         path: PathBuf,
         modified: Option<SystemTime>,
@@ -45,14 +59,14 @@ pub enum IconKey {
 
 impl IconKey {
     pub fn location(path: PathBuf) -> Self {
-        Self::Location(path, LIST_ICON_PIXELS)
+        Self::Location(path, IconSize::List(DEFAULT_ICON_PIXELS))
     }
 
-    pub fn file(path: &Path, directory: bool) -> Self {
-        Self::file_at(path, directory, LIST_ICON_PIXELS)
+    pub fn file(path: &Path, directory: bool, pixels: u32) -> Self {
+        Self::file_at(path, directory, IconSize::List(pixels.clamp(12, 192)))
     }
 
-    fn file_at(path: &Path, directory: bool, pixels: u32) -> Self {
+    fn file_at(path: &Path, directory: bool, size: IconSize) -> Self {
         let extension = path
             .extension()
             .and_then(|ext| ext.to_str())
@@ -74,9 +88,9 @@ impl IconKey {
                     | "website"
             )
         {
-            Self::Location(path.to_owned(), pixels)
+            Self::Location(path.to_owned(), size)
         } else {
-            Self::FileType(extension, pixels)
+            Self::FileType(extension, size)
         }
     }
 }
@@ -117,8 +131,8 @@ impl ImagePool {
                             folder: false,
                             ..
                         } => load_thumbnail(&path, *pixels),
-                        IconKey::Location(_, pixels) | IconKey::FileType(_, pixels) => {
-                            load_icon(&path, *pixels)
+                        IconKey::Location(_, size) | IconKey::FileType(_, size) => {
+                            load_icon(&path, size.pixels())
                         }
                     };
                     if send.send_blocking((key, image)).is_err() {
@@ -187,7 +201,7 @@ impl ShellIcons {
     pub fn grid_icon(&self, path: &Path, folder: bool, pixels: u32) -> Option<Icon> {
         let pixels = pixels.clamp(64, 192);
         self.grid
-            .image(IconKey::file_at(path, folder, pixels), path)
+            .image(IconKey::file_at(path, folder, IconSize::Grid(pixels)), path)
     }
 
     pub fn thumbnail(
@@ -246,9 +260,7 @@ impl ShellIcons {
     pub fn receive(&mut self, response: Response) {
         match response.0 {
             IconKey::Thumbnail { .. } => self.grid.receive(response),
-            IconKey::Location(_, pixels) | IconKey::FileType(_, pixels)
-                if pixels > LIST_ICON_PIXELS =>
-            {
+            IconKey::Location(_, IconSize::Grid(_)) | IconKey::FileType(_, IconSize::Grid(_)) => {
                 self.grid.receive(response)
             }
             _ => self.icons.receive(response),
@@ -257,14 +269,14 @@ impl ShellIcons {
 }
 
 pub fn load_icon(path: &Path, pixels: u32) -> Option<Icon> {
-    if pixels == LIST_ICON_PIXELS {
-        return load_shell_drawing(path, pixels, pixels, SIIGBF_ICONONLY, false);
-    }
-    let standard_sizes = [48, 64, 96, 128, 256];
+    let standard_sizes = [16, 20, 24, 32, 40, 48, 64, 96, 128, 256];
     let request = standard_sizes
         .into_iter()
         .find(|&size| size >= pixels)
         .unwrap_or(256);
+    if request <= DEFAULT_ICON_PIXELS {
+        return load_shell_drawing(path, request, pixels, SIIGBF_ICONONLY, false);
+    }
     load_shell_drawing(
         path,
         request,

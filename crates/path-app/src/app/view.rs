@@ -366,7 +366,7 @@ impl Render for PathWindow {
                                     .w(inspector_width)
                                     .h_full()
                                     .flex_shrink_0()
-                                    .child(self.inspector(cx)),
+                                    .child(self.inspector(window, cx)),
                             )
                     })
                     .when(compact_preview && self.compact_preview_open, |layout| {
@@ -392,7 +392,7 @@ impl Render for PathWindow {
                                     .w(px(250.))
                                     .border_l_1()
                                     .border_color(gpui_rgb(theme.tokens.colors.rule))
-                                    .child(self.inspector(cx)),
+                                    .child(self.inspector(window, cx)),
                             )
                     }),
             )
@@ -1883,8 +1883,14 @@ impl PathWindow {
                     .filter(|_| local && thumbnail.is_none())
                     .and_then(|pixels| self.shell_icons.grid_icon(&path, is_directory, pixels));
                 let image = if local && thumbnail.is_none() && grid_icon.is_none() {
+                    let size = if grid.is_some() {
+                        48.
+                    } else {
+                        self.density.icon_size()
+                    };
+                    let pixels = (size * window.scale_factor()).ceil() as u32;
                     self.shell_icons
-                        .image(IconKey::file(&path, is_directory), &path)
+                        .image(IconKey::file(&path, is_directory, pixels), &path)
                 } else {
                     None
                 };
@@ -2204,7 +2210,7 @@ impl PathWindow {
             )
     }
 
-    fn inspector(&self, _: &Context<Self>) -> Stateful<Div> {
+    fn inspector(&self, window: &Window, _: &Context<Self>) -> Stateful<Div> {
         let theme = self.theme;
         let panel = div()
             .id("inspector")
@@ -2225,10 +2231,11 @@ impl PathWindow {
         };
         let (icon, tone, kind) = file_visual(entry);
         let path = self.path().join(&entry.name);
+        let pixels = (20. * window.scale_factor()).ceil() as u32;
         let image = (!entry.is_cloud_placeholder())
             .then(|| {
                 self.shell_icons
-                    .image(IconKey::file(&path, entry.is_dir()), &path)
+                    .image(IconKey::file(&path, entry.is_dir(), pixels), &path)
             })
             .flatten();
         panel

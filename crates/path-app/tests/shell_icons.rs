@@ -10,13 +10,29 @@ use std::path::Path;
 
 #[test]
 fn ordinary_extensions_share_an_icon_but_shortcuts_and_places_do_not() {
-    let key = |name| IconKey::file(Path::new(name), false);
+    let key = |name| IconKey::file(Path::new(name), false, 16);
     assert_eq!(key("Notes.TXT"), key("Readme.txt"));
     assert_ne!(key("Path.lnk"), key("Archive.lnk"));
     assert_ne!(
-        IconKey::file(Path::new("One"), true),
-        IconKey::file(Path::new("Two"), true)
+        IconKey::file(Path::new("One"), true, 16),
+        IconKey::file(Path::new("Two"), true, 16)
     );
+}
+
+#[test]
+fn list_icons_follow_the_requested_size_instead_of_sharing_a_blurred_raster() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("Заметки.txt");
+    std::fs::write(&file, "Path").unwrap();
+    assert_ne!(
+        IconKey::file(&file, false, 16),
+        IconKey::file(&file, false, 24)
+    );
+    for pixels in [16, 20, 24, 32] {
+        let icon = load_icon(&file, pixels).expect("native icon for the list");
+        let size = icon.size(0);
+        assert_eq!(size.width.0.max(size.height.0), pixels as i32);
+    }
 }
 
 #[test]
