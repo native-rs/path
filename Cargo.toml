@@ -1,0 +1,22 @@
+[workspace]
+resolver = "3"
+members = ["crates/path-app"]
+exclude = ["vendor/native-sdk", "vendor/native-bridge"]
+
+[workspace.package]
+version = "0.3.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+publish = false
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true
+
+[profile.fast]
+inherits = "release"
+lto = false
+codegen-units = 16
+

@@ -1,0 +1,40 @@
+[package]
+name = "path-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "Path"
+path = "src/main.rs"
+
+[dependencies]
+native-bridge = { path = "../../vendor/native-bridge", version = "=0.1.0" }
+native-config = { path = "../../vendor/native-sdk/crates/native-config", version = "=0.1.0" }
+native-fs = { path = "../../vendor/native-sdk/crates/native-fs", version = "=0.1.0" }
+native-ui = { path = "../../vendor/native-sdk/crates/native-ui", version = "=0.1.0", features = ["gpui", "inter"] }
+gpui = "=0.3.0"
+gpui_platform = "=0.3.0"
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "webp"] }
+raw-window-handle = "0.6"
+async-channel = "2"
+chrono = "0.4"
+dirs = "6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tempfile = "3"
+ureq = "3.5"
+unicode-segmentation = "1"
+windows = { version = "0.62", features = [
+  "Win32_Foundation", "Win32_Globalization", "Win32_Security",
+  "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Com",
+  "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_Registry",
+  "Win32_System_Threading", "Win32_System_Pipes", "Win32_System_RemoteDesktop",
+  "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging"
+] }
+
+[build-dependencies]
+embed-resource = "3"
