@@ -122,21 +122,23 @@ pub fn indexes(dir: &Path, names: Vec<String>, cancel: Arc<AtomicBool>) -> Vec<(
 
 /// The overlay picture `index` (from [`indexes`]) at about `px` pixels: the system image list's size at or above it.
 pub fn picture(index: i32, px: u32) -> Option<Bgra> {
+    on_worker(move || system_image(index, px)).flatten()
+}
+
+/// Reads an icon from the system image list on the caller's COM worker.
+pub(crate) fn system_image(index: i32, px: u32) -> Option<Bgra> {
     let list = match px {
         0..=16 => SHIL_SMALL,
         17..=32 => SHIL_LARGE,
         33..=48 => SHIL_EXTRALARGE,
         _ => SHIL_JUMBO,
     };
-    on_worker(move || {
-        // SAFETY: the image list is the process's system one; the icon it hands out is ours to destroy.
-        unsafe {
-            let il: IImageList = SHGetImageList(list as i32).ok()?;
-            let icon = il.GetIcon(index, ILD_TRANSPARENT.0).ok()?;
-            let b = crate::dock::icons::hicon_to_bgra(icon);
-            let _ = DestroyIcon(icon);
-            b
-        }
-    })
-    .flatten()
+    // SAFETY: the image list is the process's system one; the icon it hands out is ours to destroy.
+    unsafe {
+        let il: IImageList = SHGetImageList(list as i32).ok()?;
+        let icon = il.GetIcon(index, ILD_TRANSPARENT.0).ok()?;
+        let b = crate::dock::icons::hicon_to_bgra(icon);
+        let _ = DestroyIcon(icon);
+        b
+    }
 }

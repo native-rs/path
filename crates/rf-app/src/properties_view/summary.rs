@@ -5,7 +5,7 @@ use gpui_kit::*;
 use rf_core::desktop::virtuals::VirtualKind;
 use rf_core::format;
 use rf_win::recycle::RecycleItem;
-use rf_win::shellfolder::ShellChild;
+use rf_win::shellfolder::{NetworkKind, ShellChild};
 
 use super::{OPEN, card, fit_size, open_window_for, row};
 use crate::image_cache::ImageCache;
@@ -16,6 +16,7 @@ struct Item {
     key: String,
     name: String,
     folder: bool,
+    network_kind: Option<NetworkKind>,
     size: Option<u64>,
     location: Option<String>,
     created: Option<i64>,
@@ -28,6 +29,7 @@ pub(crate) fn open_recycled(items: Vec<RecycleItem>, cx: &mut App) {
         key: format!("bin:{}:{}:{}:{}", item.parsing_path, item.original_location, item.name, item.deleted_ms),
         name: item.name,
         folder: item.is_dir,
+        network_kind: None,
         size: (!item.is_dir || item.size != 0).then_some(item.size),
         location: (!item.original_location.is_empty()).then_some(item.original_location),
         created: None,
@@ -64,6 +66,7 @@ pub(crate) fn open_shell(
             key: format!("shell:{folder_parsing}"),
             name: folder_name,
             folder: true,
+            network_kind: None,
             size: None,
             location: None,
             created: None,
@@ -75,6 +78,7 @@ pub(crate) fn open_shell(
             key: format!("shell:{}", item.parsing),
             name: item.name,
             folder: item.is_folder,
+            network_kind: item.network_kind,
             size: item.size,
             location: item.fs_path.as_deref().and_then(std::path::Path::parent)
                 .map(|path| path.display().to_string()).or_else(|| Some(folder_name.clone())),
@@ -214,8 +218,11 @@ impl Summary {
     fn from_items(items: &[Item]) -> Self {
         match items {
             [item] => {
-                let kind = if item.folder { t!("Klasör") } else { t!("Dosya") };
-                let icon = if item.folder { L::Folder } else { L::File };
+                let (kind, icon) = match item.network_kind {
+                    Some(kind) => (kind.label_ru(), crate::icons::network_icon(kind)),
+                    None if item.folder => (t!("Klasör"), L::Folder),
+                    None => (t!("Dosya"), L::File),
+                };
                 let mut rows = vec![(t!("Tür"), kind.to_owned())];
                 if let Some(location) = item.location.as_ref().filter(|location| !location.is_empty()) {
                     let label = if item.deleted.is_some() || item.key.starts_with("bin:") {
@@ -241,8 +248,13 @@ impl Summary {
             }
             many => {
                 let name = crate::i18n::items(many.len());
-                let folders = many.iter().filter(|item| item.folder).count();
-                let mut rows = vec![(t!("Dosyalar"), (many.len() - folders).to_string()), (t!("Klasörler"), folders.to_string())];
+                let network = many.iter().all(|item| item.network_kind.is_some());
+                let mut rows = if network {
+                    vec![("Сетевые устройства", many.len().to_string())]
+                } else {
+                    let folders = many.iter().filter(|item| item.folder).count();
+                    vec![(t!("Dosyalar"), (many.len() - folders).to_string()), (t!("Klasörler"), folders.to_string())]
+                };
                 if let Some(size) = many.iter().try_fold(0_u64, |sum, item| sum.checked_add(item.size?)) {
                     rows.push((t!("Boyut"), format::size(size)));
                 }
@@ -251,7 +263,7 @@ impl Summary {
                 {
                     rows.push((t!("Konum"), location.clone()));
                 }
-                Self { name, icon: L::Files, rows }
+                Self { name, icon: if network { L::Network } else { L::Files }, rows }
             }
         }
     }

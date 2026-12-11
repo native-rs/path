@@ -4,6 +4,25 @@
 use crate::t;
 use gpui_kit::assets::IconName as L;
 use rf_core::Entry;
+use rf_win::shellfolder::NetworkKind;
+
+pub fn network_icon(kind: NetworkKind) -> L {
+    match kind {
+        NetworkKind::Computer => L::Monitor,
+        NetworkKind::Printer | NetworkKind::Multifunction => L::Printer,
+        NetworkKind::Scanner => L::ScanEye,
+        NetworkKind::Device => L::Network,
+    }
+}
+
+pub fn network_list_label(kind: NetworkKind) -> &'static str {
+    match kind {
+        NetworkKind::Computer => "Компьютер",
+        NetworkKind::Multifunction => "МФУ",
+        NetworkKind::Device => "Устройство",
+        _ => kind.label_ru(),
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Category {

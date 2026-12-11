@@ -149,9 +149,7 @@ pub(crate) const ITEM_TIP_DELAY: std::time::Duration = std::time::Duration::from
 /// title and supporting text at about 320 wide is what Material calls a rich tooltip; the rest is ordinary table typography.
 pub(crate) fn item_tip_card(
     entry: &Entry,
-    path: Option<&PathBuf>,
-    folder_size: Option<String>,
-    media: &[(&'static str, String)],
+    rows: Vec<(&'static str, String)>,
     git: Option<rf_win::git::FileState>,
     p: &Palette,
 ) -> AnyElement {
@@ -160,9 +158,9 @@ pub(crate) fn item_tip_card(
         .gap_2()
         .child(div().mt(px(6.)).size(px(8.)).flex_shrink_0().rounded_full().bg(theme::kind_color(icons::category(entry), p.dark)))
         .child(div().flex_1().min_w_0().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(entry.shown().to_string()));
-    let Some(path) = path else {
+    if rows.is_empty() && git.is_none() {
         return title.into_any_element();
-    };
+    }
     let line = |label: SharedString, value: AnyElement| {
         h_flex()
             .items_start()
@@ -171,7 +169,7 @@ pub(crate) fn item_tip_card(
             .child(div().flex_1().min_w_0().text_color(p.text_secondary).child(value))
     };
     let mut table = v_flex().gap(px(4.)).text_xs().line_height(px(16.));
-    for (label, value) in crate::preview::item_property_rows(path, entry, folder_size, media) {
+    for (label, value) in rows {
         table = table.child(line(label.into(), div().child(value).into_any_element()));
     }
     if let Some(state) = git {
@@ -444,13 +442,6 @@ pub enum FolderEvent {
     StartSearch(String),
 }
 
-/// What a screen reader says after an item's name: what it is, its size and when it changed ("JPEG image, 2.1 MB, 3/12/2026").
-/// `dir_size` is a folder's measured size, when there is one; a folder with none says nothing of size.
-fn a11y_item_description(e: &rf_core::Entry, dir_size: Option<&str>) -> String {
-    let size = if e.is_dir() { dir_size.map(str::to_string) } else { Some(format::size(e.size)) };
-    join_description(&[Some(icons::type_label(e)), size, Some(format::datetime(e.modified_ms))])
-}
-
 /// The parts that are there and not empty, joined with commas.
 fn join_description(parts: &[Option<String>]) -> String {
     parts.iter().flatten().filter(|s| !s.is_empty()).map(String::as_str).collect::<Vec<_>>().join(", ")
@@ -589,7 +580,7 @@ fn view_from_sorted(entries: &[Entry], sorted: Arc<Vec<u32>>, filter: &Filter, s
         let keys: std::collections::HashMap<u32, (u32, String)> = v
             .iter()
             .map(|&i| match extra {
-                Some(f) if group.needs_extra() => (i, f(i)),
+                Some(f) => (i, f(i)),
                 _ => (i, group_key(group, &entries[i as usize], now)),
             })
             .collect();
@@ -876,7 +867,7 @@ pub struct FolderView {
     /// Shell folders only: what the shell knows about each entry (aligned with `entries`).
     pub(crate) shell_items: Vec<rf_win::shellfolder::ShellChild>,
     /// Parsing names of the items shown from a kept list that the listing now running has not found again (Msg::ShellKept).
-    shell_kept: std::collections::HashSet<String>,
+    shell_kept: HashMap<String, usize>,
     /// Shell folders only: the shell's name for the folder (when the location carries none).
     shell_title: Option<String>,
     /// [`Msg::ShellTrail`]: the folders above a shell folder (a phone's storage, DCIM...) for the address bar's segments.
@@ -1240,7 +1231,7 @@ impl FolderView {
             cloud_cache: Default::default(),
             parents: Vec::new(),
             shell_items: Vec::new(),
-            shell_kept: std::collections::HashSet::new(),
+            shell_kept: HashMap::new(),
             shell_title: None,
             shell_trail: Vec::new(),
             search_stage: None,
@@ -1705,7 +1696,7 @@ impl FolderView {
                     // as a Details row (see `render_rows`)
                     .role(Role::ListBoxOption)
                     .aria_label(crate::rtl::display_text(&self.row_label(e, ext, self.renamed.as_ref())))
-                    .aria_description(a11y_item_description(e, None))
+                    .aria_description(self.a11y_item_description(ei, e, None))
                     .aria_selected(selected)
                     .when(self.cursor == Some(vi), |d| d.aria_active_descendant())
                     .w_full()
@@ -2872,17 +2863,19 @@ impl FolderView {
                 }
                 Msg::Shell(es, items) => {
                     for (e, item) in es.into_iter().zip(items) {
-                        // (already shown from the kept list: now it is found again)
-                        if self.shell_kept.remove(&item.parsing) {
-                            continue;
+                        if let Some(index) = self.shell_kept.remove(&item.parsing) {
+                            self.entries[index] = e;
+                            self.shell_items[index] = item;
+                        } else {
+                            self.entries.push(e);
+                            self.shell_items.push(item);
                         }
-                        self.entries.push(e);
-                        self.shell_items.push(item);
                     }
                     self.entries_gen += 1;
                 }
                 Msg::ShellKept(es, items) => {
-                    self.shell_kept.extend(items.iter().map(|c| c.parsing.clone()));
+                    let start = self.entries.len();
+                    self.shell_kept.extend(items.iter().enumerate().map(|(i, item)| (item.parsing.clone(), start + i)));
                     self.entries.extend(es);
                     self.entries_gen += 1;
                     self.shell_items.extend(items);
@@ -2898,7 +2891,21 @@ impl FolderView {
                     // what the kept list showed and the new listing did not find is gone now (not when the listing failed or stopped)
                     if r.is_ok() && !self.shell_kept.is_empty() && !self.cancel.load(Ordering::Relaxed) {
                         let gone = std::mem::take(&mut self.shell_kept);
-                        let keep: Vec<bool> = self.shell_items.iter().map(|c| !gone.contains(&c.parsing)).collect();
+                        let keep: Vec<bool> = self.shell_items.iter().map(|c| !gone.contains_key(&c.parsing)).collect();
+                        // The selection uses entry indices, which shift when a stale device goes away.
+                        let previous_selection = std::mem::take(&mut self.selected);
+                        let mut next = 0;
+                        for (old, keep) in keep.iter().copied().enumerate() {
+                            if keep {
+                                if previous_selection.contains(&(old as u32)) {
+                                    self.selected.insert(next);
+                                }
+                                next += 1;
+                            }
+                        }
+                        self.cursor = None;
+                        self.anchor = None;
+                        self.focus_walk = false;
                         let mut k = keep.iter();
                         self.shell_items.retain(|_| *k.next().unwrap_or(&true));
                         let mut k = keep.iter();
@@ -3245,8 +3252,11 @@ impl FolderView {
             let tags = self.tag_snap.clone();
             let win = self.win_tags.clone();
             let group = self.group;
+            let network = self.shell_items.first().is_some_and(|item| item.network_kind.is_some());
             let key = |i: u32| -> (u32, String) {
                 match group {
+                    GroupBy::Type if network => (0, self.item_type(i, &self.entries[i as usize])),
+                    GroupBy::Size if network => (0, "Размер недоступен".into()),
                     GroupBy::Tag => self
                         .path_of(i)
                         .and_then(|p| tags.get(&p).cloned().or_else(|| win.get(&p).map(|t| (u32::MAX - 1, t.clone()))))
@@ -3260,11 +3270,27 @@ impl FolderView {
                     ),
                 }
             };
-            let extra: Extra = if group.needs_extra() { Some(&key) } else { None };
+            let extra: Extra = if group.needs_extra() || (network && matches!(group, GroupBy::Type | GroupBy::Size)) {
+                Some(&key)
+            } else {
+                None
+            };
             match &self.sorted_cache {
                 // the same entries in the same order: only the filter or grouping changed
                 Some((sort, generation, sorted)) if *sort == self.sort && *generation == self.entries_gen && sorted.len() == self.entries.len() => {
                     view_from_sorted(&self.entries, sorted.clone(), &self.filter, self.sort, self.sort_then, self.group, extra)
+                }
+                _ if network && self.sort.key == SortKey::Type => {
+                    let mut sorted: Vec<u32> = (0..self.entries.len() as u32).collect();
+                    let by_name = SortSpec { key: SortKey::Name, dirs_first: false, files_first: false, ..self.sort };
+                    by_name.sort_indices(&self.entries, &mut sorted);
+                    // Devices' shell categories are independent from the extension of a display name.
+                    sorted.sort_by(|&a, &b| {
+                        let label = |i| self.network_kind(i).map(icons::network_list_label).unwrap_or_default();
+                        let order = rf_win::collate::compare_strs(label(a), label(b));
+                        if self.sort.dir == SortDir::Desc { order.reverse() } else { order }
+                    });
+                    view_from_sorted(&self.entries, Arc::new(sorted), &self.filter, self.sort, self.sort_then, group, extra)
                 }
                 _ => {
                     // (ranks for a sort by tag or path; None for every other key)
@@ -4783,7 +4809,7 @@ impl FolderView {
         });
         // an item of a shell folder with no file on disk (a phone's, through Windows' portable devices): the shell's own picture of it
         // by its parsing name, a photo's or a video's thumbnail as Explorer shows it (issue 1192: only the type's icon was drawn)
-        let thumb = thumb.or_else(|| {
+        let thumb = thumb.or_else(|| self.network_icon(ei, thumb_px, cx)).or_else(|| {
             if !thumbs_on || !matches!(self.location(), Location::Shell { .. }) || !matches!(cat, Category::Image | Category::Video) {
                 return None;
             }
@@ -4799,7 +4825,7 @@ impl FolderView {
         } else {
             thumb
         };
-        let is_thumb = icons::has_thumbnail(e) && !placeholder;
+        let is_thumb = self.network_kind(ei).is_none() && icons::has_thumbnail(e) && !placeholder;
         // The Photos layout draws a picture at its row's own size, not in a square box (`photo_cell`).
         if style == GridStyle::Photos && !e.is_dir() && matches!(cat, Category::Image | Category::Video) {
             return Some(self.photo_cell(vi, ei, part, thumb, is_thumb, cat, dim, g, cx));
@@ -4818,7 +4844,11 @@ impl FolderView {
                 (img(im).w(fw).h(fh).flex_shrink_0().object_fit(ObjectFit::Contain).when(is_thumb, |i| i.rounded(px(4.))).into_any_element(), visual_px, (fw, fh))
             }
             None => (
-                crate::settings::loading_icon(icons::icon_for(cat), visual_px * 0.6, theme::kind_color(cat, p.dark), e.is_dir()),
+                if let Some(kind) = self.network_kind(ei) {
+                    Icon::new(icons::network_icon(kind)).size(visual_px * 0.6).text_color(p.text_secondary).into_any_element()
+                } else {
+                    crate::settings::loading_icon(icons::icon_for(cat), visual_px * 0.6, theme::kind_color(cat, p.dark), e.is_dir())
+                },
                 visual_px * 0.6,
                 (visual_px, visual_px),
             ),
@@ -4963,18 +4993,18 @@ impl FolderView {
                 .into_any_element(),
         };
         let facts = (style == GridStyle::Cards).then(|| {
-            let mut f = vec![icons::type_label(e).to_string()];
-            if !e.is_dir() {
-                f.push(format::size(e.size));
-            } else if let Some(size) = card_dir_size.clone() {
+            let mut f = vec![self.item_type(ei, e)];
+            if let Some(size) = self.item_size(ei, e, card_dir_size.as_deref()) {
                 f.push(size);
             }
-            f.push(format::datetime(e.modified_ms));
+            if e.modified_ms > 0 {
+                f.push(format::datetime(e.modified_ms));
+            }
             f
         });
         // Settings › "Size under the name" (discussion 529): a file's size, a folder's when it is known
         let size_line = (style == GridStyle::Tiles && crate::settings::tile_size_line())
-            .then(|| if e.is_dir() { card_dir_size.clone() } else { Some(format::size(e.size)) })
+            .then(|| self.item_size(ei, e, card_dir_size.as_deref()))
             .flatten()
             .map(|s| div().w_full().text_xs().line_height(px(TILE_NAME_LINE)).text_center().text_color(p.text_tertiary).whitespace_nowrap().child(s));
         let name_text = crate::rtl::display_text(&self.row_label(e, ext_display, renamed.as_ref()));
@@ -5078,7 +5108,7 @@ impl FolderView {
                 }),
         }
         };
-        let a11y = (name_text.to_string(), a11y_item_description(e, card_dir_size.as_deref()));
+        let a11y = (name_text.to_string(), self.a11y_item_description(ei, e, card_dir_size.as_deref()));
         Some(self.finish_cell(base, vi, ei, part, g, corner_check, renaming_here, a11y, cx))
     }
 
@@ -5157,7 +5187,7 @@ impl FolderView {
         let a11y = {
             let e = &self.entries[ei as usize];
             let ext = ExtDisplay::from_settings(cx.global::<crate::settings::Settings>());
-            (crate::rtl::display_text(&self.row_label(e, ext, self.renamed.as_ref())), a11y_item_description(e, None))
+            (crate::rtl::display_text(&self.row_label(e, ext, self.renamed.as_ref())), self.a11y_item_description(ei, e, None))
         };
         self.finish_cell(base, vi, ei, part, g, corner_check, renaming_here, a11y, cx).flex_shrink_0()
     }
@@ -5448,6 +5478,7 @@ impl FolderView {
             let data = crate::hover_tip::ItemTipData {
                 entry,
                 path: path.clone(),
+                network_kind: self.network_kind(ei),
                 folder_size,
                 media,
                 git,
@@ -6386,6 +6417,37 @@ impl FolderView {
     }
 
     /// Folder containing entry `ei` (differs per entry in search results).
+    fn network_kind(&self, ei: u32) -> Option<rf_win::shellfolder::NetworkKind> {
+        self.shell_items.get(ei as usize)?.network_kind
+    }
+
+    fn network_icon(&self, ei: u32, size: u32, cx: &mut Context<Self>) -> Option<Arc<RenderImage>> {
+        let item = self.shell_items.get(ei as usize)?;
+        item.network_kind?;
+        self.images.update(cx, |cache, cx| cache.namespace_icon_ui(&item.parsing, size, cx))
+    }
+
+    fn item_type(&self, ei: u32, entry: &Entry) -> String {
+        self.network_kind(ei).map_or_else(|| icons::type_label(entry), |kind| icons::network_list_label(kind).into())
+    }
+
+    fn item_size(&self, ei: u32, entry: &Entry, dir_size: Option<&str>) -> Option<String> {
+        if self.network_kind(ei).is_some() {
+            None
+        } else if entry.is_dir() {
+            dir_size.map(str::to_owned)
+        } else if let Some(item) = self.shell_items.get(ei as usize) {
+            item.size.map(format::size)
+        } else {
+            Some(format::size(entry.size))
+        }
+    }
+
+    fn a11y_item_description(&self, ei: u32, entry: &Entry, dir_size: Option<&str>) -> String {
+        let kind = self.network_kind(ei).map_or_else(|| icons::type_label(entry), |kind| kind.label_ru().into());
+        join_description(&[Some(kind), self.item_size(ei, entry, dir_size), Some(format::datetime(entry.modified_ms))])
+    }
+
     pub(crate) fn parent_of(&self, ei: u32) -> Option<&std::path::Path> {
         if matches!(self.location(), Location::Shell { .. }) {
             return self.shell_items.get(ei as usize)?.fs_path.as_deref()?.parent();
@@ -7714,7 +7776,8 @@ impl FolderView {
             let shell_icon = self
                 .parent_of(ei)
                 .map(|d| d.to_path_buf())
-                .and_then(|d| self.images.update(cx, |c, cx| c.icon(&d, e, cx)));
+                .and_then(|d| self.images.update(cx, |c, cx| c.icon(&d, e, cx)))
+                .or_else(|| self.network_icon(ei, 16, cx));
             let overlay = self.overlay_of(ei, px(16.), cx);
             let e = &self.entries[ei as usize];
             let git_state = self.git.as_ref().and_then(|g| rf_win::git::state_for_child(g, self.parent_of(ei)?, &e.name));
@@ -7916,7 +7979,7 @@ impl FolderView {
                 // (A DataGrid would read every cell of the row on every move; the columns are only a layout of the same item.)
                 .role(Role::ListBoxOption)
                 .aria_label(name.clone())
-                .aria_description(a11y_item_description(e, dir_size.as_deref()))
+                .aria_description(self.a11y_item_description(ei, e, dir_size.as_deref()))
                 .aria_selected(selected)
                 .when(is_cursor, |d| d.aria_active_descendant())
                 .group("rowgrp")
@@ -7972,6 +8035,8 @@ impl FolderView {
                         .child(div().flex_shrink_0().on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, _| this.icon_hit = true)).child(download_marked(link_marked(
                             faded(match &shell_icon {
                                 Some(im) => img(im.clone()).size(px(16.)).flex_shrink_0().into_any_element(),
+                                None if let Some(kind) = self.network_kind(ei) =>
+                                    Icon::new(icons::network_icon(kind)).size(px(16.)).text_color(p.text_secondary).into_any_element(),
                                 None => crate::settings::loading_icon(icons::icon_for(cat), px(16.), theme::kind_color(cat, p.dark), e.is_dir()),
                             }, dim, px(16.)),
                             px(16.),
@@ -8035,7 +8100,7 @@ impl FolderView {
                         .overflow_hidden()
                         .text_ellipsis()
                         .child(Self::held_text(
-                            if search_mode { self.parent_of(ei).map(|d| d.to_string_lossy().into_owned()).unwrap_or_default() } else { icons::type_label(e) },
+                            if search_mode { self.parent_of(ei).map(|d| d.to_string_lossy().into_owned()).unwrap_or_default() } else { self.item_type(ei, e) },
                             cx,
                         ))
                         .into_any_element(),
@@ -8067,7 +8132,7 @@ impl FolderView {
                                 ),
                         ),
                         None => {
-                            let text = if !e.is_dir() { format::size(e.size) } else { dir_size.clone().unwrap_or_default() };
+                            let text = self.item_size(ei, e, dir_size.as_deref()).unwrap_or_default();
                             cell.text_color(p.text_secondary).text_ellipsis().child(Self::held_text(text, cx))
                         }
                     };
@@ -9336,7 +9401,7 @@ mod tile_tests {
         assert_eq!(typing_starts_search(true, true, false, true, true), None);
         assert_eq!(typing_starts_search(true, true, false, false, false), None);
 
-        let mtp_item = ShellChild { name: "IMG_1.jpg".into(), parsing: "::{x}\\1".into(), is_folder: false, fs_path: None, size: Some(1), modified_ms: Some(1), created_ms: None };
+        let mtp_item = ShellChild { name: "IMG_1.jpg".into(), parsing: "::{x}\\1".into(), is_folder: false, fs_path: None, size: Some(1), modified_ms: Some(1), created_ms: None, network_kind: None };
         assert!(!shell_items_have_paths(&[]));
         assert!(!shell_items_have_paths(std::slice::from_ref(&mtp_item)));
         let disk_backed = ShellChild { fs_path: Some(PathBuf::from(r"C:\Users\me\Pictures\IMG_1.jpg")), ..mtp_item.clone() };
@@ -10973,12 +11038,14 @@ impl FolderView {
     /// The shown items of the selected items' types become the selection: the same extensions (in any case), and the folders when
     /// a folder is selected (discussion 906: "selecting the files of the same type").
     pub(crate) fn select_same_type(&mut self, cx: &mut Context<Self>) {
-        let key = |e: &rf_core::entry::Entry| same_type_key(&e.name, e.is_dir());
-        let kinds: HashSet<Option<String>> = self.selected.iter().filter_map(|&i| self.entries.get(i as usize)).map(key).collect();
+        let key = |i: u32| self.entries.get(i as usize).map(|e| {
+            self.network_kind(i).map(|kind| kind.label_ru().to_owned()).or_else(|| same_type_key(&e.name, e.is_dir()))
+        });
+        let kinds: HashSet<Option<String>> = self.selected.iter().filter_map(|&i| key(i)).collect();
         if kinds.is_empty() {
             return;
         }
-        self.selected = self.visible.iter().copied().filter(|&i| self.entries.get(i as usize).is_some_and(|e| kinds.contains(&key(e)))).collect();
+        self.selected = self.visible.iter().copied().filter(|&i| key(i).is_some_and(|k| kinds.contains(&k))).collect();
         self.focus_walk = false;
         cx.notify();
     }

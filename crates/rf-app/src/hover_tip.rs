@@ -207,6 +207,7 @@ pub type ItemTipKey = (isize, String);
 pub struct ItemTipData {
     pub entry: Entry,
     pub path: Option<PathBuf>,
+    pub network_kind: Option<rf_win::shellfolder::NetworkKind>,
     pub folder_size: Option<String>,
     pub media: Vec<(&'static str, String)>,
     pub git: Option<FileState>,
@@ -215,6 +216,18 @@ pub struct ItemTipData {
     pub scale: f32,
     pub work: Rect,
     pub display: Option<DisplayId>,
+}
+
+impl ItemTipData {
+    fn rows(&self) -> Vec<(&'static str, String)> {
+        if let Some(kind) = self.network_kind {
+            vec![(crate::t!("Tür"), kind.label_ru().to_owned())]
+        } else if let Some(path) = self.path.as_ref() {
+            crate::preview::item_property_rows(path, &self.entry, self.folder_size.clone(), &self.media)
+        } else {
+            Vec::new()
+        }
+    }
 }
 
 struct Made {
@@ -439,10 +452,7 @@ fn show_now(key: ItemTipKey, is_swap: bool, cx: &mut App) {
         dismiss(cx);
         return;
     };
-    let rows = match data.path.as_ref() {
-        Some(p) => crate::preview::item_property_rows(p, &data.entry, data.folder_size.clone(), &data.media),
-        None => Vec::new(),
-    };
+    let rows = data.rows();
     let size_logical = estimate_card_size(data.entry.shown(), &rows, data.git.is_some());
     let (scale, work) = (data.scale, data.work);
     let generation = {
@@ -590,7 +600,7 @@ impl Render for HoverTipView {
             return div().size_full().into_any_element();
         };
         let p = Palette::for_window(window);
-        let card = crate::folder_view::item_tip_card(&d.entry, d.path.as_ref(), d.folder_size.clone(), &d.media, d.git, &p);
+        let card = crate::folder_view::item_tip_card(&d.entry, d.rows(), d.git, &p);
         let probe = self.probe.clone();
         let generation = self.generation;
         // The fixed width (window width minus padding and border) makes the measured height the one the final window gets,

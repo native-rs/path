@@ -12,14 +12,14 @@ use windows::Win32::Foundation::FILETIME;
 use windows::Win32::Storage::EnhancedStorage::{PKEY_DateCreated, PKEY_DateModified, PKEY_Size};
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::SystemServices::{SFGAO_FILESYSTEM, SFGAO_FLAGS, SFGAO_FOLDER, SFGAO_STREAM};
-use windows::Win32::UI::Shell::Common::ITEMIDLIST;
+use windows::Win32::UI::Shell::Common::{ITEMIDLIST, SHELLDETAILS};
 use windows::Win32::UI::Shell::{
-    BHID_EnumItems, IEnumShellItems, IShellItem, IShellItem2, SEE_MASK_FLAG_NO_UI, SEE_MASK_IDLIST, SEE_MASK_NOASYNC,
-    SHCreateItemFromParsingName, SHELLEXECUTEINFOW, SHParseDisplayName,
-    ShellExecuteExW, SIGDN, SIGDN_DESKTOPABSOLUTEPARSING, SIGDN_FILESYSPATH, SIGDN_NORMALDISPLAY,
+    BHID_EnumItems, BHID_SFObject, IEnumShellItems, ILFindLastID, IShellFolder2, IShellItem, IShellItem2, SEE_MASK_FLAG_NO_UI,
+    SEE_MASK_IDLIST, SEE_MASK_NOASYNC, SHCreateItemFromParsingName, SHELLEXECUTEINFOW, SHGetIDListFromObject,
+    SHParseDisplayName, ShellExecuteExW, SIGDN, SIGDN_DESKTOPABSOLUTEPARSING, SIGDN_FILESYSPATH, SIGDN_NORMALDISPLAY, StrRetToStrW,
 };
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-use windows::core::{Interface, PCWSTR};
+use windows::core::{Interface, PCWSTR, PWSTR};
 
 use crate::shell::ensure_com;
 
@@ -27,6 +27,47 @@ use crate::shell::ensure_com;
 pub const THIS_PC: &str = "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
 /// Windows' Network folder: the computers and devices found on the local network (issue 468).
 pub const NETWORK: &str = "::{F02C1A0D-BE21-4350-88B0-7367FC96EF3C}";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NetworkKind {
+    Computer,
+    Printer,
+    Multifunction,
+    Scanner,
+    Device,
+}
+
+impl NetworkKind {
+    fn from_category(category: &str, parsing: &str) -> Self {
+        if crate::network::server_root(Path::new(parsing)).is_some() {
+            return Self::Computer;
+        }
+        let category = category.to_lowercase();
+        let categories = category.split(';').map(str::trim);
+        let has = |names: &[&str]| categories.clone().any(|part| names.contains(&part));
+        if has(&["компьютер", "компьютеры", "computer", "computers"]) {
+            Self::Computer
+        } else if has(&["многофункциональные устройства", "multifunction devices", "multifunction device"]) {
+            Self::Multifunction
+        } else if has(&["принтеры", "printers", "printer"]) {
+            Self::Printer
+        } else if has(&["сканеры", "scanners", "scanner"]) {
+            Self::Scanner
+        } else {
+            Self::Device
+        }
+    }
+
+    pub fn label_ru(self) -> &'static str {
+        match self {
+            Self::Computer => "Сетевой компьютер",
+            Self::Printer => "Принтер",
+            Self::Multifunction => "Многофункциональное устройство",
+            Self::Scanner => "Сканер",
+            Self::Device => "Сетевое устройство",
+        }
+    }
+}
 
 /// One child of a shell folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,6 +84,7 @@ pub struct ShellChild {
     /// Unix time in milliseconds.
     pub modified_ms: Option<i64>,
     pub created_ms: Option<i64>,
+    pub network_kind: Option<NetworkKind>,
 }
 
 /// A resolved shell folder.
@@ -147,14 +189,31 @@ fn leads_to(name: &str, target: &str) -> bool {
     t == n || t.strip_prefix(&n).is_some_and(|rest| rest.starts_with('\\'))
 }
 
-fn child_of(item: &IShellItem) -> Option<ShellChild> {
+fn network_category(folder: &IShellFolder2, item: &IShellItem) -> Option<String> {
+    unsafe {
+        let absolute = crate::dnd::Pidl(SHGetIDListFromObject(item).ok()?);
+        let relative = ILFindLastID(absolute.0);
+        // Column 1 is Category in the Windows Network folder.
+        let mut details = SHELLDETAILS::default();
+        folder.GetDetailsOf(relative, 1, &mut details).ok()?;
+        // SHELLDETAILS is packed.
+        let mut value = details.str;
+        let mut text = PWSTR::null();
+        StrRetToStrW(&mut value, Some(relative), &mut text).ok()?;
+        let category = text.to_string().ok();
+        CoTaskMemFree(Some(text.0.cast()));
+        category
+    }
+}
+
+fn child_of(item: &IShellItem, network_folder: Option<&IShellFolder2>, network: bool) -> Option<ShellChild> {
     let parsing = display(item, SIGDN_DESKTOPABSOLUTEPARSING)?;
     let name = display(item, SIGDN_NORMALDISPLAY).unwrap_or_else(|| parsing.clone());
     let a = attrs(item, SFGAO_FOLDER | SFGAO_FILESYSTEM | SFGAO_STREAM);
     let is_folder = a.contains(SFGAO_FOLDER) && !a.contains(SFGAO_STREAM);
     let fs_path = a.contains(SFGAO_FILESYSTEM).then(|| display(item, SIGDN_FILESYSPATH)).flatten().map(PathBuf::from);
     let (mut size, mut modified_ms, mut created_ms) = (None, None, None);
-    if let Ok(i2) = item.cast::<IShellItem2>() {
+    if !network && let Ok(i2) = item.cast::<IShellItem2>() {
         if !is_folder {
             size = unsafe { i2.GetUInt64(&PKEY_Size).ok() };
         }
@@ -162,13 +221,19 @@ fn child_of(item: &IShellItem) -> Option<ShellChild> {
         // devices and shell folders that report a creation time fill Date created for sorting and grouping (issue 1084)
         created_ms = unsafe { i2.GetFileTime(&PKEY_DateCreated).ok() }.map(filetime_ms).filter(|&m| m > 0);
     }
-    Some(ShellChild { name, parsing, is_folder, fs_path, size, modified_ms, created_ms })
+    let network_kind = network.then(|| {
+        let category = network_folder.and_then(|folder| network_category(folder, item)).unwrap_or_default();
+        NetworkKind::from_category(&category, &parsing)
+    });
+    Some(ShellChild { name, parsing, is_folder, fs_path, size, modified_ms, created_ms, network_kind })
 }
 
-fn enumerate(item: &IShellItem, per_batch: usize, cancel: &dyn Fn() -> bool, on_batch: &mut dyn FnMut(Vec<ShellChild>)) -> anyhow::Result<usize> {
+fn enumerate(item: &IShellItem, network: bool, cancel: &dyn Fn() -> bool, on_batch: &mut dyn FnMut(Vec<ShellChild>)) -> anyhow::Result<usize> {
     let en: IEnumShellItems = unsafe { item.BindToHandler(None, &BHID_EnumItems)? };
+    let network_folder: Option<IShellFolder2> = network.then(|| unsafe { item.BindToHandler(None, &BHID_SFObject).ok() }).flatten();
     let mut total = 0;
-    let per_batch = per_batch.clamp(1, 32);
+    // Network discovery can take seconds per device, so publish devices as they arrive.
+    let per_batch = if network { 1 } else { 32 };
     loop {
         if cancel() {
             break;
@@ -180,7 +245,8 @@ fn enumerate(item: &IShellItem, per_batch: usize, cancel: &dyn Fn() -> bool, on_
         if got == 0 {
             break;
         }
-        let batch: Vec<ShellChild> = buf.iter().take(got as usize).flatten().filter_map(child_of).collect();
+        let batch: Vec<_> = buf.iter().take(got as usize).flatten()
+            .filter_map(|child| child_of(child, network_folder.as_ref(), network)).collect();
         total += batch.len();
         if !batch.is_empty() {
             on_batch(batch);
@@ -198,10 +264,8 @@ fn enumerate(item: &IShellItem, per_batch: usize, cancel: &dyn Fn() -> bool, on_
 pub fn list(parsing: &str, cancel: &dyn Fn() -> bool, on_batch: &mut dyn FnMut(Vec<ShellChild>)) -> anyhow::Result<usize> {
     // (which of the two steps failed goes to the log: a report's screenshot shows only the shell's message, issue 49)
     let item = bind(parsing).inspect_err(|e| log::warn!("shell folder: could not open {parsing}: {e:#}"))?;
-    // Windows' Network folder finds computers one by one, seconds apart: each is handed on as it comes, not 32 at a time (issue 468:
-    // "In Windows Explorer, computers appear progressively as they are discovered")
-    let per_batch = if parsing.eq_ignore_ascii_case(NETWORK) { 1 } else { 32 };
-    enumerate(&item, per_batch, cancel, on_batch).inspect_err(|e| log::warn!("shell folder: could not list {parsing}: {e:#}"))
+    enumerate(&item, parsing.eq_ignore_ascii_case(NETWORK), cancel, on_batch)
+        .inspect_err(|e| log::warn!("shell folder: could not list {parsing}: {e:#}"))
 }
 
 /// The children of a folder as one line each (`folder flag \t parsing name \t name`), to keep the last list of a slow folder between
@@ -222,7 +286,8 @@ pub fn from_lines(text: &str) -> Vec<ShellChild> {
             let folder = parts.next()? == "1";
             let parsing = parts.next().filter(|p| !p.is_empty())?.to_string();
             let name = parts.next()?.to_string();
-            Some(ShellChild { name, parsing, is_folder: folder, fs_path: None, size: None, modified_ms: None, created_ms: None })
+            let network_kind = Some(NetworkKind::from_category("", &parsing));
+            Some(ShellChild { name, parsing, is_folder: folder, fs_path: None, size: None, modified_ms: None, created_ms: None, network_kind })
         })
         .collect()
 }
@@ -290,7 +355,7 @@ pub fn browsable(s: &str) -> Option<Place> {
 pub fn devices() -> Vec<ShellChild> {
     let mut out = Vec::new();
     let Ok(pc) = bind(THIS_PC) else { return out };
-    let _ = enumerate(&pc, 32, &|| false, &mut |b| out.extend(b.into_iter().filter(|c| c.fs_path.is_none() && c.is_folder)));
+    let _ = enumerate(&pc, false, &|| false, &mut |b| out.extend(b.into_iter().filter(|c| c.fs_path.is_none() && c.is_folder)));
     out.retain(|c| !is_applet(&c.parsing));
     out
 }
@@ -362,10 +427,20 @@ mod tests {
     const LIBRARIES: &str = "::{031E4825-7B94-4DC3-B131-E946B44C8DD5}";
 
     #[test]
+    fn network_categories_prioritize_multifunction_and_ignore_unknown_values() {
+        assert_eq!(NetworkKind::from_category("Принтеры; Многофункциональные устройства; Сканеры", "device"), NetworkKind::Multifunction);
+        assert_eq!(NetworkKind::from_category("Printers; Other Devices", "device"), NetworkKind::Printer);
+        assert_eq!(NetworkKind::from_category("Сканеры", "device"), NetworkKind::Scanner);
+        assert_eq!(NetworkKind::from_category("Unrecognized category", "printer-looking-name"), NetworkKind::Device);
+        assert_eq!(NetworkKind::from_category("", r"\\NAS"), NetworkKind::Computer);
+        assert_eq!(NetworkKind::from_category("", r"\\NAS\share"), NetworkKind::Device);
+    }
+
+    #[test]
     fn a_kept_list_reads_back() {
         let kids = vec![
-            ShellChild { name: "NAS".into(), parsing: r"\\NAS".into(), is_folder: true, fs_path: None, size: None, modified_ms: None, created_ms: None },
-            ShellChild { name: "Printer".into(), parsing: "::{X}\\uuid:1".into(), is_folder: false, fs_path: None, size: None, modified_ms: None, created_ms: None },
+            ShellChild { name: "NAS".into(), parsing: r"\\NAS".into(), is_folder: true, fs_path: None, size: None, modified_ms: None, created_ms: None, network_kind: Some(NetworkKind::Computer) },
+            ShellChild { name: "Printer".into(), parsing: "::{X}\\uuid:1".into(), is_folder: false, fs_path: None, size: None, modified_ms: None, created_ms: None, network_kind: Some(NetworkKind::Device) },
         ];
         assert_eq!(from_lines(&to_lines(&kids)), kids);
         assert!(from_lines("garbage\n\t\t\n").is_empty());
