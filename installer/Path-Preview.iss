@@ -4,16 +4,16 @@
 #ifndef SetupArt
   #error SetupArt must contain the native. installer assets
 #endif
-#if GetVersionNumbersString(PreviewRoot + "\current\Path.exe") != "0.3.2.0"
-  #error Expected Path 0.3.2 Preview
+#if GetVersionNumbersString(PreviewRoot + "\current\Path.exe") != "0.3.3.0"
+  #error Expected Path 0.3.3 Preview
 #endif
 
 [Setup]
 AppId=native.Path.Rebuilt.Preview
 AppName=Path Preview
-AppVersion=0.3.2
-VersionInfoVersion=0.3.2
-VersionInfoProductVersion=0.3.2
+AppVersion=0.3.3
+VersionInfoVersion=0.3.3
+VersionInfoProductVersion=0.3.3
 AppPublisher=native.
 AppPublisherURL=https://github.com/native-rs
 AppSupportURL=https://github.com/native-rs/path/issues
@@ -29,7 +29,7 @@ WizardImageFile={#SetupArt}\setup-side.bmp
 WizardSmallImageFile={#SetupArt}\setup-mark.bmp
 SetupIconFile={#PreviewRoot}\assets\path.ico
 UninstallDisplayIcon={app}\current\Path.exe
-OutputBaseFilename=Path-Rebuilt-Preview-Setup-0.3.2
+OutputBaseFilename=Path-Rebuilt-Preview-Setup-0.3.3
 Compression=lzma2/fast
 SolidCompression=yes
 CloseApplications=yes
@@ -45,8 +45,11 @@ Source: "{#PreviewRoot}\.portable"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PreviewRoot}\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "{#PreviewRoot}\data\settings.toml"; DestDir: "{app}\data"; Flags: onlyifdoesntexist uninsneveruninstall
 
+[InstallDelete]
+Type: files; Name: "{autoprograms}\native.\Path Preview 0.3.2.lnk"
+
 [Icons]
-Name: "{autoprograms}\native.\Path Preview 0.3.2"; Filename: "{app}\current\Path.exe"; AppUserModelID: "native.Path.Rebuilt.Preview"; IconFilename: "{app}\current\Path.exe"
+Name: "{autoprograms}\native.\Path Rebuilt Preview"; Filename: "{app}\current\Path.exe"; AppUserModelID: "native.Path.Rebuilt.Preview"; IconFilename: "{app}\current\Path.exe"
 
 [Run]
 Filename: "{app}\current\Path.exe"; Description: "Открыть Path Preview"; Flags: postinstall nowait skipifsilent

@@ -25,10 +25,11 @@ use windows::core::PCWSTR;
 
 use crate::wide::wide;
 
-/// The pipe's name: per user and session, so two users (or one user's two sessions) never meet.
+/// The state endpoint follows the product, profile and Windows session of its app.
 pub fn pipe_name() -> String {
-    let user = std::env::var("USERNAME").unwrap_or_default().to_lowercase();
-    format!(r"\\.\pipe\rustyfiles-state-{user}-{}", crate::single_instance::session_id())
+    let identity = crate::single_instance::instance_name();
+    let session = crate::single_instance::session_id();
+    crate::single_instance::names_for(&format!("{identity}-state-{session}")).1
 }
 
 /// The security descriptor: full access for the user (by SID), SYSTEM and administrators; nobody else.

@@ -5499,13 +5499,13 @@ fn open_url(url: &'static str) {
 pub(crate) const STORE_PAGE: &str = "ms-windows-store://pdp/?ProductId=9N240DPGLG00";
 
 fn about(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
-    const VERSION_LABEL: &str = "Path 0.3.2 Preview";
+    const VERSION_LABEL: &str = "Path 0.3.3 Preview";
     let pp = *p;
     vec![
         v_flex().px_1().py_2().gap_2()
             .child(div().text_2xl().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child("Path"))
             .child(h_flex().gap_3().items_center()
-                .child(div().text_sm().text_color(p.text_secondary).child("native. · 0.3.2 Preview"))
+                .child(div().text_sm().text_color(p.text_secondary).child("native. · 0.3.3 Preview"))
                 .child(button("copy-ver", p, t!("Kopyala"), |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(VERSION_LABEL.to_owned())))))
             .into_any_element(),
         section(p, t!("Yardım ve destek")),
