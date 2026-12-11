@@ -1890,6 +1890,43 @@ mod tests {
     }
 
     #[test]
+    fn replacing_an_existing_name_keeps_both_incoming_files() {
+        for kind in [Transfer::Copy, Transfer::Move] {
+            let b = base("duplicate-replace");
+            let first = b.join("first/report.txt");
+            let second = b.join("second/report.txt");
+            let destination = b.join("destination");
+            for dir in [first.parent().unwrap(), second.parent().unwrap(), &destination] {
+                std::fs::create_dir(dir).unwrap();
+            }
+            let replaced = destination.join("report.txt");
+            let numbered = destination.join("report (2).txt");
+            std::fs::write(&first, b"first incoming file").unwrap();
+            std::fs::write(&second, b"second incoming file").unwrap();
+            std::fs::write(&replaced, b"previous file").unwrap();
+
+            let mut t = tracker();
+            t.ask = Some(Box::new(|conflicts| {
+                assert_eq!(conflicts.len(), 1);
+                Some(vec![Resolve::Replace])
+            }));
+            let t = Arc::new(t);
+            assert!(transfer(kind, &[first.clone(), second.clone()], &destination, t.clone()).unwrap());
+
+            assert_eq!(std::fs::read(&replaced).unwrap(), b"first incoming file");
+            assert_eq!(std::fs::read(&numbered).unwrap(), b"second incoming file");
+            assert_eq!(std::fs::read_dir(&destination).unwrap().count(), 2);
+            let results = t.results.lock().unwrap();
+            assert_eq!(results.len(), 2);
+            assert!(results.contains(&(first.clone(), replaced)));
+            assert!(results.contains(&(second.clone(), numbered)));
+            assert_eq!(first.exists(), kind == Transfer::Copy);
+            assert_eq!(second.exists(), kind == Transfer::Copy);
+            std::fs::remove_dir_all(&b).unwrap();
+        }
+    }
+
+    #[test]
     fn moves_on_one_volume_rename_and_merge() {
         let base = base("rename");
         let (src, dst) = (base.join("kaynak"), base.join("hedef"));
