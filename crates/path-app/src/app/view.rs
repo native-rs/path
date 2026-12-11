@@ -914,7 +914,7 @@ impl PathWindow {
             let pin_path = path.clone();
             let image = self
                 .shell_icons
-                .image(IconKey::Location(path.clone()), &path);
+                .image(IconKey::location(path.clone()), &path);
             theme
                 .nav_item(
                     Interaction {
@@ -1025,7 +1025,7 @@ impl PathWindow {
                         let image = (drive.kind == DriveKind::Fixed)
                             .then(|| {
                                 self.shell_icons
-                                    .image(IconKey::Location(root.clone()), &root)
+                                    .image(IconKey::location(root.clone()), &root)
                             })
                             .flatten();
                         button(theme, id)
@@ -1697,18 +1697,28 @@ impl PathWindow {
                     .unwrap_or_default();
                 let (icon, tone, kind) = file_visual(entry);
                 let path = pane.path().join(&entry.name);
-                let image = (!entry.is_cloud_placeholder())
-                    .then(|| {
-                        self.shell_icons
-                            .image(IconKey::file(&path, entry.is_dir()), &path)
-                    })
-                    .flatten();
-                let thumbnail = grid
-                    .filter(|_| !entry.is_dir() && !entry.is_cloud_placeholder())
-                    .and_then(|_| {
-                        self.shell_icons
-                            .thumbnail(&path, entry.modified, entry.size, 160)
-                    });
+                let local = !entry.is_cloud_placeholder();
+                let is_directory = entry.is_dir();
+                let grid_pixels =
+                    grid.map(|grid| (grid.artwork_size() * window.scale_factor()).ceil() as u32);
+                let thumbnail = grid_pixels.filter(|_| local).and_then(|pixels| {
+                    self.shell_icons.thumbnail(
+                        &path,
+                        entry.modified,
+                        entry.size,
+                        pixels,
+                        is_directory,
+                    )
+                });
+                let grid_icon = grid_pixels
+                    .filter(|_| local && thumbnail.is_none())
+                    .and_then(|pixels| self.shell_icons.grid_icon(&path, is_directory, pixels));
+                let image = if local && thumbnail.is_none() && grid_icon.is_none() {
+                    self.shell_icons
+                        .image(IconKey::file(&path, is_directory), &path)
+                } else {
+                    None
+                };
                 let name = entry.display_name().into_owned();
                 let click_name = entry.name.clone();
                 let menu_name = entry.name.clone();
@@ -1716,7 +1726,6 @@ impl PathWindow {
                 let drag_label = name.clone();
                 let drag_path = path.clone();
                 let drag_entity = entity.clone();
-                let is_directory = entry.is_dir();
                 let details = format!("{kind} · {} · {modified}", file_size(entry));
                 theme
                     .list_row(Interaction {
@@ -1759,9 +1768,18 @@ impl PathWindow {
                                     .items_center()
                                     .justify_center()
                                     .child(if let Some(thumbnail) = thumbnail {
+                                        let dimensions = thumbnail.size(0);
+                                        let longest =
+                                            dimensions.width.0.max(dimensions.height.0).max(1)
+                                                as f32;
                                         img(thumbnail)
-                                            .size_full()
+                                            .w(px(size * dimensions.width.0 as f32 / longest))
+                                            .h(px(size * dimensions.height.0 as f32 / longest))
+                                            .when(!is_directory, |picture| picture.rounded(px(5.)))
                                             .object_fit(ObjectFit::Contain)
+                                            .into_any_element()
+                                    } else if let Some(icon_image) = grid_icon {
+                                        artwork(Some(icon_image), icon, tone, size * 0.9)
                                             .into_any_element()
                                     } else {
                                         artwork(image.clone(), icon, tone, size.min(50.))
@@ -1771,9 +1789,13 @@ impl PathWindow {
                             .child(
                                 div()
                                     .w_full()
-                                    .truncate()
+                                    .h(px(28.))
+                                    .flex_shrink_0()
+                                    .line_clamp(2)
+                                    .text_ellipsis()
                                     .text_center()
                                     .text_size(px(12.))
+                                    .line_height(px(14.))
                                     .child(name.clone()),
                             )
                     })

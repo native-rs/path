@@ -7,7 +7,7 @@ use std::{
     os::windows::ffi::OsStrExt,
     path::{Path, PathBuf},
     sync::Arc,
-    time::SystemTime,
+    time::{Duration, SystemTime},
 };
 use windows::{
     Win32::{
@@ -18,30 +18,41 @@ use windows::{
         },
         System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize},
         UI::Shell::{
-            IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF, SIIGBF_ICONONLY,
-            SIIGBF_THUMBNAILONLY,
+            IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF, SIIGBF_BIGGERSIZEOK,
+            SIIGBF_ICONONLY, SIIGBF_RESIZETOFIT, SIIGBF_THUMBNAILONLY,
         },
     },
-    core::PCWSTR,
+    core::{HRESULT, PCWSTR},
 };
 
 const CACHE_LIMIT: usize = 384;
 const REQUEST_LIMIT: usize = 64;
+const LIST_ICON_PIXELS: u32 = 48;
+const E_PENDING: HRESULT = HRESULT(0x8000_000a_u32 as i32);
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub enum IconKey {
-    Location(PathBuf),
-    FileType(String),
+    Location(PathBuf, u32),
+    FileType(String, u32),
     Thumbnail {
         path: PathBuf,
         modified: Option<SystemTime>,
         length: Option<u64>,
         pixels: u32,
+        folder: bool,
     },
 }
 
 impl IconKey {
+    pub fn location(path: PathBuf) -> Self {
+        Self::Location(path, LIST_ICON_PIXELS)
+    }
+
     pub fn file(path: &Path, directory: bool) -> Self {
+        Self::file_at(path, directory, LIST_ICON_PIXELS)
+    }
+
+    fn file_at(path: &Path, directory: bool, pixels: u32) -> Self {
         let extension = path
             .extension()
             .and_then(|ext| ext.to_str())
@@ -63,9 +74,9 @@ impl IconKey {
                     | "website"
             )
         {
-            Self::Location(path.to_owned())
+            Self::Location(path.to_owned(), pixels)
         } else {
-            Self::FileType(extension)
+            Self::FileType(extension, pixels)
         }
     }
 }
@@ -96,8 +107,19 @@ impl ImagePool {
             std::thread::spawn(move || {
                 while let Ok((key, path)) = work.recv_blocking() {
                     let image = match &key {
-                        IconKey::Thumbnail { pixels, .. } => load_thumbnail(&path, *pixels),
-                        _ => load(&path),
+                        IconKey::Thumbnail {
+                            pixels,
+                            folder: true,
+                            ..
+                        } => load_folder_thumbnail(&path, *pixels),
+                        IconKey::Thumbnail {
+                            pixels,
+                            folder: false,
+                            ..
+                        } => load_thumbnail(&path, *pixels),
+                        IconKey::Location(_, pixels) | IconKey::FileType(_, pixels) => {
+                            load_icon(&path, *pixels)
+                        }
                     };
                     if send.send_blocking((key, image)).is_err() {
                         break;
@@ -143,7 +165,7 @@ impl ImagePool {
 
 pub struct ShellIcons {
     icons: ImagePool,
-    thumbnails: ImagePool,
+    grid: ImagePool,
 }
 
 impl ShellIcons {
@@ -152,7 +174,7 @@ impl ShellIcons {
         (
             Self {
                 icons: ImagePool::new(send.clone(), REQUEST_LIMIT, CACHE_LIMIT),
-                thumbnails: ImagePool::new(send, 24, 96),
+                grid: ImagePool::new(send, 48, 144),
             },
             receive,
         )
@@ -162,62 +184,124 @@ impl ShellIcons {
         self.icons.image(key, path)
     }
 
+    pub fn grid_icon(&self, path: &Path, folder: bool, pixels: u32) -> Option<Icon> {
+        let pixels = pixels.clamp(64, 192);
+        self.grid
+            .image(IconKey::file_at(path, folder, pixels), path)
+    }
+
     pub fn thumbnail(
         &self,
         path: &Path,
         modified: Option<SystemTime>,
         length: Option<u64>,
         pixels: u32,
+        folder: bool,
     ) -> Option<Icon> {
-        let ext = path.extension()?.to_str()?.to_ascii_lowercase();
-        if !matches!(
-            ext.as_str(),
-            "png"
-                | "jpeg"
-                | "jpg"
-                | "webp"
-                | "bmp"
-                | "gif"
-                | "tif"
-                | "tiff"
-                | "ico"
-                | "heic"
-                | "avif"
-                | "pdf"
-                | "mp4"
-                | "mov"
-                | "avi"
-                | "mkv"
-                | "webm"
-        ) {
+        if folder
+            && !matches!(path.components().next(), Some(std::path::Component::Prefix(prefix))
+            if matches!(prefix.kind(), std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_)))
+        {
+            return None;
+        }
+        let ext = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if !folder
+            && !matches!(
+                ext.as_str(),
+                "png"
+                    | "jpeg"
+                    | "jpg"
+                    | "webp"
+                    | "bmp"
+                    | "gif"
+                    | "tif"
+                    | "tiff"
+                    | "ico"
+                    | "heic"
+                    | "avif"
+                    | "pdf"
+                    | "mp4"
+                    | "mov"
+                    | "avi"
+                    | "mkv"
+                    | "webm"
+            )
+        {
             return None;
         }
         let key = IconKey::Thumbnail {
             path: path.to_owned(),
             modified,
             length,
-            pixels,
+            pixels: pixels.clamp(48, 192),
+            folder,
         };
-        self.thumbnails.image(key, path)
+        self.grid.image(key, path)
     }
 
     pub fn receive(&mut self, response: Response) {
         match response.0 {
-            IconKey::Thumbnail { .. } => self.thumbnails.receive(response),
+            IconKey::Thumbnail { .. } => self.grid.receive(response),
+            IconKey::Location(_, pixels) | IconKey::FileType(_, pixels)
+                if pixels > LIST_ICON_PIXELS =>
+            {
+                self.grid.receive(response)
+            }
             _ => self.icons.receive(response),
         }
     }
 }
 
-pub fn load(path: &Path) -> Option<Icon> {
-    load_shell_drawing(path, 48, SIIGBF_ICONONLY)
+pub fn load_icon(path: &Path, pixels: u32) -> Option<Icon> {
+    if pixels == LIST_ICON_PIXELS {
+        return load_shell_drawing(path, pixels, pixels, SIIGBF_ICONONLY, false);
+    }
+    let standard_sizes = [48, 64, 96, 128, 256];
+    let request = standard_sizes
+        .into_iter()
+        .find(|&size| size >= pixels)
+        .unwrap_or(256);
+    load_shell_drawing(
+        path,
+        request,
+        pixels,
+        SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK,
+        false,
+    )
+    .or_else(|| load_shell_drawing(path, request, pixels, SIIGBF_ICONONLY, false))
 }
 
 pub fn load_thumbnail(path: &Path, pixels: u32) -> Option<Icon> {
-    load_shell_drawing(path, pixels.clamp(16, 192), SIIGBF_THUMBNAILONLY)
+    load_shell_drawing(
+        path,
+        pixels,
+        pixels,
+        SIIGBF_THUMBNAILONLY | SIIGBF_RESIZETOFIT,
+        true,
+    )
 }
 
-fn load_shell_drawing(path: &Path, pixels: u32, kind: SIIGBF) -> Option<Icon> {
+pub fn load_folder_thumbnail(path: &Path, pixels: u32) -> Option<Icon> {
+    load_shell_drawing(
+        path,
+        pixels,
+        pixels,
+        SIIGBF_THUMBNAILONLY | SIIGBF_BIGGERSIZEOK | SIIGBF_RESIZETOFIT,
+        false,
+    )
+}
+
+fn load_shell_drawing(
+    path: &Path,
+    request: u32,
+    pixels: u32,
+    flags: SIIGBF,
+    allow_opaque: bool,
+) -> Option<Icon> {
     unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }
         .ok()
         .ok()?;
@@ -225,20 +309,41 @@ fn load_shell_drawing(path: &Path, pixels: u32, kind: SIIGBF) -> Option<Icon> {
     let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
     let factory: IShellItemImageFactory =
         unsafe { SHCreateItemFromParsingName(PCWSTR(path.as_ptr()), None) }.ok()?;
-    let pixels = pixels as i32;
-    let bitmap = Bitmap(
-        unsafe {
-            factory.GetImage(
-                SIZE {
-                    cx: pixels,
-                    cy: pixels,
-                },
-                kind,
-            )
+    let size = SIZE {
+        cx: request as i32,
+        cy: request as i32,
+    };
+    let mut result = unsafe { factory.GetImage(size, flags) };
+    // Shell can report a pending image while another worker fills its cache.
+    for delay_ms in [8, 24] {
+        if !matches!(&result, Err(error) if error.code() == E_PENDING) {
+            break;
         }
-        .ok()?,
-    );
-    let data = bitmap_pixels(bitmap.0, kind == SIIGBF_THUMBNAILONLY)?;
+        std::thread::sleep(Duration::from_millis(delay_ms));
+        result = unsafe { factory.GetImage(size, flags) };
+    }
+    let bitmap = Bitmap(result.ok()?);
+    let mut data = bitmap_pixels(bitmap.0, allow_opaque)?;
+    if flags.contains(SIIGBF_THUMBNAILONLY)
+        && !allow_opaque
+        && data.pixels().all(|pixel| pixel[3] == 255)
+    {
+        return None;
+    }
+    let longest = data.width().max(data.height());
+    if longest > pixels {
+        let fit = |side: u32| (side * pixels).div_ceil(longest).max(1);
+        data = image::imageops::thumbnail(&data, fit(data.width()), fit(data.height()));
+    }
+    // Shell bitmaps use premultiplied BGRA, while GPUI takes straight BGRA.
+    for pixel in data.as_mut().chunks_exact_mut(4) {
+        let alpha = u32::from(pixel[3]);
+        if (1..255).contains(&alpha) {
+            for channel in &mut pixel[..3] {
+                *channel = ((u32::from(*channel) * 255 + alpha / 2) / alpha).min(255) as u8;
+            }
+        }
+    }
     Some(Arc::new(RenderImage::new([image::Frame::new(data)])))
 }
 
@@ -310,15 +415,6 @@ fn bitmap_pixels(bitmap: HBITMAP, allow_opaque: bool) -> Option<image::RgbaImage
         }
         for pixel in pixels.chunks_exact_mut(4) {
             pixel[3] = 255;
-        }
-    }
-    // Shell bitmaps use premultiplied BGRA, while GPUI takes straight BGRA.
-    for pixel in pixels.chunks_exact_mut(4) {
-        let alpha = u32::from(pixel[3]);
-        if (1..255).contains(&alpha) {
-            for channel in &mut pixel[..3] {
-                *channel = ((u32::from(*channel) * 255 + alpha / 2) / alpha).min(255) as u8;
-            }
         }
     }
     image::RgbaImage::from_raw(width as u32, height, pixels)
