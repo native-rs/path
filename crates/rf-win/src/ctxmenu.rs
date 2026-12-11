@@ -1170,6 +1170,18 @@ pub fn show_simple(owner: HWND, screen: (i32, i32), items: &[ExtraItem]) -> Opti
 #[cfg(test)]
 mod tests {
     #[test]
+    fn classic_properties_use_the_file_selection_or_folder_background() {
+        let folder = Path::new(r"C:\Projects");
+        let file = folder.join("Plan.txt");
+        let virtual_item = PathBuf::from("::{virtual-item}");
+        assert_eq!(classic_properties_target("Properties", Some(folder), &[file.clone()]), Some(vec![file.clone()]));
+        assert_eq!(classic_properties_target("properties", Some(folder), &[]), Some(vec![folder.to_path_buf()]));
+        assert!(classic_properties_target("properties", Some(folder), &[file, virtual_item]).is_none());
+        assert!(classic_properties_target("properties", None, &[]).is_none());
+        assert!(classic_properties_target("open", Some(folder), &[]).is_none());
+    }
+
+    #[test]
     fn only_a_single_shortcut_is_looked_into_for_open_file_location() {
         assert!(super::is_shortcut(std::path::Path::new("C:/Users/a/Desktop/Tool.lnk")));
         assert!(super::is_shortcut(std::path::Path::new("C:/x/Upper.LNK")));
