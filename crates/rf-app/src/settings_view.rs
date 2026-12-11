@@ -5479,9 +5479,9 @@ pub(crate) const STORE_PAGE: &str = "ms-windows-store://pdp/?ProductId=9N240DPGL
 
 fn about(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
     let version = if crate::i18n::active().code() == "ru-RU" {
-        "0.3.20 · предварительная версия"
+        "0.3.21 · предварительная версия"
     } else {
-        "0.3.20 Preview"
+        "0.3.21 Preview"
     };
     let pp = *p;
     vec![

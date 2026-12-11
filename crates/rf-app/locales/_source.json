@@ -17705,5 +17705,101 @@
   "key": "Bellek",
   "tr": "Bellek",
   "en": "Memory"
+ },
+ {
+  "id": "f22ec828",
+  "key": "Kitaplık yüklenemedi",
+  "tr": "Kitaplık yüklenemedi",
+  "en": "Could not load the library"
+ },
+ {
+  "id": "ebf4a0a2",
+  "key": "Kitaplığa klasör ekle",
+  "tr": "Kitaplığa klasör ekle",
+  "en": "Add a folder to the library"
+ },
+ {
+  "id": "9b6a4a81",
+  "key": "Kitaplık kaydedildi ancak okunamadı",
+  "tr": "Kitaplık kaydedildi ancak okunamadı",
+  "en": "The library was saved but could not be reloaded"
+ },
+ {
+  "id": "345f83fc",
+  "key": "Kitaplık başka bir uygulamada değiştirildi",
+  "tr": "Kitaplık başka bir uygulamada değiştirildi",
+  "en": "The library changed in another app"
+ },
+ {
+  "id": "986b242f",
+  "key": "Kitaplık kaydedilemedi",
+  "tr": "Kitaplık kaydedilemedi",
+  "en": "Could not save the library"
+ },
+ {
+  "id": "6e6e8cf1",
+  "key": "Herkes için kayıt",
+  "tr": "Herkes için kayıt",
+  "en": "Save for everyone"
+ },
+ {
+  "id": "d7ce5bd0",
+  "key": "Kişisel kayıt",
+  "tr": "Kişisel kayıt",
+  "en": "Personal save location"
+ },
+ {
+  "id": "2d2af238",
+  "key": "Ortak kayıt",
+  "tr": "Ortak kayıt",
+  "en": "Public save location"
+ },
+ {
+  "id": "dafe3058",
+  "key": "Kitaplık klasörleri",
+  "tr": "Kitaplık klasörleri",
+  "en": "Library folders"
+ },
+ {
+  "id": "5a01bb88",
+  "key": "Kitaplıkta klasör yok",
+  "tr": "Kitaplıkta klasör yok",
+  "en": "The library has no folders"
+ },
+ {
+  "id": "94b3ab66",
+  "key": "Kitaplıktan kaldır",
+  "tr": "Kitaplıktan kaldır",
+  "en": "Remove from library"
+ },
+ {
+  "id": "5dc1cd65",
+  "key": "Kişisel kayıt klasörü yap",
+  "tr": "Kişisel kayıt klasörü yap",
+  "en": "Set as personal save folder"
+ },
+ {
+  "id": "031266cd",
+  "key": "Ortak kayıt klasörü yap",
+  "tr": "Ortak kayıt klasörü yap",
+  "en": "Set as public save folder"
+ },
+ {
+  "id": "7563b627",
+  "key": "Kitaplığı şuna göre düzenle",
+  "tr": "Kitaplığı şuna göre düzenle",
+  "en": "Optimize the library for"
+ },
+ {
+  "id": "e6985642",
+  "key": "Genel öğeler",
+  "tr": "Genel öğeler",
+  "en": "General items"
+ },
+ {
+  "id": "30951a72",
+  "key": "Klasör ekle",
+  "tr": "Klasör ekle",
+  "en": "Add folder"
  }
 ]

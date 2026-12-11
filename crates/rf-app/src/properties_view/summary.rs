@@ -39,6 +39,12 @@ pub(crate) fn open_recycled(items: Vec<RecycleItem>, cx: &mut App) {
 pub(crate) fn open_shell(
     items: Vec<ShellChild>, folder_parsing: String, folder_name: String, images: Entity<ImageCache>, cx: &mut App,
 ) {
+    if let [item] = items.as_slice()
+        && let Some(file) = rf_win::libraries::file_for_parsing_name(&item.parsing)
+    {
+        super::library::open(file, item.name.clone(), cx);
+        return;
+    }
     let system_item = match items.as_slice() {
         [] => VirtualKind::from_clsid(&folder_parsing),
         [item] if item.fs_path.is_none() => VirtualKind::from_clsid(&item.parsing),

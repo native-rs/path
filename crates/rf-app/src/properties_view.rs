@@ -35,6 +35,7 @@ use crate::select_box::{Choice, select_box};
 use crate::t;
 use crate::theme::{self, Palette};
 
+mod library;
 mod summary;
 pub(crate) use summary::{open_recycled, open_shell, open_system};
 
@@ -86,6 +87,13 @@ fn open_on(paths: Vec<PathBuf>, images: Entity<ImageCache>, locked: bool, start:
 /// `may_wait`: the window in front may be asked for its display later, once it is free (see below).
 fn open_on_display(paths: Vec<PathBuf>, images: Entity<ImageCache>, locked: bool, start: Page, may_wait: bool, cx: &mut App) {
     if paths.is_empty() {
+        return;
+    }
+    if !locked && start == Page::General && let [file] = paths.as_slice()
+        && file.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("library-ms"))
+    {
+        let name = file.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        library::open(file.clone(), name, cx);
         return;
     }
     let key = same_items(&paths);
