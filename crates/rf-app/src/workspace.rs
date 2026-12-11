@@ -6802,6 +6802,13 @@ impl Workspace {
                 busy = true;
             }
         }
+        let update_status = match crate::installer::state() {
+            crate::installer::State::Ready(_) => Some((t!("Güncelleme hazır").to_string(), true)),
+            crate::installer::State::Available(version) if crate::installer::preview_installed() => {
+                Some((format!("{} {version}", t!("Yeni sürüm:")), false))
+            }
+            _ => None,
+        };
         // a running operation's strip, given what else this bar holds (it takes the room that is left)
         let strip = strip_bar_w.and_then(|bar_w| {
             let held = rf_core::transfer::BarContents {
@@ -6811,7 +6818,7 @@ impl Workspace {
                 busy,
                 git: git.is_some(),
                 ide: ide_button.is_some(),
-                update: matches!(crate::installer::state(), crate::installer::State::Ready(_)) || crate::addons_page::update_waiting().is_some(),
+                update: update_status.is_some() || crate::addons_page::update_waiting().is_some(),
             };
             crate::transfer_view::strip(&self.ops, p, rf_core::transfer::strip_room(bar_w, held), cx)
         });
@@ -6876,8 +6883,7 @@ impl Workspace {
                             )
                     }))
                     .children(ide_button)
-                    // a downloaded update: one click restarts into it
-                    .children(matches!(crate::installer::state(), crate::installer::State::Ready(_)).then(|| {
+                    .children(update_status.map(|(label, ready)| {
                         h_flex()
                             .id("update-ready")
                             .h(px(22.))
@@ -6888,10 +6894,19 @@ impl Workspace {
                             .text_color(p.accent)
                             .hover(|s| s.bg(p.hover))
                             .child(Icon::new(L::RefreshCw).size(px(12.)))
-                            .child(t!("Güncelleme hazır"))
-                            .tooltip(|w, cx| gpui_kit::component::tooltip::Tooltip::new(t!("Yeniden başlat ve güncelle")).build(w, cx))
-                            .on_click(|_, _, _| {
-                                std::thread::spawn(crate::installer::restart_to_update);
+                            .child(label)
+                            .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(
+                                if ready { crate::installer::apply_description() } else { t!("Güncellemeler") },
+                            ).build(w, cx))
+                            .on_click(move |_, _, cx| {
+                                if ready {
+                                    std::thread::spawn(crate::installer::restart_to_update);
+                                } else {
+                                    cx.defer(|cx| {
+                                        crate::settings_view::open_page(crate::settings_view::Page::About, cx);
+                                        show_settings(cx);
+                                    });
+                                }
                             })
                     }))
                     // an add-on's new version: one click installs it (Settings › Add-ons can do it by itself)

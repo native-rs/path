@@ -10,6 +10,7 @@ $settings = Join-Path $root 'installer/preview-settings.toml'
 $stage = Join-Path $root ('dist/stage-' + [guid]::NewGuid().ToString('N').Substring(0,8))
 $output = Join-Path $root 'dist'
 $program = Get-Item -LiteralPath (Join-Path $BuildDirectory 'rustyfiles.exe')
+$version = (Get-Content -LiteralPath (Join-Path $root 'installer/preview-version.txt') -Raw).Trim()
 $directLook = Get-Item -LiteralPath (Join-Path $BuildDirectory 'directlook.exe')
 $dialogs = Get-Item -LiteralPath (Join-Path $BuildDirectory 'path_dialog.dll')
 $dialogsX86 = Get-Item -LiteralPath (Join-Path $X86BuildDirectory 'path_dialog.dll')
@@ -36,7 +37,8 @@ if ((Get-PeMachine $dialogs.FullName) -ne 0x8664 -or (Get-PeMachine $dialogsX86.
     throw 'Path Setup requires one x64 dialog library and one x86 dialog library.'
 }
 if ($program.VersionInfo.OriginalFilename -ne 'Path.exe' -or
-    $program.VersionInfo.ProductName -ne 'native. Path') {
+    $program.VersionInfo.ProductName -ne 'native. Path' -or
+    $program.VersionInfo.ProductVersion -ne $version) {
     throw 'Build the adapted Path and DirectLook binaries before packaging.'
 }
 foreach ($directory in @('current','current/dialog-x86','assets','licenses','data')) {
@@ -54,6 +56,6 @@ New-Item -ItemType File -Path (Join-Path $stage '.portable') | Out-Null
 
 $art = Join-Path $root 'installer/art'
 $recipe = Join-Path $root 'installer/Path-Preview.iss'
-& $InnoSetup "/DPreviewRoot=$stage" "/DSetupArt=$art" "/O$output" $recipe
+& $InnoSetup "/DPreviewRoot=$stage" "/DSetupArt=$art" "/DPathVersion=$version" "/O$output" $recipe
 if ($LASTEXITCODE -ne 0) { throw "Inno Setup exited with $LASTEXITCODE." }
-Get-ChildItem -LiteralPath $output -Filter 'Path-Rebuilt-Preview-Setup-*.exe' -File | Get-FileHash
+Get-FileHash -LiteralPath (Join-Path $output "Path-Rebuilt-Preview-Setup-$version.exe")

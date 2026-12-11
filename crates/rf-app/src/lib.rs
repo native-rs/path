@@ -1291,6 +1291,9 @@ pub fn main() {
         if !bar_preview {
             addons_page::start_checks(cx);
         }
+        if pick.is_none() && !quick_search && !multi && !bar_preview && installer::preview_installed() {
+            installer::spawn_checks(cx, |cx| cx.refresh_windows());
+        }
         // HyperDownload's browser registration, when an older rustyfiles wrote it without an extension id this one knows
         if std::env::var_os("RUSTYFILES_MULTI_INSTANCE").is_none() && !bar_preview {
             let _ = std::thread::Builder::new().name("hd-host".into()).spawn(hyperdownload::refresh_host_if_stale);

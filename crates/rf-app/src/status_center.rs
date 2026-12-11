@@ -2886,8 +2886,8 @@ fn update_row(p: &Palette) -> Option<AnyElement> {
     use crate::installer::State;
     let store = matches!(crate::installer::state(), State::StoreUpdate);
     let (title, detail, pct, ready) = match crate::installer::state() {
-        State::Downloading(v, pct) => (t!("rustyfiles {v} indiriliyor").replace("{v}", &v), crate::i18n::pct(pct as f32), Some(pct), false),
-        State::Ready(v) => (t!("rustyfiles {v} hazır").replace("{v}", &v), t!("Yeniden başlatınca kurulur").to_string(), None, true),
+        State::Downloading(v, pct) => (format!("{} Path {v}", t!("İndiriliyor:")), crate::i18n::pct(pct as f32), Some(pct), false),
+        State::Ready(v) => (format!("{} Path {v}", t!("Yeni sürüm hazır:")), crate::installer::apply_description().to_string(), None, true),
         // (the Store edition: told here too; its button opens the Store page instead of restarting)
         State::StoreUpdate => (t!("Microsoft Store'da yeni sürüm var.").to_string(), String::new(), None, true),
         _ => return None,
@@ -2928,7 +2928,7 @@ fn update_row(p: &Palette) -> Option<AnyElement> {
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .cursor_pointer()
                                 .hover(|s| s.opacity(0.9))
-                                .child(if store { t!("Microsoft Store'da aç") } else { t!("Yeniden başlat") })
+                                .child(if store { t!("Microsoft Store'da aç") } else { crate::installer::apply_label() })
                                 .on_click(move |_, _, cx| {
                                     if store {
                                         cx.open_url(crate::settings_view::STORE_PAGE);
@@ -2964,7 +2964,7 @@ pub fn update_toast(p: &Palette, picker: bool) -> Option<AnyElement> {
     let (title, line) = if important {
         (t!("Önemli güncelleme: rustyfiles {v}").replace("{v}", &v), t!("Önemli düzeltmeler içeriyor. Şimdi yeniden başlatın.").to_string())
     } else {
-        (t!("rustyfiles {v} hazır").replace("{v}", &v), t!("Yeniden başlatınca kurulur").to_string())
+        (format!("{} Path {v}", t!("Yeni sürüm hazır:")), crate::installer::apply_description().to_string())
     };
     Some(
         div()
@@ -3010,7 +3010,7 @@ pub fn update_toast(p: &Palette, picker: bool) -> Option<AnyElement> {
                             .font_weight(FontWeight::SEMIBOLD)
                             .cursor_pointer()
                             .hover(|s| s.opacity(0.9))
-                            .child(t!("Yeniden başlat"))
+                            .child(crate::installer::apply_label())
                             .on_click(|_, _, _| {
                                 std::thread::spawn(crate::installer::restart_to_update);
                             }),

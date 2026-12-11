@@ -3571,6 +3571,48 @@
   "en": "Check for updates"
  },
  {
+  "id": "ff5fe66c",
+  "key": "Path güncel.",
+  "tr": "Path güncel.",
+  "en": "Path is up to date."
+ },
+ {
+  "id": "08e984fa",
+  "key": "Kurulum programı çalışıyor…",
+  "tr": "Kurulum programı çalışıyor…",
+  "en": "Setup is running…"
+ },
+ {
+  "id": "a8dc1c5b",
+  "key": "Path kurulum paketi indirilemedi veya doğrulanamadı.",
+  "tr": "Path kurulum paketi indirilemedi veya doğrulanamadı.",
+  "en": "Could not download or verify the Path setup."
+ },
+ {
+  "id": "8d08f009",
+  "key": "Güncellemeden önce dosya işlemlerini tamamlayın.",
+  "tr": "Güncellemeden önce dosya işlemlerini tamamlayın.",
+  "en": "Finish file operations before updating."
+ },
+ {
+  "id": "6ce9d398",
+  "key": "Path kurulum programı açılamadı.",
+  "tr": "Path kurulum programı açılamadı.",
+  "en": "Could not start the Path setup."
+ },
+ {
+  "id": "15fe7ccd",
+  "key": "GitHub sürümleri okunamadı. Bağlantıyı ve depo erişimini denetleyin.",
+  "tr": "GitHub sürümleri okunamadı. Bağlantıyı ve depo erişimini denetleyin.",
+  "en": "Could not read GitHub releases. Check the connection and repository access."
+ },
+ {
+  "id": "6f15c6c4",
+  "key": "Kurulum programını açın.",
+  "tr": "Kurulum programını açın.",
+  "en": "Open the setup to install the update."
+ },
+ {
   "id": "25c27519",
   "key": "Güncellemeler",
   "tr": "Güncellemeler",

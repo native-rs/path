@@ -73,6 +73,9 @@ fn locales() {
 fn main() {
     build_info();
     locales();
+    let path_version = include_str!("../../installer/preview-version.txt").trim();
+    println!("cargo:rerun-if-changed=../../installer/preview-version.txt");
+    println!("cargo:rustc-env=NATIVE_PATH_VERSION={path_version}");
     println!("cargo:rerun-if-changed=rustyfiles.rc");
     println!("cargo:rerun-if-changed=directlook.rc");
     println!("cargo:rerun-if-changed=assets/path.ico");
@@ -85,16 +88,17 @@ fn main() {
         let out = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap());
         let dir = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
         let ver = std::env::var("CARGO_PKG_VERSION").unwrap();
-        let nums: Vec<u32> = ver.split(['.', '-', '+']).take(3).map(|p| p.parse().unwrap_or(0)).collect();
-        let commas = format!("{},{},{},0", nums.first().unwrap_or(&0), nums.get(1).unwrap_or(&0), nums.get(2).unwrap_or(&0));
         let out_assets = out.join("assets");
         let _ = std::fs::create_dir_all(&out_assets);
         let _ = std::fs::copy(dir.join("assets/path.ico"), out_assets.join("path.ico"));
         let _ = std::fs::copy(dir.join("assets/directlook.ico"), out_assets.join("directlook.ico"));
         for (rc, bin) in [("rustyfiles.rc", "rustyfiles"), ("directlook.rc", "directlook")] {
+            let version = if bin == "rustyfiles" { path_version } else { &ver };
+            let nums: Vec<u16> = version.split(['.', '-', '+']).take(3).map(|p| p.parse().expect("numeric product version")).collect();
+            let commas = format!("{},{},{},0", nums[0], nums[1], nums[2]);
             let text = std::fs::read_to_string(dir.join(rc)).expect("read .rc")
                 .replace("0,1,0,0", &commas)
-                .replace("\"0.1.0\"", &format!("\"{ver}\""));
+                .replace("\"0.1.0\"", &format!("\"{version}\""));
             let copy = out.join(rc);
             std::fs::write(&copy, text).expect("write .rc");
             embed_resource::compile_for(&copy, [bin], embed_resource::NONE).manifest_optional().expect("embed resources");

@@ -10,7 +10,11 @@ use std::time::Duration;
 use velopack::sources::GithubSource;
 use velopack::{UpdateCheck, UpdateInfo, UpdateManager, VelopackApp};
 
+mod preview_release;
+mod preview_update;
+
 pub const REPO: &str = "https://github.com/native-rs/path";
+pub const PREVIEW_VERSION: &str = env!("NATIVE_PATH_VERSION");
 /// AppUserModelID of the installed app (Velopack names shortcuts "velopack.<pack id>").
 pub const APP_ID: &str = "native.Path";
 
@@ -129,6 +133,7 @@ pub enum State {
     Downloading(String, u8),
     /// Downloaded: applied on restart (or at the next start anyway).
     Ready(String),
+    Installing,
     Failed(String),
 }
 
@@ -211,7 +216,7 @@ pub fn ready_since() -> Option<std::time::Instant> {
 
 /// A check or download is running (the About page redraws while this is true).
 pub fn busy() -> bool {
-    matches!(state(), State::Checking | State::Downloading(..))
+    matches!(state(), State::Checking | State::Downloading(..) | State::Installing)
 }
 
 /// `RUSTYFILES_FAKE_UPDATE=1` (test copies): check, download 0→100 % and "ready" without a network,
@@ -275,6 +280,9 @@ pub fn version_full() -> String {
 }
 
 pub fn version() -> String {
+    if rf_win::portable::data_dir().is_some() {
+        return PREVIEW_VERSION.to_string();
+    }
     static V: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     V.get_or_init(|| manager().map(|m| m.get_current_version_as_string()).unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string())).clone()
 }
@@ -353,6 +361,9 @@ pub fn newer_than_waiting(target: &str, waiting: &str) -> bool {
 }
 
 fn check_with(download: bool, quiet: bool) {
+    if preview_installed() {
+        return preview_update::check(download, quiet);
+    }
     if std::env::var_os("RUSTYFILES_FAKE_UPDATE").is_some() {
         return fake_check(download);
     }
@@ -437,6 +448,9 @@ fn check_with(download: bool, quiet: bool) {
 /// Downloads the update a check found and left (`State::Available`), or looks again and downloads when there is none kept.
 /// Blocking: call off the UI thread.
 pub fn download_available() {
+    if preview_installed() {
+        return preview_update::check(true, false);
+    }
     if std::env::var_os("RUSTYFILES_FAKE_UPDATE").is_some() {
         return fake_download();
     }
@@ -497,10 +511,10 @@ pub fn spawn_checks(cx: &mut gpui_kit::App, changed: impl Fn(&mut gpui_kit::App)
                 (s.auto_update, s.beta_updates)
             });
             set_beta_updates(betas);
-            if !auto {
+            if !auto && !preview_installed() {
                 continue;
             }
-            let run = cx.background_executor().spawn(async { check_quietly(true) });
+            let run = cx.background_executor().spawn(async move { check_quietly(auto) });
             redraw_while_busy(cx).await;
             run.await;
             cx.update(|cx| changed(cx));
@@ -521,6 +535,9 @@ pub async fn redraw_while_busy(cx: &mut gpui_kit::AsyncApp) {
 
 /// Restarts into the downloaded update. DirectLook is asked to quit first (its exe is replaced).
 pub fn restart_to_update() {
+    if let Some(root) = preview_update::root() {
+        return preview_update::launch(root);
+    }
     let Some(um) = manager() else { return };
     let pending = PENDING.lock().unwrap().clone();
     rf_win::single_instance::send_to(&crate::look::ipc::app_name(), &crate::look::ipc::Msg::Quit.encode());
@@ -549,6 +566,27 @@ pub fn restart_to_update() {
             }
             set(State::Failed(e.to_string()));
         }
+    }
+}
+
+pub fn preview_installed() -> bool {
+    preview_update::root().is_some()
+}
+
+pub fn apply_label() -> &'static str {
+    if preview_installed() { crate::t!("Kur") } else { crate::t!("Yeniden başlat") }
+}
+
+pub fn apply_description() -> &'static str {
+    if preview_installed() { crate::t!("Kurulum programını açın.") } else { crate::t!("Yeniden başlatınca kurulur") }
+}
+
+pub fn preview_error(message: &str) -> &'static str {
+    match message {
+        preview_update::DOWNLOAD_ERROR => crate::t!("Path kurulum paketi indirilemedi veya doğrulanamadı."),
+        preview_update::JOBS_ERROR => crate::t!("Güncellemeden önce dosya işlemlerini tamamlayın."),
+        preview_update::LAUNCH_ERROR => crate::t!("Path kurulum programı açılamadı."),
+        _ => crate::t!("GitHub sürümleri okunamadı. Bağlantıyı ve depo erişimini denetleyin."),
     }
 }
 

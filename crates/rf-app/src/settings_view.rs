@@ -5478,17 +5478,19 @@ fn open_url(url: &'static str) {
 pub(crate) const STORE_PAGE: &str = "ms-windows-store://pdp/?ProductId=9N240DPGLG00";
 
 fn about(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
+    let number = crate::installer::PREVIEW_VERSION;
     let version = if crate::i18n::active().code() == "ru-RU" {
-        "0.3.23 · предварительная версия"
+        format!("{number} · предварительная версия")
     } else {
-        "0.3.23 Preview"
+        format!("{number} Preview")
     };
+    let displayed_version = format!("native. · {version}");
     let pp = *p;
-    vec![
+    let mut rows = vec![
         v_flex().px_1().py_2().gap_2()
             .child(div().text_2xl().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child("Path"))
             .child(h_flex().gap_3().items_center()
-                .child(div().text_sm().text_color(p.text_secondary).child(format!("native. · {version}")))
+                .child(div().text_sm().text_color(p.text_secondary).child(displayed_version))
                 .child(button("copy-ver", p, t!("Kopyala"), move |_, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(format!("Path {version}")));
                 })))
@@ -5525,6 +5527,44 @@ fn about(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
             },
             cx,
         ),
+    ];
+    if crate::installer::preview_installed() {
+        rows.splice(1..1, preview_updates(p, cx));
+    }
+    rows
+}
+
+fn preview_updates(p: &Palette, cx: &App) -> Vec<AnyElement> {
+    use crate::installer::{self, State};
+    let auto = cx.global::<Settings>().auto_update;
+    let (label, action): (String, Option<(&str, fn())>) = match installer::state() {
+        State::Checking => (t!("Denetleniyor…").into(), None),
+        State::UpToDate => (t!("Path güncel.").into(), Some((t!("Güncellemeleri denetle"), || installer::check(false)))),
+        State::Available(v) => (format!("{} {v}", t!("Yeni sürüm:")), Some((t!("İndir"), installer::download_available))),
+        State::Downloading(v, pct) => (format!("{} {v} · {}%", t!("İndiriliyor:"), pct), None),
+        State::Ready(v) => (format!("{} {v}", t!("Yeni sürüm hazır:")), Some((t!("Kur"), installer::restart_to_update))),
+        State::Installing => (t!("Kurulum programı çalışıyor…").into(), None),
+        State::Failed(reason) => (installer::preview_error(&reason).into(), Some((t!("Güncellemeleri denetle"), || installer::check(false)))),
+        _ => (t!("Güncellemeler GitHub'dan gelir.").into(), Some((t!("Güncellemeleri denetle"), || installer::check(false)))),
+    };
+    let control = action.map_or_else(|| div().into_any_element(), |(text, action)| {
+        button("path-update-action", p, text, move |_, cx| {
+            cx.spawn(async move |cx| {
+                let work = cx.background_executor().spawn(async move { action() });
+                installer::redraw_while_busy(cx).await;
+                work.await;
+                cx.update(|cx| cx.refresh_windows());
+            }).detach();
+        })
+    });
+    vec![
+        section(p, t!("Güncellemeler")),
+        sub(p, &label, None, control),
+        sub(p, t!("Güncellemeleri kendiliğinden indir"), None,
+            switch("path-update-auto", p, auto, move |_, cx| settings::update(cx, |s| s.auto_update = !auto))),
+        link_row(p, "path-releases", L::Globe, t!("Sürümler sayfası"), None, |_, _| {
+            open_url("https://github.com/native-rs/path/releases");
+        }),
     ]
 }
 
