@@ -1,0 +1,151 @@
+{
+  "recordedAt": "2026-12-11T15:02:42.4151019+03:00",
+  "revision": "23e0795",
+  "buildProfile": "release",
+  "executableSha256": "2D88CC9EC1AE5DBEB77C043A34FED7694F62EFC124E40FF494A538C859CAA7A9",
+  "fileCount": 100000,
+  "fileContents": "One byte per file, numbered synthetic names with alternating extensions",
+  "cache": "Directory enumeration before the run; one unmeasured visit; one-second settling time after every visit",
+  "method": "Back to an empty folder, Forward click to the first file-name pixels, then Down to a selection fill",
+  "viewportDip": [
+    1120,
+    680
+  ],
+  "dpi": 96,
+  "cpu": "Intel(R) Core(TM) i5-14500",
+  "operatingSystem": "Майкрософт Windows 11 Pro 26300",
+  "disk": "ADATA LEGEND 710 (NVMe)",
+  "fileSystem": "NTFS",
+  "initialWindowHandleMs": 2323.79,
+  "observations": [
+    {
+      "sample": 1,
+      "firstRowMs": 55.41,
+      "keyboardSelectionMs": 21.92
+    },
+    {
+      "sample": 2,
+      "firstRowMs": 39.58,
+      "keyboardSelectionMs": 13.68
+    },
+    {
+      "sample": 3,
+      "firstRowMs": 42.32,
+      "keyboardSelectionMs": 13.77
+    },
+    {
+      "sample": 4,
+      "firstRowMs": 40.0,
+      "keyboardSelectionMs": 16.43
+    },
+    {
+      "sample": 5,
+      "firstRowMs": 41.47,
+      "keyboardSelectionMs": 12.98
+    },
+    {
+      "sample": 6,
+      "firstRowMs": 42.58,
+      "keyboardSelectionMs": 12.62
+    },
+    {
+      "sample": 7,
+      "firstRowMs": 41.79,
+      "keyboardSelectionMs": 14.13
+    },
+    {
+      "sample": 8,
+      "firstRowMs": 49.48,
+      "keyboardSelectionMs": 16.43
+    },
+    {
+      "sample": 9,
+      "firstRowMs": 41.54,
+      "keyboardSelectionMs": 15.41
+    },
+    {
+      "sample": 10,
+      "firstRowMs": 42.68,
+      "keyboardSelectionMs": 14.18
+    },
+    {
+      "sample": 11,
+      "firstRowMs": 43.36,
+      "keyboardSelectionMs": 14.14
+    },
+    {
+      "sample": 12,
+      "firstRowMs": 42.61,
+      "keyboardSelectionMs": 14.58
+    },
+    {
+      "sample": 13,
+      "firstRowMs": 41.15,
+      "keyboardSelectionMs": 16.34
+    },
+    {
+      "sample": 14,
+      "firstRowMs": 39.6,
+      "keyboardSelectionMs": 13.57
+    },
+    {
+      "sample": 15,
+      "firstRowMs": 39.71,
+      "keyboardSelectionMs": 15.79
+    },
+    {
+      "sample": 16,
+      "firstRowMs": 41.57,
+      "keyboardSelectionMs": 13.59
+    },
+    {
+      "sample": 17,
+      "firstRowMs": 40.28,
+      "keyboardSelectionMs": 14.99
+    },
+    {
+      "sample": 18,
+      "firstRowMs": 42.78,
+      "keyboardSelectionMs": 13.3
+    },
+    {
+      "sample": 19,
+      "firstRowMs": 41.28,
+      "keyboardSelectionMs": 14.42
+    },
+    {
+      "sample": 20,
+      "firstRowMs": 44.75,
+      "keyboardSelectionMs": 14.09
+    },
+    {
+      "sample": 21,
+      "firstRowMs": 42.01,
+      "keyboardSelectionMs": 13.54
+    },
+    {
+      "sample": 22,
+      "firstRowMs": 38.64,
+      "keyboardSelectionMs": 12.54
+    },
+    {
+      "sample": 23,
+      "firstRowMs": 55.66,
+      "keyboardSelectionMs": 14.81
+    },
+    {
+      "sample": 24,
+      "firstRowMs": 42.17,
+      "keyboardSelectionMs": 13.0
+    }
+  ],
+  "medianMs": 41.9,
+  "p95Ms": 55.41,
+  "maxMs": 55.66,
+  "tabSwitch": {
+    "largeFolderMs": 70.36,
+    "unavailableLoopbackShareMs": 60.18,
+    "unavailableLoopbackShare": "\\\\127.0.0.1\\PathBench-Missing-68af3825",
+    "method": "Posted Enter in a second tab, waited 12 ms, then clicked the original Empty tab and observed its active fill"
+  }
+}
