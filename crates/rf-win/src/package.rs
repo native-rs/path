@@ -57,6 +57,22 @@ pub fn is_packaged() -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::{file_manager_for, is_file_manager};
+
+    #[test]
+    fn packaged_companions_select_the_path_executable() {
+        let current = std::path::Path::new(r"C:\Apps\native Path\current");
+        let path = current.join("Path.exe");
+        let cargo = current.join("rustyfiles.exe");
+        let look = current.join("directlook.exe");
+
+        assert_eq!(file_manager_for(&look, |_| true), path);
+        assert_eq!(file_manager_for(&look, |candidate| candidate == cargo), cargo);
+        assert_eq!(file_manager_for(&cargo, |_| true), cargo);
+        assert_eq!(file_manager_for(&path, |_| false), path);
+        assert!(!is_file_manager(&look));
+    }
+
     #[test]
     fn a_test_run_is_not_packaged() {
         assert_eq!(super::full_name(), None);
