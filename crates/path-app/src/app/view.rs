@@ -150,6 +150,7 @@ fn button(theme: NativeTheme, id: impl Into<ElementId>) -> Stateful<Div> {
     theme
         .button(Button::Toolbar, Interaction::default(), "")
         .id(id)
+        .bg(transparent_black())
         .gap_1p5()
         .cursor_pointer()
         .hover(move |style| style.bg(gpui_rgb(hover)))
@@ -178,6 +179,9 @@ impl Render for PathWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
         let show_preview = self.preview_on && !self.settings;
+        let inspector_width = self
+            .inspector_width
+            .min((window.viewport_size().width - self.sidebar_width - px(280.)).max(px(0.)));
         theme
             .window_surface()
             .id("path-window")
@@ -250,12 +254,12 @@ impl Render for PathWindow {
                     } else {
                         self.directory(cx)
                     }))
-                    .when(show_preview, |layout| {
+                    .when(show_preview && inspector_width >= px(100.), |layout| {
                         layout
-                            .child(resize_handle(theme, Pane::Inspector, self.inspector_width))
+                            .child(resize_handle(theme, Pane::Inspector, inspector_width))
                             .child(
                                 div()
-                                    .w(self.inspector_width)
+                                    .w(inspector_width)
                                     .h_full()
                                     .flex_shrink_0()
                                     .child(self.inspector(cx)),
@@ -661,13 +665,23 @@ impl PathWindow {
             ("Видео", dirs::video_dir(), "video", Rgb::from_hex(0x7665A9)),
         ];
         let link = |id, label: String, icon, tone, path: PathBuf| {
-            button(theme, id)
+            let selected = path == self.path() && !self.settings;
+            theme
+                .nav_item(
+                    Interaction {
+                        selected,
+                        ..Interaction::default()
+                    },
+                    "",
+                )
+                .id(id)
                 .w_full()
                 .h(px(36.))
                 .justify_start()
                 .gap_2p5()
-                .when(path == self.path() && !self.settings, |b| {
-                    b.bg(rgb(theme.tokens.colors.selected.hex()))
+                .cursor_pointer()
+                .when(!selected, |b| {
+                    b.hover(move |b| b.bg(gpui_rgb(theme.tokens.colors.hover)))
                 })
                 .child(place_icon(icon, tone))
                 .child(div().truncate().child(label))
@@ -962,7 +976,7 @@ impl PathWindow {
         cx: &Context<Self>,
     ) -> Vec<Stateful<Div>> {
         let theme = self.theme;
-        let focused = self.rows_focus.is_focused(window);
+        let focused = self.rows_focus.is_focused(window) && window.last_input_was_keyboard();
         range
             .map(|index| {
                 let entry = &self.rows[self.visible[index]];

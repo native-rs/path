@@ -59,7 +59,7 @@ fn main() {
             window_min_size: Some(size(px(680.), px(440.))),
             titlebar: Some(TitlebarOptions {
                 title: Some("Path".into()),
-                    appears_transparent: true,
+                appears_transparent: true,
                 ..Default::default()
             }),
             window_background: WindowBackgroundAppearance::Opaque,
@@ -84,13 +84,13 @@ fn main() {
             })
         });
         cx.spawn(async move |cx| match opened.await {
-                    Ok(handle) => {
-                        cx.update(|app| {
-                            let _ = handle.update(app, |_, window, _| {
-                                window.activate_window();
-                                window.refresh();
-                            });
-                        });
+            Ok(handle) => {
+                cx.update(|app| {
+                    let _ = handle.update(app, |_, window, _| {
+                        window.activate_window();
+                        window.refresh();
+                    });
+                });
             }
             Err(error) => {
                 eprintln!("Не удалось открыть окно Path: {error:#}");
