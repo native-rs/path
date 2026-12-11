@@ -1926,19 +1926,36 @@ mod tests {
         let t = tracker();
         t.cancel.store(true, Ordering::Relaxed);
         let _ = copy(&[src.clone()], &dst, &t, 4);
-        // whatever exists is complete: no file differs from its source
-        let mut stack = vec![dst.join("kaynak")];
-        while let Some(d) = stack.pop() {
-            for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
-                let p = e.path();
-                if p.is_dir() {
-                    stack.push(p);
-                } else {
-                    let rel = p.strip_prefix(dst.join("kaynak")).unwrap();
-                    assert_eq!(std::fs::read(&p).unwrap(), std::fs::read(src.join(rel)).unwrap());
-                }
-            }
-        }
+        assert!(std::fs::read_dir(&dst).unwrap().next().is_none(), "a pre-cancelled copy must not leave empty folders");
+        let absent = base.join("absent");
+        assert!(!transfer(Transfer::Move, &[src.clone()], &absent, Arc::new(t)).unwrap());
+        assert!(!absent.exists(), "a pre-cancelled move must not create its destination");
+        assert!(src.exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn cancelling_a_conflict_stops_every_phase_of_the_transfer() {
+        let base = base("fastcopy-cancel-conflict");
+        let (src, dst) = (base.join("source"), base.join("destination"));
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&dst).unwrap();
+        let a = src.join("a.txt");
+        let b = src.join("b.txt");
+        let old = dst.join("a.txt");
+        std::fs::write(&a, b"incoming").unwrap();
+        std::fs::write(&b, b"unrelated item in the same move").unwrap();
+        std::fs::write(&old, b"existing").unwrap();
+        let mut t = tracker();
+        t.ask = Some(Box::new(|_| None));
+        let t = Arc::new(t);
+        assert!(!transfer(Transfer::Move, &[a.clone(), b.clone()], &dst, t.clone()).unwrap());
+        assert!(t.cancel.load(Ordering::Relaxed), "later phases must see the cancellation");
+        assert!(t.results.lock().unwrap().is_empty());
+        assert_eq!(std::fs::read(a).unwrap(), b"incoming");
+        assert_eq!(std::fs::read(b).unwrap(), b"unrelated item in the same move");
+        assert_eq!(std::fs::read(old).unwrap(), b"existing");
+        assert!(!dst.join("b.txt").exists());
         let _ = std::fs::remove_dir_all(&base);
     }
 
