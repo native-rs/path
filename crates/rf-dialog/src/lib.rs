@@ -955,6 +955,55 @@ mod com {
         use super::*;
         use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 
+        #[test]
+        fn passive_file_dialog_options_keep_state_visibility_and_labels() {
+            use crate::proto::{CheckValue, ControlKind, Response};
+            unsafe {
+                let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+                let instance = windows::core::ComObject::new(Dialog::new(true).unwrap());
+                let dialog: IFileDialog = instance.to_interface();
+                let custom: IFileDialogCustomize = dialog.cast().unwrap();
+                dialog.cast::<IFileDialog2>().unwrap().SetCancelButtonLabel(w!("Back")).unwrap();
+                dialog.SetFileNameLabel(w!("Export as")).unwrap();
+                custom.StartVisualGroup(40, w!("Export options")).unwrap();
+                custom.AddCheckButton(41, w!("Include details"), false).unwrap();
+                custom.AddCheckButton(42, w!("Read-only option"), true).unwrap();
+                custom.SetControlState(42, CDCS_VISIBLE).unwrap();
+                custom.AddCheckButton(43, w!("Internal option"), true).unwrap();
+                custom.SetControlState(43, CDCS_ENABLED).unwrap();
+                custom.AddText(44, w!("The dialog uses these options.")).unwrap();
+                custom.EndVisualGroup().unwrap();
+                custom.SetControlLabel(41, w!("Include file details")).unwrap();
+
+                let request = instance.request(HWND::default());
+                assert_eq!(request.cancel_label, "Back");
+                assert_eq!(request.file_name_label, "Export as");
+                let options = instance.passive_controls().unwrap();
+                assert_eq!(options.iter().map(|option| option.id).collect::<Vec<_>>(), [40, 41, 42, 44]);
+                assert_eq!(options[0].kind, ControlKind::Group);
+                assert_eq!(options[1].label, "Include file details");
+                assert_eq!(options[1].group, Some(40));
+                assert_eq!(options[1].kind, ControlKind::Checkbox { checked: false });
+                assert!(!options[2].enabled);
+
+                let valid = vec![CheckValue { id: 41, checked: true }, CheckValue { id: 42, checked: true }];
+                let mut invalid = valid.clone();
+                invalid[1].checked = false;
+                assert!(!instance.apply_checks(&options, Some(&invalid)));
+                assert!(!custom.GetCheckButtonState(41).unwrap().as_bool());
+                assert!(!instance.apply_checks(&options, None));
+                CANNED.with(|reply| *reply.borrow_mut() = Some(Response {
+                    ok: true,
+                    paths: vec![std::env::temp_dir().join("export-test.txt").to_string_lossy().into_owned()],
+                    checks: Some(valid),
+                    ..Default::default()
+                }));
+                dialog.Show(None).unwrap();
+                assert!(custom.GetCheckButtonState(41).unwrap().as_bool());
+                assert!(custom.GetCheckButtonState(42).unwrap().as_bool());
+            }
+        }
+
         /// Issue 589: as Windows' dialog does, ours says no to IInspectable, IAgileObject and IMarshal from each of its
         /// interfaces, and still works.
         #[test]
