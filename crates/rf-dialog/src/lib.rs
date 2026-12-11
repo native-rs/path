@@ -345,6 +345,7 @@ mod com {
                 cancel_label: st.cancel_label.clone(),
                 file_name_label: st.file_name_label.clone(),
                 controls: Vec::new(),
+                live_checks: false,
                 folder,
                 file_name: clean_file_name,
                 filters: st.filters.clone(),
@@ -358,7 +359,29 @@ mod com {
             }
         }
 
-        fn passive_controls(&self) -> Option<Vec<Control>> {
+        fn picker_controls(&self) -> Option<(Vec<Control>, bool)> {
+            let (sinks, filters) = {
+                let state = self.st.borrow();
+                if state.controls.is_empty() {
+                    return (!state.unsupported_controls).then_some((Vec::new(), false));
+                }
+                (state.sinks.iter().map(|(_, sink)| sink.clone()).collect::<Vec<_>>(), state.filters.len())
+            };
+            let controls = self.control_snapshot()?;
+            if sinks.is_empty() {
+                return Some((controls, false));
+            }
+            // Multiple types or a file-event-only sink may require updating controls on selection changes.
+            if filters > 1
+                || !controls.iter().any(|control| matches!(control.kind, ControlKind::Checkbox { .. }))
+                || !sinks.iter().all(|sink| sink.cast::<IFileDialogControlEvents>().is_ok())
+            {
+                return None;
+            }
+            Some((controls, true))
+        }
+
+        fn control_snapshot(&self) -> Option<Vec<Control>> {
             let controls = {
                 let state = self.st.borrow();
                 if state.unsupported_controls {
@@ -366,10 +389,6 @@ mod com {
                 }
                 if state.controls.is_empty() {
                     return Some(Vec::new());
-                }
-                // Event handlers may change controls as the user navigates or changes an option.
-                if !state.sinks.is_empty() {
-                    return None;
                 }
                 state.controls.clone()
             };
@@ -390,6 +409,28 @@ mod com {
                 shown.push(control);
             }
             Some(shown)
+        }
+
+        fn check_changed(
+            &self, custom: &IFileDialogCustomize, shown: &[Control], value: CheckValue,
+        ) -> Option<Vec<Control>> {
+            let (current, live) = self.picker_controls()?;
+            if !live || !same_control_layout(shown, &current) {
+                return None;
+            }
+            let control = current.iter().find(|control| control.id == value.id && control.enabled)?;
+            let ControlKind::Checkbox { checked } = control.kind else { return None };
+            if checked == value.checked {
+                return Some(current);
+            }
+            unsafe { custom.SetCheckButtonState(value.id, value.checked) }.ok()?;
+            let sinks: Vec<_> = self.st.borrow().sinks.iter().map(|(_, sink)| sink.clone()).collect();
+            for sink in sinks {
+                let events: IFileDialogControlEvents = sink.cast().ok()?;
+                let _ = unsafe { events.OnCheckButtonToggled(custom, value.id, value.checked) };
+            }
+            let updated = self.control_snapshot()?;
+            same_control_layout(shown, &updated).then_some(updated)
         }
 
         fn apply_checks(&self, controls: &[Control], values: Option<&[CheckValue]>) -> bool {
@@ -420,6 +461,12 @@ mod com {
             }
             true
         }
+    }
+
+    fn same_control_layout(before: &[Control], after: &[Control]) -> bool {
+        before.len() == after.len() && before.iter().zip(after).all(|(a, b)| {
+            a.id == b.id && a.group == b.group && std::mem::discriminant(&a.kind) == std::mem::discriminant(&b.kind)
+        })
     }
 
     /// A folder and a file that every Windows has, for asking an app what its OK button says for each.
@@ -499,7 +546,7 @@ mod com {
             if std::env::var_os("RUSTYFILES_DIALOG_OFF").is_some() {
                 return self.show_windows(owner, "override disabled");
             }
-            if self.passive_controls().is_none() {
+            if self.picker_controls().is_none() {
                 return self.show_windows(owner, "custom controls require Windows");
             }
             let folder_label = self.folder_label();
@@ -529,10 +576,11 @@ mod com {
                     }
                 }
             }
-            let Some(controls) = self.passive_controls() else {
+            let Some((controls, live_checks)) = self.picker_controls() else {
                 return self.show_windows(owner, "custom controls changed during initialization");
             };
             req.controls = controls;
+            req.live_checks = live_checks;
             if has_owner {
                 unsafe {
                     let _ = EnableWindow(owner, false);
@@ -543,7 +591,10 @@ mod com {
             #[cfg(test)]
             let answer = tests::CANNED.with(|c| c.borrow_mut().take());
             #[cfg(not(test))]
-            let answer = crate::ipc::pick(&req, owner);
+            let answer = crate::ipc::pick(&req, owner, |value| {
+                let custom = self.to_interface::<IFileDialogCustomize>();
+                self.check_changed(&custom, &req.controls, value)
+            });
             if has_owner {
                 unsafe {
                     let _ = EnableWindow(owner, true);
@@ -561,7 +612,19 @@ mod com {
                 crate::log("show: cancelled");
                 return Err(ERROR_CANCELLED.to_hresult().into());
             }
-            if !self.apply_checks(&req.controls, resp.checks.as_deref()) {
+            let checks_accepted = if req.live_checks {
+                // Every change has already reached the app on its original dialog thread.
+                resp.live_checks && self.control_snapshot().is_some_and(|controls| {
+                    let current = controls.iter().filter_map(|control| match control.kind {
+                        ControlKind::Checkbox { checked } => Some(CheckValue { id: control.id, checked }),
+                        _ => None,
+                    });
+                    resp.checks.as_ref().is_some_and(|values| current.eq(values.iter().copied()))
+                })
+            } else {
+                self.apply_checks(&req.controls, resp.checks.as_deref())
+            };
+            if !checks_accepted {
                 return self.show_windows(owner, "option values unavailable from Path");
             }
             crate::log(&format!("show: {:?} picked {} item(s), {} event sink(s)", req.mode, resp.paths.len(), self.st.borrow().sinks.len()));
@@ -1085,7 +1148,8 @@ mod com {
                 let request = instance.request(HWND::default());
                 assert_eq!(request.cancel_label, "Back");
                 assert_eq!(request.file_name_label, "Export as");
-                let options = instance.passive_controls().unwrap();
+                let (options, live) = instance.picker_controls().unwrap();
+                assert!(!live);
                 assert_eq!(options.iter().map(|option| option.id).collect::<Vec<_>>(), [40, 41, 42, 44]);
                 assert_eq!(options[0].kind, ControlKind::Group);
                 assert_eq!(options[1].label, "Include file details");
@@ -1111,8 +1175,34 @@ mod com {
 
                 let sink: IFileDialogEvents = WpfLike { got: Default::default() }.into();
                 let cookie = dialog.Advise(&sink).unwrap();
-                assert!(instance.passive_controls().is_none());
+                assert!(instance.picker_controls().is_none());
                 dialog.Unadvise(cookie).unwrap();
+            }
+        }
+
+        #[test]
+        fn checkbox_event_reaches_the_application_and_refreshes_path_options() {
+            unsafe {
+                let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+                let instance = windows::core::ComObject::new(Dialog::new(true).unwrap());
+                let dialog: IFileDialog = instance.to_interface::<IFileSaveDialog>().cast().unwrap();
+                let custom: IFileDialogCustomize = dialog.cast().unwrap();
+                custom.AddCheckButton(41, w!("Include details"), false).unwrap();
+                custom.AddCheckButton(42, w!("Details unavailable"), false).unwrap();
+                custom.SetControlState(42, CDCS_VISIBLE).unwrap();
+                let told = std::rc::Rc::new(RefCell::new(Vec::new()));
+                let sink: IFileDialogEvents = Remembers { told: told.clone() }.into();
+                dialog.Advise(&sink).unwrap();
+
+                let (controls, live_checks) = instance.picker_controls().unwrap();
+                assert!(live_checks);
+                assert!(instance.check_changed(&custom, &controls, CheckValue { id: 42, checked: true }).is_none());
+                let controls = instance.check_changed(&custom, &controls, CheckValue { id: 41, checked: true }).unwrap();
+                assert_eq!(*told.borrow(), [custom.as_raw()]);
+                assert_eq!(controls[0].kind, ControlKind::Checkbox { checked: true });
+                assert_eq!(controls[1].label, "Keep metadata");
+                assert!(controls[1].enabled);
+                assert_eq!(controls[1].kind, ControlKind::Checkbox { checked: true });
             }
         }
 
@@ -1270,9 +1360,29 @@ mod com {
         }
 
         /// An app's sink that remembers which dialog it was told about, and refuses the file (S_FALSE) as an app that checks it does.
-        #[implement(IFileDialogEvents)]
+        #[implement(IFileDialogEvents, IFileDialogControlEvents)]
         struct Remembers {
             told: std::rc::Rc<RefCell<Vec<*mut c_void>>>,
+        }
+
+        #[allow(non_snake_case)]
+        impl IFileDialogControlEvents_Impl for Remembers_Impl {
+            fn OnItemSelected(&self, _: Ref<IFileDialogCustomize>, _: u32, _: u32) -> Result<()> { Ok(()) }
+            fn OnButtonClicked(&self, _: Ref<IFileDialogCustomize>, _: u32) -> Result<()> { Ok(()) }
+            fn OnControlActivating(&self, _: Ref<IFileDialogCustomize>, _: u32) -> Result<()> { Ok(()) }
+            fn OnCheckButtonToggled(&self, custom: Ref<IFileDialogCustomize>, id: u32, checked: WBOOL) -> Result<()> {
+                let custom = custom.ok()?;
+                self.told.borrow_mut().push(custom.as_raw());
+                assert_eq!(id, 41);
+                assert!(checked.as_bool());
+                unsafe {
+                    assert!(custom.GetCheckButtonState(id)?.as_bool());
+                    custom.SetControlLabel(42, w!("Keep metadata"))?;
+                    custom.SetControlState(42, CDCS_VISIBLE | CDCS_ENABLED)?;
+                    custom.SetCheckButtonState(42, true)?;
+                }
+                Ok(())
+            }
         }
 
         #[allow(non_snake_case)]

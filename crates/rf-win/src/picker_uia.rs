@@ -592,9 +592,11 @@ impl PickerUiaHandle {
         *self.state.name.lock().unwrap_or_else(|p| p.into_inner()) = name.to_string();
     }
 
-    pub fn set_check(&self, id: u32, checked: bool) {
-        if let Some(check) = self.state.checks.lock().unwrap_or_else(|p| p.into_inner()).iter_mut().find(|check| check.id == id) {
-            check.checked = checked;
+    pub fn update_checks(&self, updated: Vec<PickerUiaCheck>) {
+        let mut checks = self.state.checks.lock().unwrap_or_else(|p| p.into_inner());
+        // Child fragments keep their indices for the lifetime of the picker.
+        if checks.iter().map(|check| check.id).eq(updated.iter().map(|check| check.id)) {
+            *checks = updated;
         }
     }
 

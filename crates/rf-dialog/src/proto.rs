@@ -44,6 +44,22 @@ pub struct CheckValue {
     pub checked: bool,
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum PickerMessage {
+    CheckChanged { check_changed: CheckValue },
+    Finished(Response),
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct CheckUpdate {
+    /// None asks Path to close and reopen the Windows dialog for this request.
+    pub controls: Option<Vec<Control>>,
+}
+
+// A live update must fit in the pipe buffer so the picker can read it only after the entire frame arrives.
+pub const MAX_CHECK_UPDATE_BYTES: usize = 60 << 10;
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
 pub struct Request {
     pub mode: Mode,
@@ -57,6 +73,8 @@ pub struct Request {
     pub file_name_label: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub controls: Vec<Control>,
+    #[serde(default)]
+    pub live_checks: bool,
     /// Folder to start in (the app's choice, else its default).
     pub folder: Option<String>,
     pub file_name: String,
@@ -107,6 +125,8 @@ pub struct Response {
     /// Presence also acknowledges that the picker rendered the additional controls.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checks: Option<Vec<CheckValue>>,
+    #[serde(default)]
+    pub live_checks: bool,
 }
 
 /// The programs whose Open / Save windows stay Windows' own (issue 371: "a per-app blacklist ... One incompatible app wouldn't

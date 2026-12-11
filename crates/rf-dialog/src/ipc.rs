@@ -18,7 +18,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{HSTRING, PCWSTR};
 
-use crate::proto::{Request, Response};
+use crate::proto::{CheckUpdate, CheckValue, Control, PickerMessage, Request, Response};
 
 /// How long rustyfiles may take to pick up the request (a cold start is well under a second).
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -167,7 +167,9 @@ fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
 
 /// Asks rustyfiles. `None`: it couldn't be reached or broke off (the caller shows Windows'
 /// own dialog instead).
-pub fn pick(req: &Request, owner: HWND) -> Option<Response> {
+pub fn pick(
+    req: &Request, owner: HWND, mut check_changed: impl FnMut(CheckValue) -> Option<Vec<Control>>,
+) -> Option<Response> {
     static N: AtomicU32 = AtomicU32::new(0);
     let prefix = crate::proto::PICK_PIPE_PREFIX;
     let name = format!("{prefix}{}-{}-{}", unsafe { GetCurrentProcessId() }, N.fetch_add(1, Ordering::Relaxed), unguessable());
@@ -234,16 +236,44 @@ pub fn pick(req: &Request, owner: HWND) -> Option<Response> {
         if !io(pipe.0, event.0, &mut out, true) {
             return None;
         }
-        let mut len = [0u8; 4];
-        if !io(pipe.0, event.0, &mut len, false) {
-            crate::log("pick: the answer didn't arrive (pipe closed)");
-            return None;
+        let mut live = req.live_checks;
+        let mut used_live_checks = false;
+        loop {
+            let mut len = [0u8; 4];
+            if !io(pipe.0, event.0, &mut len, false) {
+                crate::log("pick: the answer didn't arrive (pipe closed)");
+                return used_live_checks.then(Response::default);
+            }
+            let len = u32::from_le_bytes(len);
+            if len > 16 << 20 {
+                return None;
+            }
+            let mut body = vec![0u8; len as usize];
+            if !io(pipe.0, event.0, &mut body, false) {
+                return used_live_checks.then(Response::default);
+            }
+            match serde_json::from_slice(&body).ok()? {
+                PickerMessage::Finished(response) => return Some(response),
+                PickerMessage::CheckChanged { check_changed: value } if live => {
+                    used_live_checks = true;
+                    // This is the caller's original dialog thread, so its COM event sinks need no marshaling.
+                    let controls = check_changed(value);
+                    live = controls.is_some();
+                    out.clear();
+                    crate::proto::write_msg(&mut out, &CheckUpdate { controls }).ok()?;
+                    if out.len() > crate::proto::MAX_CHECK_UPDATE_BYTES {
+                        live = false;
+                        out.clear();
+                        crate::proto::write_msg(&mut out, &CheckUpdate { controls: None }).ok()?;
+                    }
+                    if !io(pipe.0, event.0, &mut out, true) {
+                        // The user can close Path while the app is still handling a checkbox event.
+                        // A closed picker during that callback must not reopen a different dialog.
+                        return Some(Response::default());
+                    }
+                }
+                PickerMessage::CheckChanged { .. } => return None,
+            }
         }
-        let mut body = vec![0u8; u32::from_le_bytes(len).min(16 << 20) as usize];
-        crate::log(&format!("pick: answer of {} bytes", body.len()));
-        if !io(pipe.0, event.0, &mut body, false) {
-            return None;
-        }
-        serde_json::from_slice(&body).ok()
     }
 }
