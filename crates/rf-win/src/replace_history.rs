@@ -20,6 +20,8 @@ use windows::Win32::Storage::FileSystem::{
 
 use crate::fileops::{Tracker, Transfer, rename_no_replace};
 
+mod replay;
+
 fn open_item(path: &Path, access: u32) -> io::Result<File> {
     OpenOptions::new()
         .access_mode(access)
