@@ -1,33 +1,124 @@
 use super::*;
+use crate::command_icons::CommandIcon;
+use crate::shell_icons::IconKey;
 use chrono::{DateTime, Days, Local};
-use gpui_kit::base::{h_resizable, resizable_panel};
-use gpui_kit::component::{Icon, Sizable, input::Input};
-use gpui_kit::prelude::FluentBuilder;
-use native_ui::{Button, Interaction, Theme};
+use layout::{FileColumns, FileLayout, popup_origin};
+use native_ui::{Button, Icon, Interaction, Rgb, gpui_kit::gpui_rgb};
+use std::cell::Cell;
 use std::ops::Range;
 
-const DESIGN: Theme = Theme::LIGHT;
-const INK: u32 = DESIGN.colors.ink.hex();
-const MUTED: u32 = DESIGN.colors.muted.hex();
-const LINE: u32 = DESIGN.colors.rule.hex();
-const PAPER: u32 = DESIGN.colors.paper.hex();
-const RAIL: u32 = DESIGN.colors.canvas.hex();
-const HOVER: u32 = DESIGN.colors.hover.hex();
-const SELECT: u32 = DESIGN.colors.selected.hex();
-const FOCUS: u32 = DESIGN.colors.focus.hex();
-
-fn glyph(name: &str) -> Icon {
-    Icon::default()
-        .path(format!("icons/{name}.svg"))
-        .small()
-        .text_color(rgb(MUTED))
+#[derive(Clone, Copy)]
+enum Pane {
+    Sidebar,
+    Inspector,
 }
 
-fn place_icon(name: &str, tone: native_ui::Rgb) -> Icon {
-    Icon::default()
-        .path(format!("icons/{name}.svg"))
-        .small()
-        .text_color(rgb(tone.hex()))
+struct PaneResize {
+    pane: Pane,
+    width: Pixels,
+    start: Cell<Pixels>,
+}
+
+struct InvisibleDrag;
+
+impl Render for InvisibleDrag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+struct FileTooltip {
+    name: String,
+    details: String,
+}
+
+impl Render for FileTooltip {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = *cx.global::<NativeTheme>();
+        theme
+            .popup_surface()
+            .flex()
+            .flex_col()
+            .max_w(px(380.))
+            .gap_1()
+            .text_size(px(12.))
+            .child(self.name.clone())
+            .child(
+                div()
+                    .text_color(gpui_rgb(theme.tokens.colors.muted))
+                    .child(self.details.clone()),
+            )
+    }
+}
+
+fn resize_handle(theme: NativeTheme, pane: Pane, width: Pixels) -> Stateful<Div> {
+    let rule = theme.tokens.colors.rule;
+    let hover = theme.tokens.colors.hover;
+    div()
+        .id(match pane {
+            Pane::Sidebar => "resize-sidebar",
+            Pane::Inspector => "resize-inspector",
+        })
+        .w(px(6.))
+        .h_full()
+        .flex_shrink_0()
+        .cursor(CursorStyle::ResizeLeftRight)
+        .border_l_1()
+        .border_color(gpui_rgb(rule))
+        .hover(move |style| style.bg(gpui_rgb(hover)))
+        .on_drag(
+            PaneResize {
+                pane,
+                width,
+                start: Cell::new(px(0.)),
+            },
+            |drag, _, window, cx| {
+                drag.start.set(window.mouse_position().x);
+                cx.new(|_| InvisibleDrag)
+            },
+        )
+}
+
+fn place_icon(name: &str, tone: Rgb) -> Div {
+    file_glyph(name, tone, 16.)
+}
+
+fn file_glyph(name: &str, tone: Rgb, size: f32) -> Div {
+    let mark = match name {
+        "folder" => Icon::Folder.code_point(),
+        "house" => Icon::Home.code_point(),
+        "download" => Icon::Download.code_point(),
+        "monitor" => '\u{E7F4}',
+        "image" => '\u{E8B9}',
+        "music" => '\u{E189}',
+        "video" => '\u{E714}',
+        "hard-drive" => '\u{EDA2}',
+        "table" => '\u{E80A}',
+        "archive" => '\u{E7B8}',
+        _ => '\u{E8A5}',
+    };
+    div()
+        .flex_shrink_0()
+        .font_family(native_ui::ICON_FONT)
+        .text_size(px(size))
+        .text_color(gpui_rgb(tone))
+        .child(mark.to_string())
+}
+
+fn artwork(image: Option<Arc<RenderImage>>, glyph: &str, color: Rgb, size: f32) -> Div {
+    div()
+        .size(px(size))
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .child(match image {
+            Some(image) => img(image)
+                .size_full()
+                .object_fit(ObjectFit::Contain)
+                .into_any_element(),
+            None => file_glyph(glyph, color, size).into_any_element(),
+        })
 }
 
 fn date_column() -> Div {
@@ -52,46 +143,31 @@ fn size_column() -> Div {
     div().w(px(71.)).flex_shrink_0().text_right().truncate()
 }
 
-fn button(id: impl Into<ElementId>) -> Stateful<Div> {
-    let hover = DESIGN.button(
-        Button::Quiet,
-        Interaction {
-            hovered: true,
-            ..Default::default()
-        },
-    );
-    let pressed = DESIGN.button(
-        Button::Quiet,
-        Interaction {
-            pressed: true,
-            ..Default::default()
-        },
-    );
-    div()
+fn button(theme: NativeTheme, id: impl Into<ElementId>) -> Stateful<Div> {
+    let hover = theme.tokens.colors.hover;
+    let pressed = theme.tokens.colors.pressed;
+    theme
+        .button(Button::Toolbar, Interaction::default(), "")
         .id(id)
-        .flex()
-        .items_center()
-        .justify_center()
+        .bg(transparent_black())
         .gap_1p5()
-        .h(px(f32::from(DESIGN.metrics.compact_height)))
-        .px_2()
-        .rounded(px(f32::from(DESIGN.metrics.control_radius)))
         .cursor_pointer()
-        .hover(move |style| style.bg(rgb(hover.fill.hex())))
-        .active(move |style| style.bg(rgb(pressed.fill.hex())))
+        .hover(move |style| style.bg(gpui_rgb(hover)))
+        .active(move |style| style.bg(gpui_rgb(pressed)))
 }
 
 fn control(
+    theme: NativeTheme,
     id: &'static str,
-    icon: &str,
+    icon: CommandIcon,
     enabled: bool,
     cx: &Context<PathWindow>,
     activate: impl Fn(&mut PathWindow, &mut Window, &mut Context<PathWindow>) + 'static,
 ) -> Stateful<Div> {
-    button(id)
+    button(theme, id)
         .w(px(32.))
         .px_0()
-        .child(glyph(icon))
+        .child(icon.render(theme))
         .when(!enabled, |b| b.opacity(0.42).cursor_default())
         .when(enabled, |b| {
             b.on_click(cx.listener(move |this, _, window, cx| activate(this, window, cx)))
@@ -99,21 +175,29 @@ fn control(
 }
 
 impl Render for PathWindow {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let show_preview = self.preview_on && !self.settings;
-        div()
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme;
+        let viewport = f32::from(window.viewport_size().width);
+        let sidebar = f32::from(self.sidebar_width);
+        let with_inspector = FileLayout::new(
+            viewport,
+            sidebar,
+            (!self.settings).then(|| f32::from(self.inspector_width)),
+        );
+        let compact_preview = !self.settings && with_inspector.inspector.is_none();
+        let layout = if self.preview_on {
+            with_inspector
+        } else {
+            FileLayout::new(viewport, sidebar, None)
+        };
+        let sidebar_width = px(layout.sidebar);
+        theme
+            .window_surface()
             .id("path-window")
+            .relative()
             .key_context("Path")
-            .size_full()
-            .flex()
-            .flex_col()
-            .font_family(DESIGN.typography.family)
-            .text_size(px(13.))
-            .text_color(rgb(INK))
-            .bg(if self.acrylic {
-                rgba((RAIL << 8) | 0xc9)
-            } else {
-                rgb(RAIL).into()
+            .when(!self.mica, |root| {
+                root.bg(gpui_rgb(theme.tokens.colors.canvas))
             })
             .on_action(cx.listener(|this, _: &Back, window, cx| this.step(-1, window, cx)))
             .on_action(cx.listener(|this, _: &Forward, window, cx| this.step(1, window, cx)))
@@ -135,44 +219,223 @@ impl Render for PathWindow {
                 cx.listener(|this, _: &NewFolder, window, cx| this.begin_editor(false, window, cx)),
             )
             .on_action(cx.listener(|this, _: &Escape, window, cx| {
+                this.context_menu = None;
+                this.compact_preview_open = false;
                 this.editor = None;
                 this.editing_address = false;
                 window.focus(&this.rows_focus, cx);
                 cx.notify();
             }))
-            .child(self.titlebar(cx))
-            .child(self.navigation(cx))
-            .child(self.toolbar(cx))
+            .child(self.titlebar(window, cx))
+            .child(self.navigation(window, cx))
+            .child(self.toolbar(compact_preview, cx))
             .child(
-                div().min_h_0().flex_1().child(
-                    h_resizable("path-panes")
-                        .child(
-                            resizable_panel()
-                                .size(px(225.))
-                                .size_range(px(170.)..px(318.))
-                                .child(self.sidebar(cx)),
-                        )
-                        .child(resizable_panel().size_range(px(310.)..px(2400.)).child(
-                            if self.settings {
-                                self.settings_view(cx)
-                            } else {
-                                self.directory(cx)
-                            },
-                        ))
-                        .child(
-                            resizable_panel()
-                                .size(px(248.))
-                                .size_range(px(176.)..px(420.))
-                                .visible(show_preview)
-                                .child(self.inspector(cx)),
-                        ),
-                ),
+                div()
+                    .relative()
+                    .flex()
+                    .min_h_0()
+                    .flex_1()
+                    .on_drag_move::<PaneResize>(cx.listener(
+                        |this, event: &DragMoveEvent<PaneResize>, _, cx| {
+                            let drag = event.drag(cx);
+                            let delta = event.event.position.x - drag.start.get();
+                            match drag.pane {
+                                Pane::Sidebar => {
+                                    this.sidebar_width =
+                                        (drag.width + delta).clamp(px(170.), px(318.))
+                                }
+                                Pane::Inspector => {
+                                    this.inspector_width =
+                                        (drag.width - delta).clamp(px(176.), px(420.))
+                                }
+                            }
+                            cx.notify();
+                        },
+                    ))
+                    .child(
+                        div()
+                            .w(sidebar_width)
+                            .h_full()
+                            .flex_shrink_0()
+                            .child(self.sidebar(cx)),
+                    )
+                    .child(resize_handle(theme, Pane::Sidebar, sidebar_width))
+                    .child(div().flex_1().min_w_0().h_full().child(if self.settings {
+                        self.settings_view(cx).into_any_element()
+                    } else {
+                        self.directory(layout.columns, cx).into_any_element()
+                    }))
+                    .when_some(layout.inspector.map(px), |layout, inspector_width| {
+                        layout
+                            .child(resize_handle(theme, Pane::Inspector, inspector_width))
+                            .child(
+                                div()
+                                    .w(inspector_width)
+                                    .h_full()
+                                    .flex_shrink_0()
+                                    .child(self.inspector(cx)),
+                            )
+                    })
+                    .when(compact_preview && self.compact_preview_open, |layout| {
+                        layout
+                            .child(
+                                div()
+                                    .id("dismiss-compact-preview")
+                                    .absolute()
+                                    .inset_0()
+                                    .occlude()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.compact_preview_open = false;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .id("compact-preview")
+                                    .absolute()
+                                    .top_0()
+                                    .bottom_0()
+                                    .right_0()
+                                    .w(px(250.))
+                                    .border_l_1()
+                                    .border_color(gpui_rgb(theme.tokens.colors.rule))
+                                    .child(self.inspector(cx)),
+                            )
+                    }),
             )
+            .when_some(self.context_menu, |layout, position| {
+                layout.child(self.file_menu(position, window, cx))
+            })
     }
 }
 
 impl PathWindow {
-    fn titlebar(&self, cx: &Context<Self>) -> Div {
+    fn file_menu(
+        &self,
+        position: Point<Pixels>,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let theme = self.theme;
+        let size = window.viewport_size();
+        type Command = (
+            &'static str,
+            CommandIcon,
+            fn(&mut PathWindow, &mut Window, &mut Context<PathWindow>),
+        );
+        let selection = self.selection.len();
+        let mut commands: Vec<Command> = Vec::new();
+        if selection == 1 {
+            commands.push(("Открыть", CommandIcon::Open, Self::open_selected));
+        } else if selection == 0 {
+            commands.push((
+                "Создать папку",
+                CommandIcon::NewFolder,
+                |app, window, cx| {
+                    app.begin_editor(false, window, cx);
+                },
+            ));
+            commands.push(("Обновить", CommandIcon::Refresh, Self::reload));
+        }
+        if selection > 0 {
+            commands.push((
+                "Копировать",
+                CommandIcon::Copy,
+                |app, window, cx| {
+                    app.clipboard(file_ops::Operation::Copy, window, cx);
+                },
+            ));
+            commands.push(("Вырезать", CommandIcon::Cut, |app, window, cx| {
+                app.clipboard(file_ops::Operation::Move, window, cx);
+            }));
+        }
+        commands.push(("Вставить", CommandIcon::Paste, Self::paste));
+        if selection == 1 {
+            commands.push((
+                "Переименовать",
+                CommandIcon::Rename,
+                |app, window, cx| {
+                    app.begin_editor(true, window, cx);
+                },
+            ));
+        }
+        commands.push((
+            "Копировать путь",
+            CommandIcon::Link,
+            |app, _, cx| app.copy_paths(cx),
+        ));
+        if let Some(folder) = self.pin_target() {
+            let label = if self.pins.contains(&folder) {
+                "Открепить папку"
+            } else {
+                "Закрепить папку"
+            };
+            commands.push((label, CommandIcon::Pin, |app, _, cx| {
+                if let Some(folder) = app.pin_target() {
+                    app.toggle_pin(&folder, cx);
+                }
+            }));
+        }
+        if selection > 0 {
+            commands.push(("В корзину", CommandIcon::Delete, Self::recycle));
+        }
+        if selection == 1 {
+            commands.push(("Свойства", CommandIcon::Properties, Self::properties));
+        }
+        let width = 242.;
+        let height = f32::from(theme.tokens.metrics.button_height) * commands.len() as f32
+            + f32::from(theme.tokens.metrics.gap_sm) * 2.
+            + 2.;
+        let (left, top) = popup_origin(
+            (f32::from(position.x), f32::from(position.y)),
+            (width, height),
+            (f32::from(size.width), f32::from(size.height)),
+        );
+        div()
+            .absolute()
+            .inset_0()
+            .id("dismiss-file-menu")
+            .occlude()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.context_menu = None;
+                    cx.notify();
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _, _, cx| {
+                    this.context_menu = None;
+                    cx.notify();
+                }),
+            )
+            .child(
+                theme
+                    .popup_surface()
+                    .absolute()
+                    .top(px(top))
+                    .left(px(left))
+                    .w(px(width))
+                    .flex()
+                    .flex_col()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .children(commands.into_iter().map(|(label, icon, invoke)| {
+                        button(theme, label)
+                            .justify_start()
+                            .child(icon.render(theme))
+                            .child(label)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.context_menu = None;
+                                invoke(this, window, cx);
+                                cx.notify();
+                            }))
+                    })),
+            )
+    }
+
+    fn titlebar(&self, window: &Window, cx: &Context<Self>) -> Div {
+        let theme = self.theme;
         div()
             .h(px(48.))
             .flex_shrink_0()
@@ -205,14 +468,18 @@ impl PathWindow {
                             .w(px(157.))
                             .px_1()
                             .rounded(px(8.))
-                            .bg(if active { rgb(PAPER) } else { rgb(RAIL) })
+                            .bg(if active {
+                                rgb(theme.tokens.colors.paper.hex())
+                            } else {
+                                rgb(theme.tokens.colors.canvas.hex())
+                            })
                             .child(
-                                button(("tab", index))
+                                button(theme, ("tab", index))
                                     .h(px(29.))
                                     .justify_start()
                                     .min_w_0()
                                     .flex_1()
-                                    .child(place_icon("folder", DESIGN.icons.folder))
+                                    .child(place_icon("folder", Rgb::from_hex(0xDC9A32)))
                                     .child(div().truncate().child(title(tab.path())))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.active = index;
@@ -221,11 +488,11 @@ impl PathWindow {
                             )
                             .when(self.tabs.len() > 1, |tab| {
                                 tab.child(
-                                    button(("close-tab", index))
+                                    button(theme, ("close-tab", index))
                                         .h(px(24.))
                                         .w(px(24.))
                                         .px_0()
-                                        .child(glyph("x"))
+                                        .child(CommandIcon::Close.render(theme))
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             this.close_tab(index, window, cx)
                                         })),
@@ -233,9 +500,16 @@ impl PathWindow {
                             })
                     })),
             )
-            .child(control("new-tab", "plus", true, cx, |this, window, cx| {
-                this.add_tab(this.path().to_owned(), window, cx);
-            }))
+            .child(control(
+                theme,
+                "new-tab",
+                CommandIcon::Add,
+                true,
+                cx,
+                |this, window, cx| {
+                    this.add_tab(this.path().to_owned(), window, cx);
+                },
+            ))
             .child(
                 div()
                     .h_full()
@@ -244,31 +518,43 @@ impl PathWindow {
             )
             .children(
                 [
-                    ("min", "−", WindowControlArea::Min),
-                    ("max", "□", WindowControlArea::Max),
-                    ("close", "×", WindowControlArea::Close),
+                    ("min", Icon::WindowMinimize, WindowControlArea::Min),
+                    (
+                        "max",
+                        if window.is_maximized() {
+                            Icon::WindowRestore
+                        } else {
+                            Icon::WindowMaximize
+                        },
+                        WindowControlArea::Max,
+                    ),
+                    ("close", Icon::WindowClose, WindowControlArea::Close),
                 ]
-                .map(|(id, mark, area)| {
-                    button(id).w(px(41.)).child(mark).window_control_area(area)
+                .map(|(id, icon, area)| {
+                    button(theme, id)
+                        .w(px(45.))
+                        .flex_shrink_0()
+                        .child(theme.icon(icon).text_size(px(12.)))
+                        .window_control_area(area)
                 }),
             )
     }
 
-    fn navigation(&self, cx: &Context<Self>) -> Div {
+    fn navigation(&self, window: &Window, cx: &Context<Self>) -> Div {
+        let theme = self.theme;
         let tab = &self.tabs[self.active];
+        let compact = window.viewport_size().width < px(820.);
         let locations: Vec<_> = self
             .path()
             .ancestors()
-            .take(4)
+            .take(if compact { 2 } else { 4 })
             .map(Path::to_owned)
             .collect::<Vec<_>>()
             .into_iter()
             .rev()
             .collect();
         let route = if self.editing_address {
-            div()
-                .size_full()
-                .child(Input::new(&self.address).appearance(false).bordered(false))
+            div().size_full().child(self.address.clone())
         } else {
             div()
                 .flex()
@@ -281,12 +567,20 @@ impl PathWindow {
                     let current = path == self.path();
                     let label = title(&path);
                     let id = SharedString::from(path.to_string_lossy().into_owned());
-                    button(id)
+                    button(theme, id)
                         .min_w_0()
                         .h(px(27.))
                         .justify_start()
+                        .when(current, |button| {
+                            button
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .flex_shrink_0()
+                                .max_w(relative(0.55))
+                        })
                         .child(div().truncate().child(label))
-                        .when(!current, |button| button.child(glyph("chevron-right")))
+                        .when(!current, |button| {
+                            button.child(CommandIcon::ChevronRight.render(theme))
+                        })
                         .on_click(cx.listener(move |this, _, window, cx| {
                             if current {
                                 this.edit_address(window, cx);
@@ -313,29 +607,33 @@ impl PathWindow {
             .pb_2()
             .flex_shrink_0()
             .child(control(
+                theme,
                 "back",
-                "arrow-left",
+                CommandIcon::Back,
                 tab.position > 0,
                 cx,
                 |this, window, cx| this.step(-1, window, cx),
             ))
             .child(control(
+                theme,
                 "forward",
-                "arrow-right",
+                CommandIcon::Forward,
                 tab.position + 1 < tab.history.len(),
                 cx,
                 |this, window, cx| this.step(1, window, cx),
             ))
             .child(control(
+                theme,
                 "up",
-                "arrow-up",
+                CommandIcon::Up,
                 self.path().parent().is_some(),
                 cx,
                 PathWindow::up,
             ))
             .child(control(
+                theme,
                 "reload",
-                "refresh-cw",
+                CommandIcon::Refresh,
                 true,
                 cx,
                 |this, window, cx| {
@@ -350,8 +648,12 @@ impl PathWindow {
                     .h(px(32.))
                     .rounded(px(8.))
                     .border_1()
-                    .border_color(rgb(if self.editing_address { FOCUS } else { LINE }))
-                    .bg(rgb(PAPER))
+                    .border_color(rgb(if self.editing_address {
+                        theme.tokens.colors.focus.hex()
+                    } else {
+                        theme.tokens.colors.rule.hex()
+                    }))
+                    .bg(rgb(theme.tokens.colors.paper.hex()))
                     .child(route),
             )
             .child(
@@ -361,46 +663,36 @@ impl PathWindow {
                     .gap_1()
                     .pl_2()
                     .h(px(32.))
-                    .w(px(176.))
+                    .w(px(if compact { 144. } else { 176. }))
                     .flex_shrink_0()
                     .rounded(px(8.))
                     .border_1()
-                    .border_color(rgb(LINE))
-                    .bg(rgb(PAPER))
-                    .child(glyph("search"))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex_1()
-                            .child(Input::new(&self.query).appearance(false).bordered(false)),
-                    ),
+                    .border_color(rgb(theme.tokens.colors.rule.hex()))
+                    .bg(rgb(theme.tokens.colors.paper.hex()))
+                    .child(CommandIcon::Search.render(theme))
+                    .child(div().min_w_0().flex_1().child(self.query.clone())),
             )
     }
 
-    fn toolbar(&self, cx: &Context<Self>) -> Div {
-        div()
-            .flex()
-            .items_center()
-            .gap_1()
-            .px_3()
-            .h(px(40.))
+    fn toolbar(&self, compact_preview: bool, cx: &Context<Self>) -> Div {
+        let theme = self.theme;
+        theme
+            .toolbar()
             .flex_shrink_0()
-            .border_b_1()
-            .border_color(rgb(LINE))
             .child(
-                button("create-folder")
-                    .child(glyph("plus"))
+                button(theme, "create-folder")
+                    .child(CommandIcon::NewFolder.render(theme))
                     .child("Новая папка")
                     .on_click(
                         cx.listener(|this, _, window, cx| this.begin_editor(false, window, cx)),
                     ),
             )
-            .when(self.selected.is_some(), |bar| {
-                bar.child(button("rename").child("Переименовать").on_click(
+            .when(self.selected_entry().is_some(), |bar| {
+                bar.child(button(theme, "rename").child("Переименовать").on_click(
                     cx.listener(|this, _, window, cx| this.begin_editor(true, window, cx)),
                 ))
                 .child(
-                    button("copy-path")
+                    button(theme, "copy-path")
                         .child("Копировать путь")
                         .on_click(cx.listener(|this, _, _, cx| {
                             if let Some(entry) = this.selected_entry() {
@@ -413,80 +705,119 @@ impl PathWindow {
                 )
             })
             .child(div().flex_1())
-            .child(
-                button("preview")
-                    .child(glyph("panel-right"))
-                    .child("Просмотр")
-                    .when(self.preview_on, |b| b.bg(rgb(SELECT)))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.preview_on = !this.preview_on;
-                        if this.preview_on {
-                            if let Some(index) = this.selected.as_ref().and_then(|name| {
-                                this.visible
-                                    .iter()
-                                    .position(|i| this.rows[*i].name == *name)
-                            }) {
-                                this.select(index, cx);
+            .when(!self.settings, |bar| {
+                bar.child(
+                    button(theme, "preview")
+                        .child(CommandIcon::Preview.render(theme))
+                        .child("Просмотр")
+                        .when(
+                            if compact_preview {
+                                self.compact_preview_open
+                            } else {
+                                self.preview_on
+                            },
+                            |b| b.bg(rgb(theme.tokens.colors.selected.hex())),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if compact_preview {
+                                this.compact_preview_open = !this.compact_preview_open;
+                            } else {
+                                this.preview_on = !this.preview_on;
+                                this.save_preferences();
                             }
-                        }
-                        this.save_preferences();
-                        cx.notify();
-                    })),
-            )
+                            this.update_preview(cx);
+                            cx.notify();
+                        })),
+                )
+            })
     }
 
     fn sidebar(&self, cx: &Context<Self>) -> Div {
+        let theme = self.theme;
         let places = [
             (
                 "Главная",
                 Some(self.home.clone()),
                 "house",
-                DESIGN.icons.folder,
+                Rgb::from_hex(0xDC9A32),
             ),
             (
                 "Рабочий стол",
                 dirs::desktop_dir(),
                 "monitor",
-                DESIGN.icons.desktop,
+                Rgb::from_hex(0x4B8CA0),
             ),
             (
                 "Загрузки",
                 dirs::download_dir(),
                 "download",
-                DESIGN.icons.download,
+                Rgb::from_hex(0x328B76),
             ),
             (
                 "Документы",
                 dirs::document_dir(),
                 "file-text",
-                DESIGN.icons.document,
+                Rgb::from_hex(0x6A81A2),
             ),
             (
                 "Изображения",
                 dirs::picture_dir(),
                 "image",
-                DESIGN.icons.image,
+                Rgb::from_hex(0x4388AA),
             ),
-            ("Музыка", dirs::audio_dir(), "music", DESIGN.icons.audio),
-            ("Видео", dirs::video_dir(), "video", DESIGN.icons.video),
+            (
+                "Музыка",
+                dirs::audio_dir(),
+                "music",
+                Rgb::from_hex(0x85649A),
+            ),
+            ("Видео", dirs::video_dir(), "video", Rgb::from_hex(0x7665A9)),
         ];
-        let link = |id, label: String, icon, tone, path: PathBuf| {
-            button(id)
+        let link = |id: SharedString, label: String, icon, tone, path: PathBuf, pinned: bool| {
+            let selected =
+                path == self.path() && !self.settings && (pinned || !self.pins.contains(&path));
+            let pin_path = path.clone();
+            let image = self
+                .shell_icons
+                .image(IconKey::Location(path.clone()), &path);
+            theme
+                .nav_item(
+                    Interaction {
+                        selected,
+                        ..Interaction::default()
+                    },
+                    "",
+                )
+                .id(id)
                 .w_full()
                 .h(px(36.))
                 .justify_start()
                 .gap_2p5()
-                .when(path == self.path() && !self.settings, |b| b.bg(rgb(SELECT)))
-                .child(place_icon(icon, tone))
-                .child(div().truncate().child(label))
+                .cursor_pointer()
+                .when(!selected, |b| {
+                    b.hover(move |b| b.bg(gpui_rgb(theme.tokens.colors.hover)))
+                })
+                .child(artwork(image, icon, tone, 18.))
+                .child(div().min_w_0().flex_1().truncate().child(label))
+                .when(pinned, |item| {
+                    item.child(
+                        button(theme, "unpin")
+                            .h(px(26.))
+                            .w(px(26.))
+                            .px_0()
+                            .child(CommandIcon::Close.render(theme))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.toggle_pin(&pin_path, cx);
+                            })),
+                    )
+                })
                 .on_click(cx.listener(move |this, _, window, cx| this.go(path.clone(), window, cx)))
         };
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .p_2p5()
-            .gap_1()
+        theme
+            .sidebar()
+            .w_full()
+            .border_r_0()
             .child(
                 div()
                     .id("locations")
@@ -500,13 +831,41 @@ impl PathWindow {
                             .pb_1p5()
                             .text_size(px(11.))
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(MUTED))
+                            .text_color(rgb(theme.tokens.colors.muted.hex()))
                             .child("Места"),
                     )
                     .children(places.into_iter().filter_map(|(name, path, icon, tone)| {
-                        path.map(|path| link(name, name.into(), icon, tone, path))
+                        path.map(|path| link(name.into(), name.into(), icon, tone, path, false))
                     }))
-                    .child(div().mx_2().mt_3().mb_2().h(px(1.)).bg(rgb(LINE)))
+                    .when(self.pins.paths().next().is_some(), |list| {
+                        list.child(
+                            div()
+                                .px_2()
+                                .pt_3()
+                                .pb_1p5()
+                                .text_size(px(11.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(gpui_rgb(theme.tokens.colors.muted))
+                                .child("Закреплённые"),
+                        )
+                        .children(self.pins.paths().map(|path| {
+                            link(
+                                SharedString::from(path.to_string_lossy().into_owned()),
+                                title(path),
+                                "folder",
+                                Rgb::from_hex(0xDC9A32),
+                                path.to_owned(),
+                                true,
+                            )
+                        }))
+                    })
+                    .child(
+                        div().mx_2().mt_3().mb_2().h(px(1.)).bg(rgb(theme
+                            .tokens
+                            .colors
+                            .rule
+                            .hex())),
+                    )
                     .child(
                         div()
                             .px_2()
@@ -514,7 +873,7 @@ impl PathWindow {
                             .pb_1p5()
                             .text_size(px(11.))
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(MUTED))
+                            .text_color(rgb(theme.tokens.colors.muted.hex()))
                             .child("Диски"),
                     )
                     .children(self.drives.iter().map(|(drive, space)| {
@@ -528,14 +887,20 @@ impl PathWindow {
                         };
                         let root = drive.root.clone();
                         let id = SharedString::from(format!("drive-{}", drive.letter));
-                        button(id)
+                        let image = (drive.kind == DriveKind::Fixed)
+                            .then(|| {
+                                self.shell_icons
+                                    .image(IconKey::Location(root.clone()), &root)
+                            })
+                            .flatten();
+                        button(theme, id)
                             .w_full()
                             .h(px(if space.is_some() { 61. } else { 36. }))
                             .items_start()
                             .justify_start()
                             .gap_2p5()
                             .py_2()
-                            .child(place_icon("hard-drive", DESIGN.icons.drive))
+                            .child(artwork(image, "hard-drive", Rgb::from_hex(0x5B6980), 18.))
                             .child(
                                 div()
                                     .flex_1()
@@ -551,16 +916,16 @@ impl PathWindow {
                                     .when_some(*space, |body, space| {
                                         let used = space.used_fraction();
                                         let color = if used >= 0.9 {
-                                            DESIGN.colors.danger
+                                            theme.tokens.colors.danger
                                         } else {
-                                            DESIGN.icons.storage
+                                            Rgb::from_hex(0x777777)
                                         };
                                         body.child(
                                             div()
                                                 .w_full()
                                                 .h(px(4.))
                                                 .rounded(px(3.))
-                                                .bg(rgb(DESIGN.icons.storage_track.hex()))
+                                                .bg(rgb(Rgb::from_hex(0xD9D9D9).hex()))
                                                 .child(
                                                     div()
                                                         .w(relative(used))
@@ -572,7 +937,7 @@ impl PathWindow {
                                         .child(
                                             div()
                                                 .text_size(px(10.5))
-                                                .text_color(rgb(MUTED))
+                                                .text_color(rgb(theme.tokens.colors.muted.hex()))
                                                 .truncate()
                                                 .child(format!(
                                                     "{} из {} свободно",
@@ -588,22 +953,28 @@ impl PathWindow {
                     })),
             )
             .child(
-                button("settings")
+                button(theme, "settings")
                     .w_full()
                     .h(px(36.))
                     .justify_start()
                     .gap_2()
-                    .child(glyph("settings"))
+                    .child(CommandIcon::Settings.render(theme))
                     .child("Настройки")
-                    .when(self.settings, |b| b.bg(rgb(SELECT)))
+                    .when(self.settings, |b| {
+                        b.bg(rgb(theme.tokens.colors.selected.hex()))
+                    })
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.settings = !this.settings;
+                        if this.settings {
+                            this.folder_handler(None, cx);
+                        }
                         cx.notify();
                     })),
             )
     }
 
-    fn directory(&self, cx: &Context<Self>) -> Div {
+    fn directory(&self, columns: FileColumns, cx: &Context<Self>) -> Div {
+        let theme = self.theme;
         let message = if self.loading {
             "Открываем папку…"
         } else if self.status.is_some() {
@@ -617,7 +988,7 @@ impl PathWindow {
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(PAPER))
+            .bg(rgb(theme.tokens.colors.paper.hex()))
             .child(
                 div()
                     .id("file-list")
@@ -635,6 +1006,31 @@ impl PathWindow {
                     .on_action(cx.listener(|this, _: &Rename, window, cx| {
                         this.begin_editor(true, window, cx)
                     }))
+                    .on_action(cx.listener(|this, _: &SelectAll, _, cx| this.select_all(cx)))
+                    .on_action(cx.listener(|this, _: &Copy, window, cx| {
+                        this.clipboard(file_ops::Operation::Copy, window, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &Cut, window, cx| {
+                        this.clipboard(file_ops::Operation::Move, window, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &Paste, window, cx| this.paste(window, cx)))
+                    .on_action(
+                        cx.listener(|this, _: &Recycle, window, cx| this.recycle(window, cx)),
+                    )
+                    .on_action(
+                        cx.listener(|this, _: &Properties, window, cx| this.properties(window, cx)),
+                    )
+                    .on_action(cx.listener(|this, _: &CopyPath, _, cx| this.copy_paths(cx)))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                            this.selection.clear();
+                            this.update_preview(cx);
+                            this.context_menu = Some(event.position);
+                            window.focus(&this.rows_focus, cx);
+                            cx.notify();
+                        }),
+                    )
                     .child(
                         div()
                             .flex()
@@ -645,13 +1041,34 @@ impl PathWindow {
                             .mx_2()
                             .px_2()
                             .text_size(px(11.))
-                            .text_color(rgb(MUTED))
+                            .text_color(rgb(theme.tokens.colors.muted.hex()))
                             .border_b_1()
-                            .border_color(rgb(LINE))
-                            .child(div().flex_1().child("Имя"))
-                            .child(date_column().child("Дата изменения"))
-                            .child(type_column().child("Тип"))
-                            .child(size_column().child("Размер")),
+                            .border_color(rgb(theme.tokens.colors.rule.hex()))
+                            .child(self.column(
+                                div().flex_1().min_w_0(),
+                                "Имя",
+                                SortColumn::Name,
+                                cx,
+                            ))
+                            .when(columns.modified, |row| {
+                                row.child(self.column(
+                                    date_column(),
+                                    "Дата изменения",
+                                    SortColumn::Modified,
+                                    cx,
+                                ))
+                            })
+                            .when(columns.kind, |row| {
+                                row.child(self.column(type_column(), "Тип", SortColumn::Kind, cx))
+                            })
+                            .when(columns.size, |row| {
+                                row.child(self.column(
+                                    size_column(),
+                                    "Размер",
+                                    SortColumn::Size,
+                                    cx,
+                                ))
+                            }),
                     )
                     .when(self.editor.is_some(), |list| {
                         list.child(
@@ -666,20 +1083,20 @@ impl PathWindow {
                                 } else {
                                     "Новое имя"
                                 })
-                                .child(div().flex_1().min_w_0().child(Input::new(&self.edit)))
-                                .child(button("commit").child("Готово").on_click(cx.listener(
-                                    |this, _, window, cx| {
+                                .child(div().flex_1().min_w_0().child(self.edit.clone()))
+                                .child(button(theme, "commit").child("Готово").on_click(
+                                    cx.listener(|this, _, window, cx| {
                                         let value = this.edit.read(cx).value();
                                         this.commit_editor(value.trim(), window, cx);
-                                    },
-                                )))
-                                .child(button("cancel").child("Отмена").on_click(cx.listener(
-                                    |this, _, window, cx| {
+                                    }),
+                                ))
+                                .child(button(theme, "cancel").child("Отмена").on_click(
+                                    cx.listener(|this, _, window, cx| {
                                         this.editor = None;
                                         window.focus(&this.rows_focus, cx);
                                         cx.notify();
-                                    },
-                                ))),
+                                    }),
+                                )),
                         )
                     })
                     .when(self.visible.is_empty(), |list| {
@@ -689,7 +1106,7 @@ impl PathWindow {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .text_color(rgb(MUTED))
+                                .text_color(rgb(theme.tokens.colors.muted.hex()))
                                 .child(message),
                         )
                     })
@@ -698,74 +1115,109 @@ impl PathWindow {
                             uniform_list(
                                 "rows",
                                 self.visible.len(),
-                                cx.processor(|this, range, window, cx| {
-                                    this.file_rows(range, window, cx)
+                                cx.processor(move |this, range, window, cx| {
+                                    this.file_rows(range, columns, window, cx)
                                 }),
                             )
                             .track_scroll(&self.scroll)
+                            .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
+                                let delta = event.delta.pixel_delta(px(32.)).y;
+                                if event.modifiers.control && delta != px(0.) {
+                                    this.set_density(this.density.step(delta > px(0.)), cx);
+                                    cx.stop_propagation();
+                                }
+                            }))
                             .flex_1()
                             .px_2(),
                         )
                     }),
             )
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .h(px(28.))
-                    .flex_shrink_0()
-                    .px_3()
-                    .border_t_1()
-                    .border_color(rgb(LINE))
-                    .text_size(px(11.))
-                    .text_color(rgb(MUTED))
-                    .child(self.status.clone().unwrap_or_else(|| {
-                        format!(
-                            "Элементов {}{}",
-                            self.visible.len(),
-                            if self.loading {
-                                " · загрузка"
-                            } else {
-                                ""
-                            }
-                        )
-                    })),
+                theme
+                    .status_bar(
+                        self.status
+                            .clone()
+                            .unwrap_or_else(|| format!("Элементов {}", self.visible.len())),
+                        if self.selection.len() == 0 {
+                            String::new()
+                        } else {
+                            format!("Выбрано {}", self.selection.len())
+                        },
+                    )
+                    .flex_shrink_0(),
             )
+    }
+
+    fn column(
+        &self,
+        cell: Div,
+        label: &'static str,
+        column: SortColumn,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        cell.id(label)
+            .cursor_pointer()
+            .child(if self.sort.column == column {
+                format!("{label} {}", if self.sort.descending { "↓" } else { "↑" })
+            } else {
+                label.into()
+            })
+            .on_click(cx.listener(move |this, _, _, cx| this.sort_by_column(column, cx)))
     }
 
     fn file_rows(
         &self,
         range: Range<usize>,
+        columns: FileColumns,
         window: &Window,
         cx: &Context<Self>,
     ) -> Vec<Stateful<Div>> {
-        let focused = self.rows_focus.is_focused(window);
+        let theme = self.theme;
+        let focused = self.rows_focus.is_focused(window) && window.last_input_was_keyboard();
         range
             .map(|index| {
                 let entry = &self.rows[self.visible[index]];
-                let selected = self.selected.as_ref() == Some(&entry.name);
+                let selected = self.selection.contains(&entry.name);
                 let modified = entry
                     .modified
                     .map(DateTime::<Local>::from)
                     .map(display_date)
                     .unwrap_or_default();
                 let (icon, tone, kind) = file_visual(entry);
-                div()
+                let path = self.path().join(&entry.name);
+                let image = (!entry.is_cloud_placeholder())
+                    .then(|| {
+                        self.shell_icons
+                            .image(IconKey::file(&path, entry.is_dir()), &path)
+                    })
+                    .flatten();
+                let name = entry.display_name().into_owned();
+                let details = format!("{kind} · {} · {modified}", file_size(entry));
+                theme
+                    .list_row(Interaction {
+                        selected,
+                        keyboard_focus: focused
+                            && self.selection.lead() == Some(entry.name.as_os_str()),
+                        ..Interaction::default()
+                    })
                     .id(("row", index))
                     .w_full()
                     .flex()
                     .items_center()
                     .gap_2()
                     .px_2()
-                    .h(px(f32::from(DESIGN.metrics.roomy_row_height)))
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(transparent_black())
-                    .when(selected, |row| {
-                        row.bg(rgb(SELECT))
-                            .when(focused, |row| row.border_color(rgb(FOCUS)))
+                    .h(px(self.density.row_height()))
+                    .border_2()
+                    .border_color(
+                        if focused && self.selection.lead() == Some(entry.name.as_os_str()) {
+                            gpui_rgb(theme.tokens.colors.focus)
+                        } else {
+                            transparent_black().into()
+                        },
+                    )
+                    .when(!selected, |row| {
+                        row.hover(move |style| style.bg(gpui_rgb(theme.tokens.colors.hover)))
                     })
-                    .when(!selected, |row| row.hover(|style| style.bg(rgb(HOVER))))
                     .child(
                         div()
                             .flex_1()
@@ -773,45 +1225,80 @@ impl PathWindow {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .child(place_icon(icon, tone))
-                            .child(div().truncate().child(entry.display_name().into_owned())),
+                            .child(artwork(image, icon, tone, self.density.icon_size()))
+                            .child(div().truncate().child(name.clone())),
                     )
-                    .child(
-                        date_column()
-                            .text_size(px(12.))
-                            .text_color(rgb(MUTED))
-                            .child(modified),
-                    )
-                    .child(
-                        type_column()
-                            .text_size(px(12.))
-                            .text_color(rgb(MUTED))
-                            .child(kind),
-                    )
-                    .child(
-                        size_column()
-                            .text_size(px(12.))
-                            .text_color(rgb(MUTED))
-                            .child(file_size(entry)),
-                    )
+                    .when(columns.modified, |row| {
+                        row.child(
+                            date_column()
+                                .text_size(px(12.))
+                                .text_color(rgb(theme.tokens.colors.muted.hex()))
+                                .child(modified),
+                        )
+                    })
+                    .when(columns.kind, |row| {
+                        row.child(
+                            type_column()
+                                .text_size(px(12.))
+                                .text_color(rgb(theme.tokens.colors.muted.hex()))
+                                .child(kind),
+                        )
+                    })
+                    .when(columns.size, |row| {
+                        row.child(
+                            size_column()
+                                .text_size(px(12.))
+                                .text_color(rgb(theme.tokens.colors.muted.hex()))
+                                .child(file_size(entry)),
+                        )
+                    })
                     .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                         window.focus(&this.rows_focus, cx);
                         if this.visible.get(index).is_some() {
-                            this.select(index, cx);
-                            if event.click_count() == 2 {
+                            let mods = event.modifiers();
+                            let mode = match (mods.control, mods.shift) {
+                                (true, true) => SelectionMode::ExtendRange,
+                                (true, false) => SelectionMode::Toggle,
+                                (false, true) => SelectionMode::Range,
+                                _ => SelectionMode::Replace,
+                            };
+                            this.select_mode(index, mode, cx);
+                            if event.click_count() == 2 && !mods.control && !mods.shift {
                                 this.open_selected(window, cx);
                             }
                         }
                     }))
+                    .tooltip(move |_, cx| {
+                        cx.new(|_| FileTooltip {
+                            name: name.clone(),
+                            details: details.clone(),
+                        })
+                        .into()
+                    })
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                            if let Some(entry) = this.visible.get(index).map(|&i| &this.rows[i]) {
+                                if !this.selection.contains(&entry.name) {
+                                    this.select(index, cx);
+                                }
+                                this.context_menu = Some(event.position);
+                                window.focus(&this.rows_focus, cx);
+                                cx.stop_propagation();
+                                cx.notify();
+                            }
+                        }),
+                    )
             })
             .collect()
     }
 
     fn inspector(&self, _: &Context<Self>) -> Stateful<Div> {
+        let theme = self.theme;
         let panel = div()
             .id("inspector")
             .size_full()
-            .bg(rgb(PAPER))
+            .bg(rgb(theme.tokens.colors.paper.hex()))
             .p_4()
             .flex()
             .flex_col()
@@ -821,30 +1308,42 @@ impl PathWindow {
             return panel
                 .items_center()
                 .justify_center()
-                .text_color(rgb(MUTED))
-                .child(glyph("panel-right"))
+                .text_color(rgb(theme.tokens.colors.muted.hex()))
+                .child(CommandIcon::Preview.render(theme))
                 .child("Выберите файл или папку");
         };
         let (icon, tone, kind) = file_visual(entry);
+        let path = self.path().join(&entry.name);
+        let image = (!entry.is_cloud_placeholder())
+            .then(|| {
+                self.shell_icons
+                    .image(IconKey::file(&path, entry.is_dir()), &path)
+            })
+            .flatten();
         panel
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(place_icon(icon, tone))
+                    .child(artwork(image, icon, tone, 20.))
                     .child(
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(entry.display_name().into_owned()),
                     ),
             )
-            .child(div().text_size(px(12.)).text_color(rgb(MUTED)).child(kind))
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(rgb(theme.tokens.colors.muted.hex()))
+                    .child(kind),
+            )
             .when_some(entry.size, |panel, size| {
                 panel.child(
                     div()
                         .text_size(px(12.))
-                        .text_color(rgb(MUTED))
+                        .text_color(rgb(theme.tokens.colors.muted.hex()))
                         .child(format!("Размер  {}", format_size(size))),
                 )
             })
@@ -854,7 +1353,7 @@ impl PathWindow {
                     panel.child(
                         div()
                             .text_size(px(12.))
-                            .text_color(rgb(MUTED))
+                            .text_color(rgb(theme.tokens.colors.muted.hex()))
                             .child(format!("Изменён  {}", display_date(date))),
                     )
                 },
@@ -863,15 +1362,26 @@ impl PathWindow {
                 panel.child(
                     div()
                         .rounded(px(7.))
-                        .bg(rgb(RAIL))
+                        .bg(rgb(theme.tokens.colors.canvas.hex()))
                         .p_3()
                         .text_size(px(12.))
-                        .child(preview),
+                        .child(match preview {
+                            preview::Preview::Text(text) => div().child(text),
+                            preview::Preview::Image { image, dimensions } => div()
+                                .child(
+                                    img(image)
+                                        .w_full()
+                                        .h(px(208.))
+                                        .object_fit(ObjectFit::Contain),
+                                )
+                                .child(format!("{} × {} px", dimensions.0, dimensions.1)),
+                        }),
                 )
             })
     }
 
-    fn settings_view(&self, cx: &Context<Self>) -> Div {
+    fn settings_view(&self, cx: &Context<Self>) -> Stateful<Div> {
+        let theme = self.theme;
         let status = match &self.release {
             update::State::Idle => "Проверьте наличие новой версии".into(),
             update::State::Checking => "Проверяем GitHub Releases…".into(),
@@ -881,8 +1391,10 @@ impl PathWindow {
             update::State::Error(message) => message.clone(),
         };
         div()
+            .id("path-settings")
             .size_full()
-            .bg(rgb(PAPER))
+            .overflow_y_scroll()
+            .bg(rgb(theme.tokens.colors.paper.hex()))
             .p_6()
             .flex()
             .flex_col()
@@ -900,10 +1412,10 @@ impl PathWindow {
                     .gap_2()
                     .child("Материал окна")
                     .child(
-                        button("material")
-                            .bg(rgb(HOVER))
-                            .child(if self.acrylic {
-                                "Акрил"
+                        button(theme, "material")
+                            .bg(rgb(theme.tokens.colors.hover.hex()))
+                            .child(if self.mica {
+                                "Mica Alt"
                             } else {
                                 "Сплошной"
                             })
@@ -915,7 +1427,7 @@ impl PathWindow {
                     ),
             )
             .child(
-                button("hidden")
+                button(theme, "hidden")
                     .justify_start()
                     .child(if self.filter.show_hidden {
                         "Скрытые файлы видны"
@@ -928,24 +1440,70 @@ impl PathWindow {
                         this.refilter(cx);
                     })),
             )
+            .when(self.installed, |view| {
+                let active = matches!(self.folder_handler, Some(Ok(true)));
+                view.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child("Запуск папок и Win+E")
+                        .child(div().text_color(gpui_rgb(theme.tokens.colors.muted)).child(
+                            if active {
+                                "Папки и Win+E открываются в Path."
+                            } else {
+                                "Path может открывать папки и запускаться по Win+E."
+                            },
+                        ))
+                        .when_some(
+                            self.folder_handler
+                                .as_ref()
+                                .and_then(|state| state.as_ref().err()),
+                            |view, error| {
+                                view.child(div().child(format!("Ошибка регистрации: {error}")))
+                            },
+                        )
+                        .when(self.checking_folder_handler, |view| {
+                            view.child(div().child("Проверяем настройки Windows…"))
+                        })
+                        .when(!self.checking_folder_handler, |view| {
+                            view.child(
+                                button(theme, "folder-handler")
+                                    .justify_start()
+                                    .child(if active {
+                                        "Вернуть прежний обработчик папок"
+                                    } else {
+                                        "Открывать папки в Path"
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.folder_handler(Some(!active), cx);
+                                    })),
+                            )
+                        }),
+                )
+            })
             .child(
                 div()
                     .pt_4()
                     .border_t_1()
-                    .border_color(rgb(LINE))
+                    .border_color(rgb(theme.tokens.colors.rule.hex()))
                     .text_size(px(17.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("О приложении"),
             )
             .child(div().child(format!("Path {} · native.", env!("CARGO_PKG_VERSION"))))
             .child(
-                button("source")
+                button(theme, "source")
                     .justify_start()
-                    .child(glyph("external-link"))
+                    .child(CommandIcon::External.render(theme))
                     .child("Исходный код Path")
                     .on_click(|_, _, cx| cx.open_url(update::REPOSITORY)),
             )
-            .child(div().text_color(rgb(MUTED)).child(status))
+            .child(
+                div()
+                    .text_color(rgb(theme.tokens.colors.muted.hex()))
+                    .child(status),
+            )
             .when(
                 !matches!(
                     self.release,
@@ -953,7 +1511,7 @@ impl PathWindow {
                 ),
                 |view| {
                     view.child(
-                        button("update-check")
+                        button(theme, "update-check")
                             .justify_start()
                             .child("Проверить обновления")
                             .on_click(cx.listener(|this, _, _, cx| this.check_updates(cx))),
@@ -964,7 +1522,7 @@ impl PathWindow {
                 matches!(self.release, update::State::Available(_)),
                 |view| {
                     view.child(
-                        button("update-install")
+                        button(theme, "update-install")
                             .justify_start()
                             .child(if self.installed {
                                 "Установить обновление"
@@ -1009,9 +1567,8 @@ fn display_date(date: DateTime<Local>) -> String {
 }
 
 fn file_visual(entry: &Entry) -> (&'static str, native_ui::Rgb, String) {
-    let tones = DESIGN.icons;
     if entry.is_dir() {
-        return ("folder", tones.folder, "Папка".into());
+        return ("folder", Rgb::from_hex(0xDC9A32), "Папка".into());
     }
     let ext = Path::new(&entry.name)
         .extension()
@@ -1019,16 +1576,18 @@ fn file_visual(entry: &Entry) -> (&'static str, native_ui::Rgb, String) {
         .to_string_lossy()
         .to_ascii_lowercase();
     let (icon, tone, label) = match ext.as_str() {
-        "csv" | "tsv" | "xlsx" | "xls" | "ods" => ("table", tones.table, "Таблица"),
-        "md" | "txt" | "rtf" | "doc" | "docx" | "pdf" => ("file-text", tones.document, "Документ"),
-        "png" | "jpg" | "jpeg" | "webp" | "bmp" | "ico" | "gif" => {
-            ("image", tones.image, "Изображение")
+        "csv" | "tsv" | "xlsx" | "xls" | "ods" => ("table", Rgb::from_hex(0x438B65), "Таблица"),
+        "md" | "txt" | "rtf" | "doc" | "docx" | "pdf" => {
+            ("file-text", Rgb::from_hex(0x6A81A2), "Документ")
         }
-        "mp3" | "wav" | "flac" | "m4a" | "ogg" => ("music", tones.audio, "Аудио"),
-        "mp4" | "mkv" | "avi" | "mov" | "webm" => ("video", tones.video, "Видео"),
-        "zip" | "7z" | "rar" | "tar" | "gz" => ("archive", tones.archive, "Архив"),
-        "" => ("file", tones.document, "Файл"),
-        _ => ("file", tones.document, "Файл"),
+        "png" | "jpg" | "jpeg" | "webp" | "bmp" | "ico" | "gif" => {
+            ("image", Rgb::from_hex(0x4388AA), "Изображение")
+        }
+        "mp3" | "wav" | "flac" | "m4a" | "ogg" => ("music", Rgb::from_hex(0x85649A), "Аудио"),
+        "mp4" | "mkv" | "avi" | "mov" | "webm" => ("video", Rgb::from_hex(0x7665A9), "Видео"),
+        "zip" | "7z" | "rar" | "tar" | "gz" => ("archive", Rgb::from_hex(0xA37955), "Архив"),
+        "" => ("file", Rgb::from_hex(0x6A81A2), "Файл"),
+        _ => ("file", Rgb::from_hex(0x6A81A2), "Файл"),
     };
     (
         icon,

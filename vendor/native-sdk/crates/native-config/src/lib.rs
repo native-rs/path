@@ -146,10 +146,9 @@ impl<T: Schema> VersionedFile<T> {
             if let Some(version) = document["schema_version"]
                 .as_u64()
                 .and_then(|v| u32::try_from(v).ok())
+                && version > T::VERSION
             {
-                if version > T::VERSION {
-                    return Err(Error::FutureVersion(version));
-                }
+                return Err(Error::FutureVersion(version));
             }
             let envelope: Envelope = serde_json::from_value(document)?;
             if envelope.app_id != T::APP_ID {

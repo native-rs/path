@@ -1,2 +1,4 @@
-https://github.com/native-rs/design/blob/ef773fe2236ae9a46ad2481806397fd72dd977b1/tokens/native-ui.v1.json
-sha256=a7981f8f4f7dcee7fe0792b4f0f295d6a85953e6918e1f1d237eb83bbb7d957b
+repo: native-rs/design
+file: tokens/native-ui.v2.json
+commit: 2c55b06604cbff92bea7f62ca2750cc4852ac17f
+revision: 2.4.0

@@ -1,16 +1,26 @@
 #![windows_subsystem = "windows"]
 
 mod app;
+mod command_icons;
+mod file_ops;
+mod folder_launch;
 mod install;
 mod instance;
-mod file_ops;
 mod preview;
+mod shell_icons;
 mod update;
+mod window_icon;
 
-use gpui_kit::*;
+use gpui::{prelude::*, *};
 use install::InstallMode;
 use std::path::PathBuf;
-use windows::{Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID, core::PCWSTR};
+use windows::{
+    Win32::UI::{
+        Shell::SetCurrentProcessExplicitAppUserModelID,
+        WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW},
+    },
+    core::{PCWSTR, w},
+};
 
 fn main() {
     let exe = std::env::current_exe().unwrap_or_default();
@@ -23,7 +33,22 @@ fn main() {
         let _ = SetCurrentProcessExplicitAppUserModelID(PCWSTR(app_id.as_ptr()));
     }
 
-    let initial = std::env::args_os().nth(1).map(PathBuf::from);
+    let mut args = std::env::args_os().skip(1);
+    let first = args.next();
+    let initial = match first.as_deref().and_then(std::ffi::OsStr::to_str) {
+        Some("--register-folder-launch" | "--restore-folder-launch") => {
+            if mode != InstallMode::Stable {
+                std::process::exit(2);
+            }
+            let enable = first.as_deref() == Some(std::ffi::OsStr::new("--register-folder-launch"));
+            if folder_launch::change_user_handler(&exe, enable).is_err() {
+                std::process::exit(1);
+            }
+            return;
+        }
+        Some("--open-folder") => args.next().map(PathBuf::from),
+        _ => first.map(PathBuf::from),
+    };
     let message = initial
         .as_ref()
         .and_then(|path| serde_json::to_string(path).ok())
@@ -37,10 +62,9 @@ fn main() {
         let _ = send.try_send(path);
     });
 
-    gpui_kit::application()
-        .with_assets(gpui_kit::assets::AllAssets)
+    gpui_platform::application()
+        .with_assets(command_icons::CommandAssets)
         .run(move |cx| {
-            gpui_kit::init(cx);
             use std::borrow::Cow;
             let _ = cx.text_system().add_fonts(vec![
                 Cow::Borrowed(native_ui::INTER_REGULAR),
@@ -68,7 +92,8 @@ fn main() {
                 }
             })
             .detach();
-            let _ = cx.open_window(options, move |window, cx| {
+            let opened = cx.open_window(options, move |window, cx| {
+                window_icon::install(file_ops::window_id(window), mode.app_id());
                 cx.new(|cx| {
                     app::PathWindow::new(
                         initial,
@@ -80,6 +105,30 @@ fn main() {
                     )
                 })
             });
-            cx.activate(true);
+            cx.spawn(async move |cx| match opened.await {
+                Ok(handle) => {
+                    cx.update(|app| {
+                        let _ = handle.update(app, |_, window, _| {
+                            window.activate_window();
+                            window.refresh();
+                        });
+                    });
+                }
+                Err(error) => {
+                    eprintln!("Не удалось открыть окно Path: {error:#}");
+                    let message = format!("Не удалось открыть окно Path.\n\n{error:#}");
+                    let wide_message: Vec<_> = message.encode_utf16().chain([0]).collect();
+                    unsafe {
+                        MessageBoxW(
+                            None,
+                            PCWSTR(wide_message.as_ptr()),
+                            w!("Path"),
+                            MB_OK | MB_ICONERROR,
+                        );
+                    }
+                    cx.update(|app| app.quit());
+                }
+            })
+            .detach();
         });
 }

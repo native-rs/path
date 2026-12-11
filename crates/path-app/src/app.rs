@@ -1,14 +1,20 @@
-mod view;
+mod input;
+mod layout;
+mod order;
+mod pins;
 mod selection;
+mod view;
 
-use crate::update;
-use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::*;
+use crate::{file_ops, folder_launch, preview, shell_icons::ShellIcons, update};
+use gpui::{prelude::*, *};
+use input::{InputEvent, InputState};
 use native_config::JsonFile;
-use native_fs::{Drive, DriveKind, Entry, ListingError, NameFilter, VolumeSpace};
+use native_fs::{Drive, DriveKind, Entry, ListingError, VolumeSpace};
+use native_ui::{ColorScheme, gpui_kit::NativeTheme};
+use order::{Sort, SortColumn, visible_order};
+use pins::Pins;
+use selection::{Density, Selection, SelectionMode};
 use serde::{Deserialize, Serialize};
-use std::ffi::OsString;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{
     Arc,
@@ -24,11 +30,12 @@ actions!(
     path,
     [
         Back, Forward, Up, Refresh, NewTab, CloseTab, EditPath, Find, Open, Previous, Next, Escape,
-        Rename, NewFolder
+        Rename, NewFolder, SelectAll, Copy, Cut, Paste, Recycle, Properties, CopyPath
     ]
 );
 
 pub fn bind_keys(cx: &mut App) {
+    input::bind_keys(cx);
     cx.bind_keys([
         KeyBinding::new("alt-left", Back, Some("Path")),
         KeyBinding::new("alt-right", Forward, Some("Path")),
@@ -44,6 +51,13 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("down", Next, Some("PathRows")),
         KeyBinding::new("f2", Rename, Some("PathRows")),
         KeyBinding::new("ctrl-shift-n", NewFolder, Some("Path")),
+        KeyBinding::new("ctrl-a", SelectAll, Some("PathRows")),
+        KeyBinding::new("ctrl-c", Copy, Some("PathRows")),
+        KeyBinding::new("ctrl-x", Cut, Some("PathRows")),
+        KeyBinding::new("ctrl-v", Paste, Some("PathRows")),
+        KeyBinding::new("delete", Recycle, Some("PathRows")),
+        KeyBinding::new("alt-enter", Properties, Some("PathRows")),
+        KeyBinding::new("ctrl-shift-c", CopyPath, Some("PathRows")),
         KeyBinding::new("escape", Escape, Some("Path")),
     ]);
 }
@@ -81,9 +95,13 @@ struct Filter {
 #[derive(Deserialize, Serialize)]
 #[serde(default)]
 struct Preferences {
-    acrylic: bool,
+    #[serde(alias = "acrylic")]
+    mica: bool,
     preview_on: bool,
     show_hidden: bool,
+    density: Density,
+    sort: Sort,
+    pins: Pins,
 }
 
 struct SettingsWriter {
@@ -103,9 +121,12 @@ impl Drop for SettingsWriter {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
-            acrylic: false,
+            mica: true,
             preview_on: true,
             show_hidden: false,
+            density: Density::default(),
+            sort: Sort::default(),
+            pins: Pins::default(),
         }
     }
 }
@@ -119,17 +140,32 @@ pub struct PathWindow {
     home: PathBuf,
     tabs: Vec<Tab>,
     active: usize,
-    rows: Vec<Entry>,
+    entries: Arc<[Entry]>,
+    rows: Arc<[Entry]>,
     visible: Vec<usize>,
-    selected: Option<OsString>,
+    sort: Sort,
+    pins: Pins,
+    filter_task: Option<Task<()>>,
+    selection: Selection,
+    shell_icons: ShellIcons,
+    density: Density,
+    busy: bool,
     filter: Filter,
     listing: Option<Arc<AtomicBool>>,
     loading: bool,
     status: Option<String>,
     preview_on: bool,
-    preview: Option<String>,
-    acrylic: bool,
+    preview: Option<preview::Preview>,
+    compact_preview_open: bool,
+    preview_generation: u64,
+    mica: bool,
+    theme: NativeTheme,
+    sidebar_width: Pixels,
+    inspector_width: Pixels,
+    context_menu: Option<Point<Pixels>>,
     installed: bool,
+    folder_handler: Option<Result<bool, String>>,
+    checking_folder_handler: bool,
     settings_writer: Option<SettingsWriter>,
     drives: Vec<(Drive, Option<VolumeSpace>)>,
     settings: bool,
@@ -191,18 +227,36 @@ impl PathWindow {
                 worker: Some(worker),
             }
         });
-        if defaults.acrylic {
-            window.set_background_appearance(WindowBackgroundAppearance::Blurred);
-        }
-        let address = cx.new(|cx| InputState::new(window, cx).placeholder("Путь к папке"));
-        let query = cx.new(|cx| InputState::new(window, cx).placeholder("Фильтр в папке"));
-        let edit = cx.new(|cx| InputState::new(window, cx));
+        let theme = NativeTheme::new(window_scheme(window));
+        cx.set_global(theme);
+        apply_window_material(window, theme, defaults.mica);
+        let address = cx.new(|cx| InputState::new("Путь к папке", cx));
+        let query = cx.new(|cx| InputState::new("Фильтр в папке", cx));
+        let edit = cx.new(|cx| InputState::new("", cx));
+        let (shell_icons, icon_results) = ShellIcons::new();
+        cx.spawn(async move |entity, cx| {
+            while let Ok(response) = icon_results.recv().await {
+                if entity
+                    .update(cx, |this, cx| {
+                        this.shell_icons.receive(response);
+                        while let Ok(response) = icon_results.try_recv() {
+                            this.shell_icons.receive(response);
+                        }
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
         let subscriptions = vec![
             cx.subscribe_in(
                 &address,
                 window,
                 |this, input, event: &InputEvent, window, cx| {
-                    if matches!(event, InputEvent::PressEnter { .. }) {
+                    if matches!(event, InputEvent::Submit) {
                         let text = input.read(cx).value();
                         let path = PathBuf::from(text.trim().trim_matches('"'));
                         if path.is_absolute() {
@@ -224,12 +278,18 @@ impl PathWindow {
                 &edit,
                 window,
                 |this, input, event: &InputEvent, window, cx| {
-                    if matches!(event, InputEvent::PressEnter { .. }) {
+                    if matches!(event, InputEvent::Submit) {
                         let value = input.read(cx).value();
                         this.commit_editor(value.trim(), window, cx);
                     }
                 },
             ),
+            cx.observe_window_appearance(window, |this, window, cx| {
+                this.theme = NativeTheme::new(window_scheme(window));
+                cx.set_global(this.theme);
+                apply_window_material(window, this.theme, this.mica);
+                cx.notify();
+            }),
         ];
         let mut this = Self {
             tabs: vec![Tab::new(
@@ -239,9 +299,16 @@ impl PathWindow {
             )],
             home,
             active: 0,
-            rows: Vec::new(),
+            entries: Arc::default(),
+            rows: Arc::default(),
             visible: Vec::new(),
-            selected: None,
+            sort: defaults.sort,
+            pins: defaults.pins,
+            filter_task: None,
+            selection: Selection::default(),
+            shell_icons,
+            density: defaults.density,
+            busy: false,
             filter: Filter {
                 show_hidden: defaults.show_hidden,
                 ..Filter::default()
@@ -251,8 +318,16 @@ impl PathWindow {
             status: None,
             preview_on: defaults.preview_on,
             preview: None,
-            acrylic: defaults.acrylic,
+            compact_preview_open: false,
+            preview_generation: 0,
+            mica: defaults.mica,
+            theme,
+            sidebar_width: px(f32::from(theme.tokens.metrics.sidebar_width)),
+            inspector_width: px(248.),
+            context_menu: None,
             installed,
+            folder_handler: None,
+            checking_folder_handler: false,
             settings_writer,
             drives: Vec::new(),
             settings: false,
@@ -354,11 +429,16 @@ impl PathWindow {
         self.loading = true;
         self.settings = false;
         self.status = None;
-        self.rows.clear();
+        self.filter_task = None;
+        self.entries = Arc::default();
+        self.rows = Arc::default();
         self.visible.clear();
-        self.selected = None;
+        self.selection.clear();
+        self.preview_generation = self.preview_generation.wrapping_add(1);
         self.preview = None;
+        self.compact_preview_open = false;
         self.editor = None;
+        self.context_menu = None;
         self.editing_address = false;
         self.scroll = UniformListScrollHandle::new();
         self.filter.query.clear();
@@ -379,7 +459,9 @@ impl PathWindow {
                         && batch.len() == 512
                         && !worker_cancel.load(Ordering::Relaxed)
                     {
-                        let _ = send.try_send(Load::First(batch.clone()));
+                        let mut first = batch.clone();
+                        native_fs::sort_by_name(&mut first);
+                        let _ = send.try_send(Load::First(first));
                     }
                     rows.extend(batch);
                 },
@@ -401,9 +483,9 @@ impl PathWindow {
                 let done = matches!(update, Load::Done(_));
                 let _ = entity.update(cx, |this, cx| {
                     match update {
-                        Load::First(rows) | Load::Done(Ok(rows)) => this.rows = rows,
+                        Load::First(rows) | Load::Done(Ok(rows)) => this.entries = rows.into(),
                         Load::Done(Err(error)) => {
-                            this.rows.clear();
+                            this.entries = Arc::default();
                             this.status = Some(match error {
                                 ListingError::Cancelled => "Открытие папки отменено".into(),
                                 ListingError::Io(error)
@@ -432,72 +514,106 @@ impl PathWindow {
     }
 
     fn refilter(&mut self, cx: &mut Context<Self>) {
-        let filter = NameFilter::new(&self.filter.query, self.filter.show_hidden);
-        self.visible.clear();
-        self.visible.extend(
-            self.rows
-                .iter()
-                .enumerate()
-                .filter_map(|(i, entry)| filter.accepts(entry).then_some(i)),
-        );
+        self.filter_task = None;
+        let entries = self.entries.clone();
+        let query = self.filter.query.clone();
+        let hidden = self.filter.show_hidden;
+        let sort = self.sort;
+        if entries.len() < 2048 {
+            let visible = visible_order(&entries, &query, hidden, sort);
+            self.apply_filter(entries, visible, cx);
+            return;
+        }
+        let task = cx.background_spawn(async move {
+            let visible = visible_order(&entries, &query, hidden, sort);
+            (entries, visible)
+        });
+        self.filter_task = Some(cx.spawn(async move |entity, cx| {
+            let (entries, visible) = task.await;
+            let _ = entity.update(cx, |this, cx| this.apply_filter(entries, visible, cx));
+        }));
         cx.notify();
     }
 
+    fn apply_filter(&mut self, entries: Arc<[Entry]>, visible: Vec<usize>, cx: &mut Context<Self>) {
+        self.rows = entries;
+        self.visible = visible;
+        let previous_count = self.selection.len();
+        self.selection
+            .retain_visible(self.visible.iter().map(|&i| self.rows[i].name.as_os_str()));
+        if self.selection.len() != previous_count {
+            self.update_preview(cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    fn sort_by_column(&mut self, column: SortColumn, cx: &mut Context<Self>) {
+        self.sort = self.sort.click(column);
+        self.refilter(cx);
+        self.save_preferences();
+    }
+
     fn selected_entry(&self) -> Option<&Entry> {
-        let name = self.selected.as_ref()?;
+        let name = self.selection.lead()?;
         self.rows.iter().find(|row| row.name == *name)
     }
 
     fn select(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(entry) = self.visible.get(index).map(|i| &self.rows[*i]) else {
+        self.select_mode(index, SelectionMode::Replace, cx);
+    }
+
+    fn select_mode(&mut self, index: usize, mode: SelectionMode, cx: &mut Context<Self>) {
+        self.selection.choose(
+            index,
+            self.visible.iter().map(|&i| self.rows[i].name.as_os_str()),
+            mode,
+        );
+        self.update_preview(cx);
+    }
+
+    fn select_all(&mut self, cx: &mut Context<Self>) {
+        self.selection
+            .all(self.visible.iter().map(|&i| &self.rows[i].name));
+        self.update_preview(cx);
+    }
+
+    fn update_preview(&mut self, cx: &mut Context<Self>) {
+        self.preview = None;
+        self.preview_generation = self.preview_generation.wrapping_add(1);
+        let generation = self.preview_generation;
+        cx.notify();
+        if !(self.preview_on || self.compact_preview_open) || self.selection.len() != 1 {
+            return;
+        }
+        let Some(entry) = self.selected_entry() else {
             return;
         };
-        let name = entry.name.clone();
-        let extension = Path::new(&name)
-            .extension()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .to_ascii_lowercase();
-        let text = self.preview_on
-            && !entry.is_cloud_placeholder()
-            && matches!(
-                extension.as_str(),
-                "txt" | "md" | "csv" | "log" | "toml" | "json"
-            );
-        self.selected = Some(name.clone());
-        self.preview = None;
-        if text {
-            let folder = self.path().to_owned();
-            let path = folder.join(&name);
-            let task = cx.background_spawn(async move {
-                let mut bytes = Vec::new();
-                std::fs::File::open(path)
-                    .ok()?
-                    .take(8192)
-                    .read_to_end(&mut bytes)
-                    .ok()?;
-                let content = String::from_utf8_lossy(&bytes);
-                Some(content.chars().take(2400).collect::<String>())
-            });
-            cx.spawn(async move |entity, cx| {
-                let content = task.await;
-                let _ = entity.update(cx, |this, cx| {
-                    if this.path() == folder && this.selected.as_ref() == Some(&name) {
-                        this.preview = content;
-                        cx.notify();
-                    }
-                });
-            })
-            .detach();
+        if entry.is_dir() || entry.is_cloud_placeholder() {
+            return;
         }
-        cx.notify();
+        let path = self.path().join(&entry.name);
+        if !preview::supported(&path) {
+            return;
+        }
+        let task = cx.background_spawn(async move { preview::load(&path) });
+        cx.spawn(async move |entity, cx| {
+            let content = task.await;
+            let _ = entity.update(cx, |this, cx| {
+                if this.preview_generation == generation {
+                    this.preview = content;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
         if self.visible.is_empty() {
             return;
         }
-        let current = self.selected.as_ref().and_then(|name| {
+        let current = self.selection.lead().and_then(|name| {
             self.visible
                 .iter()
                 .position(|i| self.rows[*i].name == *name)
@@ -527,6 +643,191 @@ impl PathWindow {
                 }
             })
             .detach();
+        }
+    }
+
+    fn selected_paths(&self) -> Vec<PathBuf> {
+        self.selection
+            .iter()
+            .map(|name| self.path().join(name))
+            .collect()
+    }
+
+    fn pin_target(&self) -> Option<PathBuf> {
+        match self.selection.len() {
+            0 => Some(self.path().to_owned()),
+            1 => self
+                .selected_entry()
+                .filter(|entry| entry.is_dir())
+                .map(|entry| self.path().join(&entry.name)),
+            _ => None,
+        }
+    }
+
+    fn toggle_pin(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let pinned = self.pins.toggle(path);
+        self.save_preferences();
+        self.status = Some(
+            if pinned {
+                "Папка закреплена"
+            } else {
+                "Папка откреплена"
+            }
+            .into(),
+        );
+        cx.notify();
+    }
+
+    fn copy_paths(&mut self, cx: &mut Context<Self>) {
+        let mut paths = self.selected_paths();
+        if paths.is_empty() {
+            paths.push(self.path().to_owned());
+        }
+        let text = paths
+            .iter()
+            .map(|path| path.to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("\r\n");
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.status = Some(if paths.len() == 1 {
+            "Путь скопирован".into()
+        } else {
+            format!("Скопировано путей: {}", paths.len())
+        });
+        cx.notify();
+    }
+
+    fn clipboard(
+        &mut self,
+        operation: file_ops::Operation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let paths = self.selected_paths();
+        if paths.is_empty() {
+            return;
+        }
+        self.status = Some(
+            match file_ops::put_clipboard(file_ops::window_id(window), &paths, operation) {
+                Ok(()) if operation == file_ops::Operation::Move => {
+                    format!("Готово к переносу: {}", paths.len())
+                }
+                Ok(()) => format!("Скопировано в буфер: {}", paths.len()),
+                Err(error) => format!("Не удалось записать в буфер ({error})"),
+            },
+        );
+        cx.notify();
+    }
+
+    fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match file_ops::clipboard_files(file_ops::window_id(window)) {
+            Ok(Some((paths, operation))) => {
+                self.file_operation(operation, paths, self.path().to_owned(), window, cx)
+            }
+            other => {
+                self.status = Some(match other {
+                    Err(error) => format!("Не удалось прочитать буфер ({error})"),
+                    _ => "В буфере обмена нет файлов".into(),
+                });
+                cx.notify();
+            }
+        }
+    }
+
+    fn recycle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let paths = self.selected_paths();
+        self.file_operation(
+            file_ops::Operation::Recycle,
+            paths,
+            self.path().to_owned(),
+            window,
+            cx,
+        );
+    }
+
+    fn file_operation(
+        &mut self,
+        operation: file_ops::Operation,
+        paths: Vec<PathBuf>,
+        destination: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy || paths.is_empty() {
+            return;
+        }
+        let origin = self.path().to_owned();
+        self.busy = true;
+        self.status = Some(
+            match operation {
+                file_ops::Operation::Copy => "Копирование…",
+                file_ops::Operation::Move => "Перенос…",
+                file_ops::Operation::Recycle => "Перемещение в корзину…",
+            }
+            .into(),
+        );
+        cx.notify();
+        let owner = file_ops::window_id(window);
+        let (send, receive) = async_channel::bounded(1);
+        let target = destination.clone();
+        std::thread::spawn(move || {
+            let _ = send.send_blocking(file_ops::run(owner, operation, &paths, &target));
+        });
+        cx.spawn_in(window, async move |entity, cx| {
+            let result = receive
+                .recv()
+                .await
+                .unwrap_or_else(|_| Err("Операция прервана".into()));
+            let _ = entity.update_in(cx, |this, window, cx| {
+                this.busy = false;
+                if this.path() == destination || this.path() == origin {
+                    this.reload(window, cx);
+                }
+                this.status = Some(match result {
+                    Ok(true) => "Операция завершена".into(),
+                    Ok(false) => "Операция отменена".into(),
+                    Err(error) => format!("Операция не выполнена ({error})"),
+                });
+                this.refresh_drives(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn properties(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(entry) = self.selected_entry() else {
+            return;
+        };
+        let path = self.path().join(&entry.name);
+        let owner = file_ops::window_id(window);
+        let (send, receive) = async_channel::bounded(1);
+        std::thread::spawn(move || {
+            let result = file_ops::show_properties(owner, &path).map_err(|error| error.to_string());
+            let _ = send.send_blocking(result);
+        });
+        cx.spawn(async move |entity, cx| {
+            if let Ok(Err(error)) = receive.recv().await {
+                let _ = entity.update(cx, |this, cx| {
+                    this.status = Some(format!("Не удалось открыть свойства ({error})"));
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn set_density(&mut self, density: Density, cx: &mut Context<Self>) {
+        if self.density != density {
+            self.density = density;
+            self.scroll = UniformListScrollHandle::new();
+            if let Some(name) = self.selection.lead() {
+                if let Some(index) = self.visible.iter().position(|&i| self.rows[i].name == name) {
+                    self.scroll.scroll_to_item(index, ScrollStrategy::Top);
+                }
+            }
+            self.save_preferences();
+            cx.notify();
         }
     }
 
@@ -609,6 +910,33 @@ impl PathWindow {
         cx.notify();
     }
 
+    fn folder_handler(&mut self, enable: Option<bool>, cx: &mut Context<Self>) {
+        if !self.installed || self.checking_folder_handler {
+            return;
+        }
+        self.checking_folder_handler = true;
+        let task = cx.background_spawn(async move {
+            let exe = std::env::current_exe().map_err(|error| error.to_string())?;
+            if let Some(enable) = enable {
+                folder_launch::change_user_handler(&exe, enable)
+                    .map_err(|error| error.to_string())?;
+            }
+            folder_launch::USER
+                .is_enabled(&exe)
+                .map_err(|error| error.to_string())
+        });
+        cx.spawn(async move |entity, cx| {
+            let state = task.await;
+            let _ = entity.update(cx, |this, cx| {
+                this.checking_folder_handler = false;
+                this.folder_handler = Some(state);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     fn install_update(&mut self, cx: &mut Context<Self>) {
         let update::State::Available(release) = &self.release else {
             return;
@@ -631,12 +959,8 @@ impl PathWindow {
     }
 
     fn toggle_material(&mut self, window: &mut Window) {
-        self.acrylic = !self.acrylic;
-        window.set_background_appearance(if self.acrylic {
-            WindowBackgroundAppearance::Blurred
-        } else {
-            WindowBackgroundAppearance::Opaque
-        });
+        self.mica = !self.mica;
+        apply_window_material(window, self.theme, self.mica);
     }
 
     fn save_preferences(&mut self) {
@@ -644,9 +968,12 @@ impl PathWindow {
             return;
         };
         let data = Preferences {
-            acrylic: self.acrylic,
+            mica: self.mica,
             preview_on: self.preview_on,
             show_hidden: self.filter.show_hidden,
+            density: self.density,
+            sort: self.sort,
+            pins: self.pins.clone(),
         };
         if writer.send.try_send(data).is_err() {
             self.status = Some("Не удалось сохранить настройки Path".into());
@@ -674,6 +1001,41 @@ impl PathWindow {
             });
         })
         .detach();
+    }
+}
+
+fn apply_window_material(window: &mut Window, theme: NativeTheme, mica: bool) {
+    use native_bridge::window::{Backdrop, WindowChrome, apply_chrome};
+    window.set_background_appearance(if mica {
+        WindowBackgroundAppearance::MicaAltBackdrop
+    } else {
+        WindowBackgroundAppearance::Opaque
+    });
+    let owner = file_ops::window_id(window);
+    if owner != 0
+        && apply_chrome(
+            owner,
+            WindowChrome {
+                backdrop: if mica {
+                    Backdrop::MicaAlt
+                } else {
+                    Backdrop::None
+                },
+                dark_mode: theme.scheme == ColorScheme::Dark,
+                ..Default::default()
+            },
+        )
+        .is_err()
+        && mica
+    {
+        window.set_background_appearance(WindowBackgroundAppearance::Opaque);
+    }
+}
+
+fn window_scheme(window: &Window) -> ColorScheme {
+    match window.appearance() {
+        WindowAppearance::Dark | WindowAppearance::VibrantDark => ColorScheme::Dark,
+        WindowAppearance::Light | WindowAppearance::VibrantLight => ColorScheme::Light,
     }
 }
 

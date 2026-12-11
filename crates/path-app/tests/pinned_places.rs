@@ -22,5 +22,8 @@ fn persists_custom_places_in_order_and_toggles_without_duplicates() {
 #[test]
 fn a_relative_path_in_old_settings_cannot_be_a_sidebar_place() {
     let pins: Pins = serde_json::from_str(r#"["relative","C:\\Projects","c:\\projects"]"#).unwrap();
-    assert_eq!(pins.paths().collect::<Vec<_>>(), [Path::new(r"C:\Projects")]);
+    assert_eq!(
+        pins.paths().collect::<Vec<_>>(),
+        [Path::new(r"C:\Projects")]
+    );
 }

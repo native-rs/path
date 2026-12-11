@@ -1,11 +1,9 @@
-<p>
-  <picture>
-    <source media="(prefers-reduced-motion: no-preference)" srcset="media/showcase.webp" type="image/webp">
-    <img src="media/showcase.png" alt="Path — файловый менеджер" width="1160">
-  </picture>
-</p>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="media/path-dark.svg">
+  <img src="media/path-light.svg" alt="Path — файловый менеджер" width="100%">
+</picture>
 
-Открой рабочую папку, найди нужный файл и разложи остальные. Файловый менеджер для повседневной работы в Windows.
+<picture><source media="(prefers-color-scheme: dark)" srcset="media/logo-dark.svg"><img src="media/logo-light.svg" width="24" height="24" alt=""></picture> Открой рабочую папку, найди нужный файл и разложи остальные. Файловый менеджер для повседневной работы в Windows.
 
 Предварительная сборка для Windows 11 x64 · [Предложить сценарий](https://github.com/native-rs/path/issues/new)
 
@@ -13,13 +11,20 @@
 
 - Открыть папку во вкладке, перейти назад или вверх и ввести путь вручную.
 - Настроить ширину боковых панелей. У локальных дисков видны заполнение и свободное место.
-- Отфильтровать содержимое папки, посмотреть тип и параметры файла и открыть предпросмотр текстового документа.
-- Создать папку, переименовать элемент или скопировать его путь.
-- Выбрать сплошную поверхность или системный акрил. Рабочая область остаётся читаемой в обоих режимах.
+- Закрепить папки и сортировать список по имени, дате, типу и размеру.
+- Отфильтровать содержимое папки, увидеть свойства при наведении и открыть предпросмотр текста или изображения.
+- Менять высоту строк и размер иконок с Ctrl и колесом мыши. Выделять файлы с Ctrl и Shift.
+- Создавать папки, переименовывать элементы, копировать и переносить через системный буфер обмена, отправлять файлы в корзину.
+- Выбрать сплошную поверхность или системный Mica Alt. Светлая и тёмная темы следуют настройкам Windows.
+- В установленном Path включить открытие папок и Win+E через настройки Path или Setup. Отключение возвращает прежний обработчик.
 
-Path использует файловый API, настройки и UI Kit из [native./SDK](https://github.com/native-rs/sdk). Точный исходный commit указан в `vendor/native-sdk.source`. Зависимости SDK входят в checkout как закреплённый Cargo workspace.
+Path использует файловый API, настройки и общий набор GPUI-компонентов из [SDK](https://github.com/native-rs/sdk) и оформление окна из [Bridge](https://github.com/native-rs/bridge). Ревизии исходников закреплены в `vendor/native-sdk.source` и `vendor/native-bridge.source`.
+
+[Сравнение функций с исходной версией](docs/upstream.md)
 
 ## Сборка и Setup
+
+Нужны Rust 1.100.1, MSVC и Windows SDK с компилятором шейдеров `fxc.exe`. Если SDK распакован без регистрации, задайте `GPUI_FXC_PATH` на `fxc.exe`.
 
 ```powershell
 cargo test --workspace --locked

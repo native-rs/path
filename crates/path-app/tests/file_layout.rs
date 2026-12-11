@@ -33,6 +33,12 @@ fn inspector_is_retained_at_its_preferred_width_after_enlarging() {
 
 #[test]
 fn popup_opens_just_below_the_cursor_until_the_bottom_edge_requires_flipping() {
-    assert_eq!(popup_origin((300., 200.), (240., 260.), (680., 500.)), (300., 204.));
-    assert_eq!(popup_origin((670., 480.), (240., 260.), (680., 500.)), (432., 216.));
+    assert_eq!(
+        popup_origin((300., 200.), (240., 260.), (680., 500.)),
+        (300., 204.)
+    );
+    assert_eq!(
+        popup_origin((670., 480.), (240., 260.), (680., 500.)),
+        (432., 216.)
+    );
 }

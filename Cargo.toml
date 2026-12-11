@@ -1,11 +1,12 @@
 [workspace]
 resolver = "3"
 members = ["crates/path-app"]
-exclude = ["vendor/native-sdk"]
+exclude = ["vendor/native-sdk", "vendor/native-bridge"]
 
 [workspace.package]
 version = "0.3.0"
 edition = "2024"
+rust-version = "1.100"
 license = "MIT"
 publish = false
 
@@ -18,6 +19,3 @@ strip = true
 inherits = "release"
 lto = false
 codegen-units = 16
-
-[patch.crates-io]
-gpui-pre-windows = { git = "https://github.com/gelenmedya/gpui-pre-windows", rev = "2db16dabfd5cba5b61da3ee512605d5e7150f6c8" }

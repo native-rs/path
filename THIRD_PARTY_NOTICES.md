@@ -1,7 +1,9 @@
 # Third-party notices
 
-Local instance forwarding in Path is adapted from [rustyfiles](https://github.com/gelenmedya/rustyfiles), revision `0a638aa62b340f90cfd3138972535c84c0621192`, by Özer Güzel (gelenmedya), under the [MIT license](licenses/rustyfiles.txt). Directory enumeration, filtering, drive information and filesystem operations are implemented in native./SDK.
+Local instance forwarding, Windows folder launch registration and Shell icon decoding in Path are adapted from [rustyfiles](https://github.com/gelenmedya/rustyfiles), revision `0a638aa62b340f90cfd3138972535c84c0621192`, by Özer Güzel (gelenmedya), under the [MIT license](licenses/rustyfiles.txt).
 
-Path uses [GPUI Kit](https://github.com/huacnlee/gpui-component) for rendering primitives, text input and its Lucide icon integration. The dependency lockfile records the precise versions and the Windows backend revision.
+Path uses [GPUI 0.3](https://github.com/zed-industries/gpui) for rendering with the native. UI kit. The text field is adapted from GPUI's input example under the [Apache License 2.0](licenses/gpui-apache.txt).
 
 The Inter font files in the SDK are distributed under the [SIL Open Font License](vendor/native-sdk/crates/native-ui/assets/fonts/OFL.txt).
+
+Path's command icons use [Gravity UI Icons 2.24.1](https://github.com/gravity-ui/icons) by Yandex LLC, under the [MIT license](licenses/gravity-ui-icons.txt).
