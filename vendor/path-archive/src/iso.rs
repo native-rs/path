@@ -144,9 +144,9 @@ pub fn extract(
     cancelled: &dyn Fn() -> bool,
 ) -> Result<ExtractStats> {
     if let Ok(mut udf) = open_udf(path) {
-        return extract_fs(&mut udf, dest, &crate::Only::new(&opts.only), progress, cancelled);
+        return extract_fs(&mut udf, dest, &crate::Only::new(opts), progress, cancelled);
     }
-    extract_fs(&mut open_iso(path)?, dest, &crate::Only::new(&opts.only), progress, cancelled)
+    extract_fs(&mut open_iso(path)?, dest, &crate::Only::new(opts), progress, cancelled)
 }
 
 fn extract_fs<F: FileSystem>(
@@ -169,7 +169,7 @@ fn extract_fs<F: FileSystem>(
             ex.dir(&rel, &n.path)?;
             continue;
         }
-        if !only.wants(&rel) {
+        if !only.wants(&rel, &n.path) {
             continue;
         }
         fs.open(n.id, OpenMode::Read).map_err(|e| anyhow!(crate::tr::tr("ISO dosyası açılamadı: {error}").replace("{error}", &e.to_string())))?;

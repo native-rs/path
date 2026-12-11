@@ -1,4 +1,4 @@
-use path_archive::{Format, compress, extract, list};
+use path_archive::{Format, Options, compress, extract, extract_with, list};
 use std::fs;
 
 #[test]
@@ -30,15 +30,22 @@ fn archives_support_unicode_paths_and_extract_without_overwriting_existing_files
 fn common_archive_engines_list_and_extract_the_same_file() {
     let scratch = tempfile::tempdir().unwrap();
     let sample = scratch.path().join("Отчёт.txt");
+    let other = scratch.path().join("Черновик.txt");
     fs::write(&sample, b"archive sample").unwrap();
+    fs::write(&other, b"not selected").unwrap();
     for format in [Format::SevenZ, Format::TarGz] {
         let output = scratch
             .path()
             .join(format!("sample.{}", format.extension()));
         let destination = scratch.path().join(format.extension());
-        compress(&[sample.clone()], &output, format, 5, &mut |_| {}, &|| {
-            false
-        })
+        compress(
+            &[sample.clone(), other.clone()],
+            &output,
+            format,
+            5,
+            &mut |_| {},
+            &|| false,
+        )
         .unwrap();
         assert!(
             list(&output)
@@ -46,10 +53,36 @@ fn common_archive_engines_list_and_extract_the_same_file() {
                 .iter()
                 .any(|entry| entry.path == "Отчёт.txt")
         );
-        extract(&output, &destination, &mut |_| {}, &|| false).unwrap();
+        let opts = Options {
+            only: vec!["Отчёт.txt".into()],
+            exact_selection: true,
+            ..Options::default()
+        };
+        extract_with(&output, &destination, &opts, &mut |_| {}, &|| false).unwrap();
         assert_eq!(
             fs::read(destination.join("Отчёт.txt")).unwrap(),
             b"archive sample"
         );
+        assert!(!destination.join("Черновик.txt").exists());
     }
+}
+
+#[test]
+fn selected_members_keep_their_archive_names_until_the_output_is_written() {
+    let scratch = tempfile::tempdir().unwrap();
+    let archive = scratch.path().join("names.zip");
+    fs::write(&archive, include_bytes!("fixtures/selection-names.zip")).unwrap();
+    let destination = scratch.path().join("out");
+    let opts = Options {
+        only: vec!["docs/Note.txt".into(), "NUL.txt".into()],
+        exact_selection: true,
+        ..Options::default()
+    };
+    let result = extract_with(&archive, &destination, &opts, &mut |_| {}, &|| false).unwrap();
+    assert_eq!(result.files, 2);
+    assert_eq!(
+        fs::read(destination.join("docs/Note.txt")).unwrap(),
+        b"upper"
+    );
+    assert_eq!(fs::read(destination.join("NUL_.txt")).unwrap(), b"reserved");
 }

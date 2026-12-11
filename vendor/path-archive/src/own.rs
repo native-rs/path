@@ -186,7 +186,7 @@ impl rarchive::Sink for DiskSink<'_> {
             Ok(None) => return Ok(false),
             Err(x) => return Err(self.fail(x)),
         };
-        if !self.sh.only.wants(&rel) {
+        if !self.sh.only.wants(&rel, &name) {
             return Ok(false);
         }
         if e.is_link {
@@ -287,8 +287,9 @@ pub(crate) fn extract(
     // Validate every name before writing anything.
     let mut total = 0u64;
     for e in a.entries() {
-        let rel = sanitize(&display_name(e))?;
-        if !e.is_dir && rel.as_deref().is_some_and(|r| only.wants(r)) {
+        let name = display_name(e);
+        let rel = sanitize(&name)?;
+        if !e.is_dir && rel.as_deref().is_some_and(|r| only.wants(r, &name)) {
             total += e.size;
         }
     }

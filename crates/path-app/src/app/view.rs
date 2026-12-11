@@ -7,6 +7,15 @@ use native_ui::{Button, Icon, Interaction, Rgb, gpui_kit::gpui_rgb};
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
 
+fn selection_mode(modifiers: Modifiers) -> SelectionMode {
+    match (modifiers.control, modifiers.shift) {
+        (true, true) => SelectionMode::ExtendRange,
+        (true, false) => SelectionMode::Toggle,
+        (false, true) => SelectionMode::Range,
+        (false, false) => SelectionMode::Replace,
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Pane {
     Sidebar,
@@ -256,6 +265,13 @@ impl Render for PathWindow {
                     return;
                 }
                 if this.panes.active().archive.is_some() {
+                    if let Some(archive) = this.panes.active_mut().archive.as_mut()
+                        && archive.selection.len() > 0
+                    {
+                        archive.selection.clear();
+                        cx.notify();
+                        return;
+                    }
                     this.close_archive(this.panes.active_side(), window, cx);
                     return;
                 }
@@ -1451,11 +1467,9 @@ impl PathWindow {
         } else {
             format!("{title} / {}", archive.folder)
         };
-        let items = archive
-            .index
-            .as_ref()
-            .map(|index| index.children(&archive.folder))
-            .unwrap_or_default();
+        let items = archive.children();
+        let selected = archive.selection.len();
+        let only_selected = selected > 0;
         let message = archive
             .error
             .as_deref()
@@ -1486,7 +1500,32 @@ impl PathWindow {
                     .min_h_0()
                     .when(side == self.panes.active_side(), |body| {
                         body.track_focus(&self.rows_focus)
+                            .key_context("PathArchive")
                     })
+                    .on_action(cx.listener(|this, _: &Previous, _, cx| {
+                        if let Some(archive) = this.panes.active_mut().archive.as_mut() {
+                            archive.move_selection(-1);
+                            cx.notify();
+                        }
+                    }))
+                    .on_action(cx.listener(|this, _: &Next, _, cx| {
+                        if let Some(archive) = this.panes.active_mut().archive.as_mut() {
+                            archive.move_selection(1);
+                            cx.notify();
+                        }
+                    }))
+                    .on_action(cx.listener(|this, _: &SelectAll, _, cx| {
+                        if let Some(archive) = this.panes.active_mut().archive.as_mut() {
+                            archive.select_all();
+                            cx.notify();
+                        }
+                    }))
+                    .on_action(cx.listener(|this, _: &Open, _, cx| {
+                        if let Some(archive) = this.panes.active_mut().archive.as_mut() {
+                            archive.open_selected_folder();
+                            cx.notify();
+                        }
+                    }))
                     .on_click(
                         cx.listener(move |this, _, window, cx| {
                             this.activate_pane(side, window, cx)
@@ -1535,9 +1574,13 @@ impl PathWindow {
                                 |header| {
                                     header.child(
                                         button(theme, "archive-unpack")
-                                            .child("Распаковать")
+                                            .child(if only_selected {
+                                                "Распаковать выбранное"
+                                            } else {
+                                                "Распаковать всё"
+                                            })
                                             .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.unpack_archive(side, cx);
+                                                this.unpack_archive(side, only_selected, cx);
                                             })),
                                     )
                                 },
@@ -1552,17 +1595,23 @@ impl PathWindow {
                                     SharedString::from(archive.folder.clone()),
                                 ),
                                 items.len(),
-                                cx.processor(move |this, range: Range<usize>, _, cx| {
-                                    this.archive_rows(side, range, cx)
+                                cx.processor(move |this, range: Range<usize>, window, cx| {
+                                    this.archive_rows(side, range, window, cx)
                                 }),
                             )
+                            .track_scroll(&archive.scroll)
                             .flex_1()
                             .px_2(),
                         )
                     })
-                    .child(
-                        theme.status_bar(message.to_owned(), format!("Элементов {}", items.len())),
-                    ),
+                    .child(theme.status_bar(
+                        message.to_owned(),
+                        if only_selected {
+                            format!("Элементов {} · Выбрано {selected}", items.len())
+                        } else {
+                            format!("Элементов {}", items.len())
+                        },
+                    )),
             )
     }
 
@@ -1570,24 +1619,30 @@ impl PathWindow {
         &self,
         side: PaneSide,
         range: Range<usize>,
+        window: &Window,
         cx: &Context<Self>,
     ) -> Vec<Stateful<Div>> {
         let theme = self.theme;
         let Some(archive) = self.panes.get(side).and_then(|pane| pane.archive.as_ref()) else {
             return Vec::new();
         };
-        let items = archive
-            .index
-            .as_ref()
-            .map(|index| index.children(&archive.folder))
-            .unwrap_or_default();
+        let items = archive.children();
+        let keyboard = side == self.panes.active_side()
+            && self.rows_focus.is_focused(window)
+            && window.last_input_was_keyboard();
         (range.start..range.end.min(items.len()))
             .map(|i| {
                 let item = &items[i];
                 let path = item.path.clone();
                 let directory = item.directory;
+                let name = std::ffi::OsStr::new(&path);
+                let selected = archive.selection.contains(name);
                 theme
-                    .list_row(Interaction::default())
+                    .list_row(Interaction {
+                        selected,
+                        keyboard_focus: keyboard && archive.selection.lead() == Some(name),
+                        ..Interaction::default()
+                    })
                     .id(("archive-row", i))
                     .w_full()
                     .h(px(self.density.row_height()))
@@ -1595,7 +1650,9 @@ impl PathWindow {
                     .gap_2()
                     .flex()
                     .items_center()
-                    .hover(move |style| style.bg(gpui_rgb(theme.tokens.colors.hover)))
+                    .when(!selected, |row| {
+                        row.hover(move |style| style.bg(gpui_rgb(theme.tokens.colors.hover)))
+                    })
                     .child(if directory {
                         file_glyph("folder", Rgb::from_hex(0xDC9A32), self.density.icon_size())
                     } else {
@@ -1610,17 +1667,23 @@ impl PathWindow {
                                 .child(format_size(item.size)),
                         )
                     })
-                    .when(directory, |row| {
-                        row.cursor_pointer()
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.activate_pane(side, window, cx);
-                                if let Some(view) = this.panes.active_mut().archive.as_mut() {
-                                    view.folder = path.clone();
-                                    cx.notify();
-                                }
-                            }))
-                    })
+                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                        cx.stop_propagation();
+                        this.activate_pane(side, window, cx);
+                        window.focus(&this.rows_focus, cx);
+                        if let Some(view) = this.panes.active_mut().archive.as_mut()
+                            && view.children().get(i).is_some_and(|item| item.path == path)
+                        {
+                            let mods = event.modifiers();
+                            if directory && event.click_count() == 2 && !mods.shift && !mods.control
+                            {
+                                view.go(path.clone());
+                            } else {
+                                view.choose(i, selection_mode(mods));
+                            }
+                            cx.notify();
+                        }
+                    }))
             })
             .collect()
     }
@@ -1898,13 +1961,7 @@ impl PathWindow {
                             .is_some_and(|entry| entry.name == click_name)
                         {
                             let mods = event.modifiers();
-                            let mode = match (mods.control, mods.shift) {
-                                (true, true) => SelectionMode::ExtendRange,
-                                (true, false) => SelectionMode::Toggle,
-                                (false, true) => SelectionMode::Range,
-                                _ => SelectionMode::Replace,
-                            };
-                            this.select_mode(index, mode, cx);
+                            this.select_mode(index, selection_mode(mods), cx);
                             if event.click_count() == 2 && !mods.control && !mods.shift {
                                 this.open_selected(window, cx);
                             }

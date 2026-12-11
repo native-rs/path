@@ -85,6 +85,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("escape", Escape, Some("PathQuickLook")),
         KeyBinding::new("up", Previous, Some("PathRows")),
         KeyBinding::new("down", Next, Some("PathRows")),
+        KeyBinding::new("up", Previous, Some("PathArchive")),
+        KeyBinding::new("down", Next, Some("PathArchive")),
+        KeyBinding::new("enter", Open, Some("PathArchive")),
+        KeyBinding::new("ctrl-a", SelectAll, Some("PathArchive")),
         KeyBinding::new("left", GridLeft, Some("PathGrid")),
         KeyBinding::new("right", GridRight, Some("PathGrid")),
         KeyBinding::new("f2", Rename, Some("PathRows")),
@@ -888,7 +892,7 @@ impl PathWindow {
         }
     }
 
-    fn unpack_archive(&mut self, side: PaneSide, cx: &mut Context<Self>) {
+    fn unpack_archive(&mut self, side: PaneSide, only_selected: bool, cx: &mut Context<Self>) {
         let Some(pane) = self.panes.get_mut(side) else {
             return;
         };
@@ -900,6 +904,15 @@ impl PathWindow {
         else {
             return;
         };
+        let selected = if only_selected {
+            let paths = view.selected_paths();
+            if paths.is_empty() {
+                return;
+            }
+            paths
+        } else {
+            Vec::new()
+        };
         let cancel = Arc::new(AtomicBool::new(false));
         view.extraction = Some(cancel.clone());
         view.error = None;
@@ -908,7 +921,7 @@ impl PathWindow {
         let open_id = view.open_id.clone();
         let worker_destination = destination.clone();
         let task = cx.background_spawn(async move {
-            archive::extract_archive(&path, &worker_destination, &cancel)
+            archive::extract_archive(&path, &worker_destination, &selected, &cancel)
         });
         cx.spawn(async move |entity, cx| {
             let result = task.await;
@@ -924,7 +937,7 @@ impl PathWindow {
                         match result {
                             Ok(target) => {
                                 pane.status =
-                                    Some(format!("Архив распакован в «{}»", title(&target)));
+                                    Some(format!("Файлы распакованы в «{}»", title(&target)));
                             }
                             Err(error) => view.error = Some(error),
                         }

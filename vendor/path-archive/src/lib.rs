@@ -117,6 +117,9 @@ pub struct Options {
     /// it); empty = everything. Zip, 7z and RAR skip the other members without decoding them
     /// where the format allows; other formats read past them.
     pub only: Vec<String>,
+    /// Match the archive's original member names, with case preserved. Use this when
+    /// the selection came from the archive listing.
+    pub exact_selection: bool,
     /// Extraction only: the most bytes written in all. A member whose stream turns out bigger than its header said stops the
     /// extraction with an error, whatever the header claimed (a private security report: a small crafted archive selected for the
     /// preview could fill the temp folder). `None`: no limit (an extraction the user asked for, with its progress and its Cancel).
@@ -142,24 +145,57 @@ const LIST_TAR_MAX: usize = 2_000_000;
 
 /// The `Options::only` matcher.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Only(Vec<String>);
+pub(crate) struct Only {
+    paths: Option<HashSet<String>>,
+    exact: bool,
+}
 
 impl Only {
-    pub(crate) fn new(list: &[String]) -> Only {
-        Only(list.iter().map(|s| only_norm(s)).filter(|s| !s.is_empty()).collect())
+    pub(crate) fn new(opts: &Options) -> Self {
+        let paths = (!opts.only.is_empty()).then(|| {
+            opts.only
+                .iter()
+                .map(|name| normalize_selection(name, opts.exact_selection))
+                .filter(|name| !name.is_empty())
+                .collect()
+        });
+        Self {
+            paths,
+            exact: opts.exact_selection,
+        }
     }
 
-    pub(crate) fn wants(&self, rel: &Path) -> bool {
-        if self.0.is_empty() {
+    pub(crate) fn wants(&self, rel: &Path, original: &str) -> bool {
+        let Some(paths) = &self.paths else {
             return true;
+        };
+        let path = if self.exact {
+            normalize_selection(original, true)
+        } else {
+            normalize_selection(&rel.to_string_lossy(), false)
+        };
+        let mut candidate = path.as_str();
+        loop {
+            if paths.contains(candidate) {
+                return true;
+            }
+            let Some((parent, _)) = candidate.rsplit_once('/') else {
+                return false;
+            };
+            candidate = parent;
         }
-        let p = only_norm(&rel.to_string_lossy());
-        self.0.iter().any(|s| p == *s || (p.len() > s.len() && p.starts_with(s.as_str()) && p.as_bytes()[s.len()] == b'/'))
     }
 }
 
-fn only_norm(s: &str) -> String {
-    s.replace('\\', "/").trim_matches('/').to_lowercase()
+fn normalize_selection(name: &str, exact: bool) -> String {
+    if exact {
+        name.split(['/', '\\'])
+            .filter(|part| !part.is_empty() && *part != ".")
+            .collect::<Vec<_>>()
+            .join("/")
+    } else {
+        name.replace('\\', "/").trim_matches('/').to_lowercase()
+    }
 }
 
 impl Options {
@@ -865,7 +901,7 @@ impl<'a> Extractor<'a> {
 
     fn dir(&mut self, rel: &Path, display: &str) -> Result<()> {
         self.check_cancel()?;
-        if !self.only.wants(rel) {
+        if !self.only.wants(rel, display) {
             return Ok(());
         }
         let target = self.dest.join(rel);
@@ -877,7 +913,7 @@ impl<'a> Extractor<'a> {
 
     fn file(&mut self, rel: &Path, display: &str, r: &mut dyn Read, mtime: Option<SystemTime>) -> Result<()> {
         self.check_cancel()?;
-        if !self.only.wants(rel) {
+        if !self.only.wants(rel, display) {
             // read past it: some readers (solid 7z) expect each member to be consumed
             io::copy(r, &mut io::sink()).with_context(|| crate::tr::tr("Arşiv girdisi okunamadı: {display}").replace("{display}", &display.to_string()))?;
             return Ok(());
@@ -991,7 +1027,7 @@ pub fn extract_with(
         Kind::Rar => rar::extract(archive, dest_dir, opts, progress, cancelled),
         Kind::Iso => iso::extract(archive, dest_dir, opts, progress, cancelled),
         k if is_tar(k) => extract_tar(k, archive, dest_dir, opts, progress, cancelled),
-        k => extract_single(k, archive, dest_dir, progress, cancelled),
+        k => extract_single(k, archive, dest_dir, opts, progress, cancelled),
     }
 }
 
@@ -1007,7 +1043,7 @@ fn extract_zip(
         if a.needs_password() {
             a.verify_password().map_err(own::map_err)?;
         }
-        return own::extract(a, dest, &Only::new(&opts.only), progress, cancelled);
+        return own::extract(a, dest, &Only::new(opts), progress, cancelled);
     }
     let mut za = zip::ZipArchive::new(BufReader::new(open_source(archive)?)).context(crate::tr::tr("Zip dosyası okunamadı"))?;
     // Validate every name first so a hostile archive writes nothing at all.
@@ -1027,7 +1063,7 @@ fn extract_zip(
         let Some(pw) = pw else { return Err(PasswordError::Required.into()) };
         zip_open(&mut za, i, Some(pw))?;
     }
-    let mut ex = Extractor::new(dest, total, None, progress, cancelled).only(Only::new(&opts.only));
+    let mut ex = Extractor::new(dest, total, None, progress, cancelled).only(Only::new(opts));
     for i in 0..za.len() {
         let mut f = zip_open(&mut za, i, pw)?;
         let name = names::entry_name(f.name_raw(), f.name().context(crate::tr::tr("Zip girdi adı çözülemedi"))?).into_owned();
@@ -1112,7 +1148,7 @@ fn extract_7z(
         if a.needs_password() {
             a.verify_password().map_err(own::map_err)?;
         }
-        return own::extract(a, dest, &Only::new(&opts.only), progress, cancelled);
+        return own::extract(a, dest, &Only::new(opts), progress, cancelled);
     }
     let ar = open_7z_archive(archive, opts)?;
     let encrypted = sz_is_encrypted(&ar);
@@ -1127,7 +1163,7 @@ fn extract_7z(
             total += e.size;
         }
     }
-    let mut ex = Extractor::new(dest, total, None, progress, cancelled).only(Only::new(&opts.only));
+    let mut ex = Extractor::new(dest, total, None, progress, cancelled).only(Only::new(opts));
     let mut failure: Option<anyhow::Error> = None;
     let res = reader.for_each_entries(|e, r| {
         let mut step = || -> Result<()> {
@@ -1170,7 +1206,7 @@ fn extract_tar(
 ) -> Result<ExtractStats> {
     let total = source_len(archive)?;
     let counter = Rc::new(Cell::new(0u64));
-    let mut ex = Extractor::new(dest, total, Some(counter.clone()), progress, cancelled).only(Only::new(&opts.only));
+    let mut ex = Extractor::new(dest, total, Some(counter.clone()), progress, cancelled).only(Only::new(opts));
     let mut ar = tar::Archive::new(open_stream(kind, archive, counter)?);
     // small files are written by a pool while the stream keeps decoding (see parwrite)
     let pw = parwrite::ParWriter::new(parwrite::threads());
@@ -1190,7 +1226,7 @@ fn extract_tar(
             } else if t.is_file() || t.is_contiguous() {
                 let Some(rel) = sanitize(&name)? else { continue };
                 let size = e.header().size().unwrap_or(u64::MAX);
-                if !ex.only.wants(&rel) {
+                if !ex.only.wants(&rel, &name) {
                     // not selected: the tar reader skips its data
                     continue;
                 }
@@ -1237,6 +1273,7 @@ fn extract_single(
     kind: Kind,
     archive: &Path,
     dest: &Path,
+    opts: &Options,
     progress: &mut dyn FnMut(Progress),
     cancelled: &dyn Fn() -> bool,
 ) -> Result<ExtractStats> {
@@ -1246,6 +1283,9 @@ fn extract_single(
     let mut s = open_stream(kind, archive, counter)?;
     let name = single_name(archive);
     let rel = sanitize(&name)?.context(crate::tr::tr("Geçersiz dosya adı"))?;
+    if !Only::new(opts).wants(&rel, &name) {
+        return Ok(ExtractStats::default());
+    }
     ex.file(&rel, &name, &mut s, meta.modified().ok())?;
     ex.emit("", true);
     Ok(ex.stats)
