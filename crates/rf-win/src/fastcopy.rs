@@ -1897,6 +1897,28 @@ mod tests {
     }
 
     #[test]
+    fn transfer_history_distinguishes_a_completed_overwrite_from_keep_both() {
+        let base = base("history-overwrite");
+        let files = base.join("files");
+        std::fs::create_dir(&files).unwrap();
+        let source = base.join("doc.txt");
+        let existing = files.join("doc.txt");
+        std::fs::write(&source, b"incoming").unwrap();
+        std::fs::write(&existing, b"previous contents").unwrap();
+
+        let kept = Arc::new(answering(Resolve::KeepBoth));
+        assert!(transfer(Transfer::Copy, &[source.clone()], &files, kept.clone()).unwrap());
+        assert!(!kept.unrecorded_replace.load(Ordering::Relaxed));
+        assert_eq!(std::fs::read(&existing).unwrap(), b"previous contents");
+
+        let replaced = Arc::new(answering(Resolve::Replace));
+        assert!(transfer(Transfer::Copy, &[source.clone()], &files, replaced.clone()).unwrap());
+        assert!(replaced.unrecorded_replace.load(Ordering::Relaxed));
+        assert_eq!(std::fs::read(&existing).unwrap(), b"incoming");
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
     fn move_deletes_sources_only_after_everything_arrived() {
         let base = base("fastmove");
         let (src, keep, dst) = (base.join("kaynak"), base.join("kopya-referans"), base.join("hedef"));
