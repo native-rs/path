@@ -21,6 +21,7 @@ use windows::Win32::Storage::FileSystem::{
 use crate::fileops::{Tracker, Transfer, rename_no_replace};
 
 mod replay;
+pub use replay::{InterruptedReplay, RecoveredReplay, interrupted_replays, recover_replay};
 
 fn open_item(path: &Path, access: u32) -> io::Result<File> {
     OpenOptions::new()
@@ -59,6 +60,14 @@ struct Stamp {
 impl Stamp {
     fn read(path: &Path) -> io::Result<Self> {
         Self::of(read_information(path)?)
+    }
+
+    fn read_optional(path: &Path) -> anyhow::Result<Option<Self>> {
+        match Self::read(path) {
+            Ok(stamp) => Ok(Some(stamp)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error).with_context(|| path.display().to_string()),
+        }
     }
 
     fn of(info: BY_HANDLE_FILE_INFORMATION) -> io::Result<Self> {
@@ -181,12 +190,7 @@ impl Replacement {
             versions: Mutex::new(Versions { previous: prepared.previous, incoming: prepared.incoming, preserve: true }),
         };
         let backup = history.previous();
-        let read = |p: &Path| match Stamp::read(p) {
-            Ok(stamp) => Ok(Some(stamp)),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(error).with_context(|| p.display().to_string()),
-        };
-        match (read(destination)?, read(&backup)?) {
+        match (Stamp::read_optional(destination)?, Stamp::read_optional(&backup)?) {
             (Some(current), None) if current == prepared.previous => {}
             (None, Some(previous)) if previous == prepared.previous => {
                 rename_no_replace(&backup, destination)
@@ -252,54 +256,7 @@ impl Replacement {
         }
         let mut versions = self.versions.lock().unwrap();
         ensure!(!versions.preserve, "{}", self.directory.display());
-        let previous = self.previous();
-        let incoming = self.incoming();
-        match (kind, undoing) {
-            (Transfer::Copy, true) => {
-                versions.incoming.check(&self.destination)?;
-                versions.previous.check(&previous)?;
-                self.swap(&previous, &incoming, &mut versions)?;
-            }
-            (Transfer::Copy, false) => {
-                versions.previous.check(&self.destination)?;
-                versions.incoming.check(&incoming)?;
-                self.swap(&incoming, &previous, &mut versions)?;
-            }
-            (Transfer::Move, true) => {
-                versions.incoming.check(&self.destination)?;
-                versions.previous.check(&previous)?;
-                if !crate::fastcopy::replay_transfer(kind, &self.destination, &self.source, tracker)? {
-                    return Ok(false);
-                }
-                versions.incoming = Stamp::read(&self.source).inspect_err(|_| versions.preserve = true)?;
-                if let Err(error) = rename_no_replace(&previous, &self.destination) {
-                    versions.preserve = true;
-                    return Err(error).with_context(|| format!("{} → {}", previous.display(), self.destination.display()));
-                }
-            }
-            (Transfer::Move, false) => {
-                versions.previous.check(&self.destination)?;
-                versions.incoming.check(&self.source)?;
-                rename_no_replace(&self.destination, &previous).with_context(|| self.destination.display().to_string())?;
-                match crate::fastcopy::replay_transfer(kind, &self.source, &self.destination, tracker) {
-                    Ok(true) => {
-                        versions.incoming = Stamp::read(&self.destination).inspect_err(|_| versions.preserve = true)?;
-                    }
-                    Ok(false) => {
-                        if let Err(error) = rename_no_replace(&previous, &self.destination) {
-                            versions.preserve = true;
-                            return Err(error).with_context(|| format!("{} → {}", previous.display(), self.destination.display()));
-                        }
-                        return Ok(false);
-                    }
-                    Err(error) => return Err(self.restore_displaced(&previous, &mut versions, error)),
-                }
-            }
-        }
-        if let Some(parent) = self.destination.parent() {
-            crate::shell::notify_updated(parent);
-        }
-        Ok(true)
+        replay::run(self, kind, undoing, tracker, &mut versions)
     }
 }
 

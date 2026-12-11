@@ -1127,6 +1127,10 @@ pub fn set_journal_dir(dir: PathBuf) {
     let _ = JOURNAL_DIR.set(dir);
 }
 
+pub(crate) fn journal_dir() -> Option<&'static Path> {
+    JOURNAL_DIR.get().map(PathBuf::as_path)
+}
+
 struct Jr {
     w: Mutex<(crate::journal::Writer, Instant)>,
     path: PathBuf,
@@ -1497,7 +1501,7 @@ fn check(pairs: &[(PathBuf, PathBuf)], mode: Verify, tracker: &Tracker) -> Vec<P
 }
 
 /// Same size and modification time (CopyFile2 keeps it; 2 s of slack for FAT/exFAT sticks).
-fn same_meta(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_meta(a: &Path, b: &Path) -> bool {
     let (Ok(ma), Ok(mb)) = (std::fs::metadata(a), std::fs::metadata(b)) else { return false };
     if ma.len() != mb.len() {
         return false;
@@ -1563,7 +1567,7 @@ fn inside(inner: &Path, outer: &Path) -> bool {
 }
 
 /// Same drive letter or same `\\server\share`: a move there is a rename.
-fn same_volume(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_volume(a: &Path, b: &Path) -> bool {
     use std::path::Component;
     let root = |p: &Path| match p.components().next() {
         Some(Component::Prefix(x)) => Some(x.as_os_str().to_string_lossy().to_lowercase()),

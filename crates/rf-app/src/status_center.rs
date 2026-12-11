@@ -1297,17 +1297,56 @@ pub fn offer_resume(cx: &mut App) {
     let found = cx.background_spawn(async {
         // let the window settle first; the scan itself is a directory listing
         std::thread::sleep(std::time::Duration::from_millis(700));
-        rf_win::fastcopy::interrupted()
+        let replay = rf_win::replace_history::interrupted_replays().into_iter().next();
+        let transfer = if replay.is_none() { rf_win::fastcopy::interrupted().into_iter().next() } else { None };
+        (replay, transfer)
     });
     cx.spawn(async move |cx| {
-        let list = found.await;
-        let Some(job) = list.into_iter().next() else { return };
+        let (replay, transfer) = found.await;
+        if replay.is_none() && transfer.is_none() {
+            return;
+        }
         cx.update(|cx| {
             let Some(w) = cx.active_window().or_else(|| cx.windows().first().copied()) else { return };
-            let _ = w.update(cx, |_, window, cx| ask_resume(job, window, cx));
+            let _ = w.update(cx, |_, window, cx| {
+                if let Some(replay) = replay {
+                    ask_resume_replay(replay, window, cx);
+                } else if let Some(transfer) = transfer {
+                    ask_resume(transfer, window, cx);
+                }
+            });
         });
     })
     .detach();
+}
+
+fn ask_resume_replay(replay: rf_win::replace_history::InterruptedReplay, window: &mut gpui_kit::Window, cx: &mut App) {
+    use crate::prompt::{Button, Kind};
+    let action = if replay.undoing { t!("Geri al") } else { t!("Yinele") };
+    let description = format!("{action} · {}", short(&replay.destination));
+    crate::prompt::show(
+        t!("Dosya işlemi"),
+        Some(description.clone()),
+        None,
+        vec![
+            Button::new(t!("Devam et"), Kind::Primary, move |_, _, cx| {
+                let path = replay.journal.clone();
+                start_with(cx, description.clone(), move |_| {
+                    crate::undo::restore_replay(rf_win::replace_history::recover_replay(&path)?);
+                    Ok(true)
+                }, Some(Box::new(|ok, cx| {
+                    cx.refresh_windows();
+                    if ok {
+                        offer_resume(cx);
+                    }
+                })));
+                Ok(())
+            }),
+            Button::new(t!("Sonra"), Kind::Normal, |_, _, _| Ok(())),
+        ],
+        window,
+        cx,
+    );
 }
 
 fn ask_resume(job: rf_win::fastcopy::Interrupted, window: &mut gpui_kit::Window, cx: &mut App) {

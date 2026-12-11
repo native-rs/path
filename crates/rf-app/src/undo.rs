@@ -55,6 +55,22 @@ pub fn transfers(kind: Transfer, pairs: Vec<(PathBuf, PathBuf)>, replacements: V
     push(UndoOp::Transferred { kind, entries });
 }
 
+pub fn restore_replay(recovered: rf_win::replace_history::RecoveredReplay) {
+    let entry = TransferEntry {
+        source: recovered.replacement.source().to_path_buf(),
+        destination: recovered.replacement.destination().to_path_buf(),
+        replacement: Some(Arc::new(recovered.replacement)),
+    };
+    let mut redo = REDO.lock();
+    let mut stack = STACK.lock();
+    let history = if recovered.undone { &mut *redo } else { &mut *stack };
+    history.push(UndoOp::Transferred { kind: recovered.kind, entries: vec![entry] });
+    if history.len() > MAX {
+        history.remove(0);
+    }
+    REVISION.fetch_add(1, Ordering::Relaxed);
+}
+
 pub fn clear() {
     let mut redo = REDO.lock();
     let mut stack = STACK.lock();
