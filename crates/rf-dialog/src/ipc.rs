@@ -168,7 +168,7 @@ fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
 /// Asks rustyfiles. `None`: it couldn't be reached or broke off (the caller shows Windows'
 /// own dialog instead).
 pub fn pick(
-    req: &Request, owner: HWND, mut check_changed: impl FnMut(CheckValue) -> Option<Vec<Control>>,
+    req: &Request, owner: HWND, mut check_changed: impl FnMut(CheckValue, bool) -> Option<Vec<Control>>,
 ) -> Option<Response> {
     static N: AtomicU32 = AtomicU32::new(0);
     let prefix = crate::proto::PICK_PIPE_PREFIX;
@@ -254,10 +254,10 @@ pub fn pick(
             }
             match serde_json::from_slice(&body).ok()? {
                 PickerMessage::Finished(response) => return Some(response),
-                PickerMessage::CheckChanged { check_changed: value } if live => {
+                PickerMessage::CheckChanged { check_changed: value, dynamic_visibility } if live => {
                     used_live_checks = true;
                     // This is the caller's original dialog thread, so its COM event sinks need no marshaling.
-                    let controls = check_changed(value);
+                    let controls = check_changed(value, dynamic_visibility);
                     live = controls.is_some();
                     out.clear();
                     crate::proto::write_msg(&mut out, &CheckUpdate { controls }).ok()?;

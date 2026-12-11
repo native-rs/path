@@ -21,7 +21,8 @@ use windows::Win32::UI::Accessibility::{
     ToggleState, ToggleState_Off, ToggleState_On, UIA_CheckBoxControlTypeId, UIA_ClassNamePropertyId, UIA_ControlTypePropertyId, UIA_EditControlTypeId, UIA_E_ELEMENTNOTENABLED, UIA_InvokePatternId, UIA_IsEnabledPropertyId,
     UIA_IsInvokePatternAvailablePropertyId, UIA_IsKeyboardFocusablePropertyId, UIA_IsValuePatternAvailablePropertyId,
     UIA_NamePropertyId, UIA_PATTERN_ID, UIA_PROPERTY_ID, UIA_TogglePatternId, UIA_IsTogglePatternAvailablePropertyId, UIA_ValuePatternId, UIA_WindowControlTypeId, UiaAppendRuntimeId,
-    UiaDisconnectProvider, UiaHostProviderFromHwnd, UiaRect, UiaReturnRawElementProvider, UiaRootObjectId,
+    StructureChangeType_ChildrenInvalidated, UIA_IsOffscreenPropertyId, UiaClientsAreListening, UiaDisconnectProvider,
+    UiaHostProviderFromHwnd, UiaRaiseStructureChangedEvent, UiaRect, UiaReturnRawElementProvider, UiaRootObjectId,
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, WM_GETOBJECT, WM_NCDESTROY};
@@ -44,6 +45,7 @@ pub struct PickerUiaCheck {
     pub id: u32,
     pub label: String,
     pub enabled: bool,
+    pub visible: bool,
     pub checked: bool,
 }
 
@@ -86,11 +88,13 @@ struct SharedState {
 }
 
 impl SharedState {
-    fn children(&self) -> impl Iterator<Item = ChildKind> {
-        let count = self.checks.lock().unwrap_or_else(|p| p.into_inner()).len();
+    fn children(&self) -> Vec<ChildKind> {
+        let checks = self.checks.lock().unwrap_or_else(|p| p.into_inner());
+        let visible = checks.iter().enumerate().filter_map(|(i, check)| check.visible.then_some(ChildKind::Checkbox(i)));
         std::iter::once(ChildKind::Edit)
-            .chain((0..count).map(ChildKind::Checkbox))
+            .chain(visible)
             .chain([ChildKind::Accept, ChildKind::Cancel])
+            .collect()
     }
 
     fn check_index(&self, id: u32) -> Option<usize> {
@@ -436,20 +440,20 @@ impl IInvokeProvider_Impl for ButtonProvider_Impl {
 }
 
 fn navigate_child(state: &Arc<SharedState>, kind: ChildKind, direction: NavigateDirection) -> Result<IRawElementProviderFragment> {
-    let index = || state.children().position(|child| child == kind);
+    let sibling = |offset: isize| {
+        let children = state.children();
+        let index = children.iter().position(|child| *child == kind)
+            .and_then(|i| i.checked_add_signed(offset));
+        index.and_then(|i| children.get(i)).copied()
+            .map(|child| make_child(state, child)).ok_or_else(windows::core::Error::empty)
+    };
     match direction {
         NavigateDirection_Parent => {
             let root: IRawElementProviderFragment = RootProvider { state: state.clone() }.into();
             Ok(root)
         }
-        NavigateDirection_PreviousSibling => {
-            let prev = index().and_then(|i| i.checked_sub(1)).and_then(|i| state.children().nth(i)).ok_or_else(windows::core::Error::empty)?;
-            Ok(make_child(state, prev))
-        }
-        NavigateDirection_NextSibling => {
-            let next = index().and_then(|i| state.children().nth(i + 1)).ok_or_else(windows::core::Error::empty)?;
-            Ok(make_child(state, next))
-        }
+        NavigateDirection_PreviousSibling => sibling(-1),
+        NavigateDirection_NextSibling => sibling(1),
         _ => Err(windows::core::Error::empty()),
     }
 }
@@ -491,7 +495,8 @@ impl IRawElementProviderSimple_Impl for CheckProvider_Impl {
             UIA_AutomationIdPropertyId => Ok(VARIANT::from(BSTR::from(format!("PathOption{}", check.id)))),
             UIA_ClassNamePropertyId => Ok(VARIANT::from(BSTR::from("CheckBox"))),
             UIA_IsTogglePatternAvailablePropertyId => Ok(VARIANT::from(true)),
-            UIA_IsEnabledPropertyId | UIA_IsKeyboardFocusablePropertyId => Ok(VARIANT::from(check.enabled)),
+            UIA_IsEnabledPropertyId | UIA_IsKeyboardFocusablePropertyId => Ok(VARIANT::from(check.visible && check.enabled)),
+            UIA_IsOffscreenPropertyId => Ok(VARIANT::from(!check.visible)),
             windows::Win32::UI::Accessibility::UIA_HasKeyboardFocusPropertyId => {
                 Ok(VARIANT::from(*self.state.focused_check.lock().unwrap_or_else(|p| p.into_inner()) == Some(self.index)))
             }
@@ -514,7 +519,8 @@ impl IRawElementProviderFragment_Impl for CheckProvider_Impl {
     }
 
     fn BoundingRectangle(&self) -> Result<UiaRect> {
-        Ok(self.state.child_rect(ChildKind::Checkbox(self.index)))
+        let visible = self.state.checks.lock().unwrap_or_else(|p| p.into_inner())[self.index].visible;
+        Ok(if visible { self.state.child_rect(ChildKind::Checkbox(self.index)) } else { UiaRect::default() })
     }
 
     fn GetEmbeddedFragmentRoots(&self) -> Result<*mut windows::Win32::System::Com::SAFEARRAY> {
@@ -524,7 +530,8 @@ impl IRawElementProviderFragment_Impl for CheckProvider_Impl {
     fn SetFocus(&self) -> Result<()> {
         let (id, enabled) = {
             let checks = self.state.checks.lock().unwrap_or_else(|p| p.into_inner());
-            (checks[self.index].id, checks[self.index].enabled)
+            let check = &checks[self.index];
+            (check.id, check.visible && check.enabled)
         };
         if !enabled {
             return Err(windows::core::Error::from_hresult(windows::core::HRESULT(UIA_E_ELEMENTNOTENABLED as i32)));
@@ -543,7 +550,7 @@ impl IToggleProvider_Impl for CheckProvider_Impl {
         let (id, value) = {
             let mut checks = self.state.checks.lock().unwrap_or_else(|p| p.into_inner());
             let check = &mut checks[self.index];
-            if !check.enabled {
+            if !check.visible || !check.enabled {
                 return Err(windows::core::Error::from_hresult(windows::core::HRESULT(UIA_E_ELEMENTNOTENABLED as i32)));
             }
             check.checked = !check.checked;
@@ -593,10 +600,30 @@ impl PickerUiaHandle {
     }
 
     pub fn update_checks(&self, updated: Vec<PickerUiaCheck>) {
-        let mut checks = self.state.checks.lock().unwrap_or_else(|p| p.into_inner());
-        // Child fragments keep their indices for the lifetime of the picker.
-        if checks.iter().map(|check| check.id).eq(updated.iter().map(|check| check.id)) {
+        let visibility_changed = {
+            let mut checks = self.state.checks.lock().unwrap_or_else(|p| p.into_inner());
+            // Child providers keep their indices even when a control leaves the accessibility tree.
+            if !checks.iter().map(|check| check.id).eq(updated.iter().map(|check| check.id)) {
+                return;
+            }
+            let visibility_changed = checks.iter().zip(&updated).any(|(old, new)| old.visible != new.visible);
+            if visibility_changed {
+                let mut drawn = self.state.drawn.lock().unwrap_or_else(|p| p.into_inner());
+                for (i, check) in updated.iter().enumerate() {
+                    if !check.visible {
+                        drawn[ChildKind::Checkbox(i).index()] = None;
+                    }
+                }
+            }
+            let mut focused = self.state.focused_check.lock().unwrap_or_else(|p| p.into_inner());
+            if focused.is_some_and(|i| !updated[i].visible) {
+                *focused = None;
+            }
             *checks = updated;
+            visibility_changed
+        };
+        if visibility_changed && unsafe { UiaClientsAreListening() }.as_bool() {
+            let _ = unsafe { UiaRaiseStructureChangedEvent(&self.root, StructureChangeType_ChildrenInvalidated, std::ptr::null_mut(), 0) };
         }
     }
 
@@ -684,13 +711,13 @@ mod tests {
             name: Mutex::new("example.txt".into()),
             drawn: Mutex::new(vec![None; 5]),
             checks: Mutex::new(vec![
-                PickerUiaCheck { id: 41, label: "Include details".into(), enabled: true, checked: false },
-                PickerUiaCheck { id: 42, label: "Read-only option".into(), enabled: false, checked: true },
+                PickerUiaCheck { id: 41, label: "Include details".into(), enabled: true, visible: true, checked: false },
+                PickerUiaCheck { id: 42, label: "Read-only option".into(), enabled: false, visible: true, checked: true },
             ]),
             focused_check: Mutex::new(None),
             on_cmd: Mutex::new(Some(Box::new(move |cmd| { let _ = tx.send(cmd); }))),
         });
-        let root: IRawElementProviderFragment = RootProvider { state }.into();
+        let root: IRawElementProviderFragment = RootProvider { state: state.clone() }.into();
         let edit = unsafe { root.Navigate(NavigateDirection_FirstChild) }.unwrap();
         let check = unsafe { edit.Navigate(NavigateDirection_NextSibling) }.unwrap();
         let disabled = unsafe { check.Navigate(NavigateDirection_NextSibling) }.unwrap();
@@ -700,6 +727,12 @@ mod tests {
         assert_eq!(unsafe { toggle.ToggleState() }.unwrap(), ToggleState_On);
         assert_eq!(rx.try_recv().unwrap(), PickerUiaCmd::SetCheckbox(41, true));
         assert!(unsafe { disabled.cast::<IToggleProvider>().unwrap().Toggle() }.is_err());
+        state.checks.lock().unwrap()[0].visible = false;
+        assert!(unsafe { toggle.Toggle() }.is_err());
+        assert!(unsafe { check.SetFocus() }.is_err());
+        assert_eq!(unsafe { check.BoundingRectangle() }.unwrap().width, 0.);
+        let remaining = unsafe { edit.Navigate(NavigateDirection_NextSibling) }.unwrap();
+        assert_eq!(unsafe { remaining.cast::<IToggleProvider>().unwrap().ToggleState() }.unwrap(), ToggleState_On);
         assert!(rx.try_recv().is_err());
     }
 

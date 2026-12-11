@@ -35,7 +35,13 @@ pub struct Control {
     pub label: String,
     pub group: Option<u32>,
     pub enabled: bool,
+    #[serde(default = "visible_by_default")]
+    pub visible: bool,
     pub kind: ControlKind,
+}
+
+fn visible_by_default() -> bool {
+    true
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,7 +53,11 @@ pub struct CheckValue {
 #[derive(Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum PickerMessage {
-    CheckChanged { check_changed: CheckValue },
+    CheckChanged {
+        check_changed: CheckValue,
+        #[serde(default)]
+        dynamic_visibility: bool,
+    },
     Finished(Response),
 }
 
@@ -73,6 +83,10 @@ pub struct Request {
     pub file_name_label: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub controls: Vec<Control>,
+    /// Full ordered list when live controls include initially hidden elements.
+    /// Older pickers only see the visible list in `controls`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_controls: Option<Vec<Control>>,
     #[serde(default)]
     pub live_checks: bool,
     /// Folder to start in (the app's choice, else its default).

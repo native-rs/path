@@ -345,6 +345,7 @@ mod com {
                 cancel_label: st.cancel_label.clone(),
                 file_name_label: st.file_name_label.clone(),
                 controls: Vec::new(),
+                live_controls: None,
                 live_checks: false,
                 folder,
                 file_name: clean_file_name,
@@ -367,13 +368,14 @@ mod com {
                 }
                 (state.sinks.iter().map(|(_, sink)| sink.clone()).collect::<Vec<_>>(), state.filters.len())
             };
-            let controls = self.control_snapshot()?;
+            let mut controls = self.control_snapshot()?;
             if sinks.is_empty() {
+                controls.retain(|control| control.visible);
                 return Some((controls, false));
             }
             // Multiple types or a file-event-only sink may require updating controls on selection changes.
             if filters > 1
-                || !controls.iter().any(|control| matches!(control.kind, ControlKind::Checkbox { .. }))
+                || !controls.iter().any(|control| control.visible && matches!(control.kind, ControlKind::Checkbox { .. }))
                 || !sinks.iter().all(|sink| sink.cast::<IFileDialogControlEvents>().is_ok())
             {
                 return None;
@@ -382,7 +384,7 @@ mod com {
         }
 
         fn control_snapshot(&self) -> Option<Vec<Control>> {
-            let controls = {
+            let mut controls = {
                 let state = self.st.borrow();
                 if state.unsupported_controls {
                     return None;
@@ -393,44 +395,45 @@ mod com {
                 state.controls.clone()
             };
             let native: IFileDialogCustomize = self.real.cast().ok()?;
-            let mut shown = Vec::new();
-            for mut control in controls {
+            for control in &mut controls {
                 let mut flags = unsafe { native.GetControlState(control.id) }.ok()?.0;
                 if let Some(group) = control.group {
                     flags &= unsafe { native.GetControlState(group) }.ok()?.0;
                 }
-                if flags & CDCS_VISIBLE.0 == 0 {
-                    continue;
-                }
+                control.visible = flags & CDCS_VISIBLE.0 != 0;
                 control.enabled = flags & CDCS_ENABLED.0 != 0;
                 if let ControlKind::Checkbox { checked } = &mut control.kind {
                     *checked = unsafe { native.GetCheckButtonState(control.id) }.ok()?.as_bool();
                 }
-                shown.push(control);
             }
-            Some(shown)
+            Some(controls)
         }
 
         fn check_changed(
-            &self, custom: &IFileDialogCustomize, shown: &[Control], value: CheckValue,
+            &self, custom: &IFileDialogCustomize, original: &[Control], value: CheckValue, dynamic_visibility: bool,
         ) -> Option<Vec<Control>> {
-            let (current, live) = self.picker_controls()?;
-            if !live || !same_control_layout(shown, &current) {
+            let (mut current, live) = self.picker_controls()?;
+            if !live || !same_control_layout(original, &current, dynamic_visibility) {
                 return None;
             }
-            let control = current.iter().find(|control| control.id == value.id && control.enabled)?;
+            let control = current.iter().find(|control| control.id == value.id && control.visible && control.enabled)?;
             let ControlKind::Checkbox { checked } = control.kind else { return None };
-            if checked == value.checked {
-                return Some(current);
+            if checked != value.checked {
+                unsafe { custom.SetCheckButtonState(value.id, value.checked) }.ok()?;
+                let sinks: Vec<_> = self.st.borrow().sinks.iter().map(|(_, sink)| sink.clone()).collect();
+                for sink in sinks {
+                    let events: IFileDialogControlEvents = sink.cast().ok()?;
+                    let _ = unsafe { events.OnCheckButtonToggled(custom, value.id, value.checked) };
+                }
+                current = self.control_snapshot()?;
             }
-            unsafe { custom.SetCheckButtonState(value.id, value.checked) }.ok()?;
-            let sinks: Vec<_> = self.st.borrow().sinks.iter().map(|(_, sink)| sink.clone()).collect();
-            for sink in sinks {
-                let events: IFileDialogControlEvents = sink.cast().ok()?;
-                let _ = unsafe { events.OnCheckButtonToggled(custom, value.id, value.checked) };
+            if !same_control_layout(original, &current, dynamic_visibility) {
+                return None;
             }
-            let updated = self.control_snapshot()?;
-            same_control_layout(shown, &updated).then_some(updated)
+            if !dynamic_visibility {
+                current.retain(|control| control.visible);
+            }
+            Some(current)
         }
 
         fn apply_checks(&self, controls: &[Control], values: Option<&[CheckValue]>) -> bool {
@@ -463,9 +466,10 @@ mod com {
         }
     }
 
-    fn same_control_layout(before: &[Control], after: &[Control]) -> bool {
+    fn same_control_layout(before: &[Control], after: &[Control], dynamic_visibility: bool) -> bool {
         before.len() == after.len() && before.iter().zip(after).all(|(a, b)| {
             a.id == b.id && a.group == b.group && std::mem::discriminant(&a.kind) == std::mem::discriminant(&b.kind)
+                && (dynamic_visibility || a.visible == b.visible)
         })
     }
 
@@ -486,7 +490,7 @@ mod com {
         fn record_control(&self, id: u32, label: String, kind: ControlKind) {
             let mut state = self.st.borrow_mut();
             let group = state.active_group;
-            state.controls.push(Control { id, label, group, enabled: true, kind });
+            state.controls.push(Control { id, label, group, enabled: true, visible: true, kind });
             if kind == ControlKind::Group {
                 state.active_group = Some(id);
             }
@@ -579,7 +583,12 @@ mod com {
             let Some((controls, live_checks)) = self.picker_controls() else {
                 return self.show_windows(owner, "custom controls changed during initialization");
             };
-            req.controls = controls;
+            if controls.iter().any(|control| !control.visible) {
+                req.controls = controls.iter().filter(|control| control.visible).cloned().collect();
+                req.live_controls = Some(controls);
+            } else {
+                req.controls = controls;
+            }
             req.live_checks = live_checks;
             if has_owner {
                 unsafe {
@@ -591,9 +600,10 @@ mod com {
             #[cfg(test)]
             let answer = tests::CANNED.with(|c| c.borrow_mut().take());
             #[cfg(not(test))]
-            let answer = crate::ipc::pick(&req, owner, |value| {
+            let answer = crate::ipc::pick(&req, owner, |value, dynamic_visibility| {
                 let custom = self.to_interface::<IFileDialogCustomize>();
-                self.check_changed(&custom, &req.controls, value)
+                let original = req.live_controls.as_deref().unwrap_or(&req.controls);
+                self.check_changed(&custom, original, value, dynamic_visibility)
             });
             if has_owner {
                 unsafe {
@@ -615,7 +625,7 @@ mod com {
             let checks_accepted = if req.live_checks {
                 // Every change has already reached the app on its original dialog thread.
                 resp.live_checks && self.control_snapshot().is_some_and(|controls| {
-                    let current = controls.iter().filter_map(|control| match control.kind {
+                    let current = controls.iter().filter(|control| control.visible).filter_map(|control| match control.kind {
                         ControlKind::Checkbox { checked } => Some(CheckValue { id: control.id, checked }),
                         _ => None,
                     });
@@ -1190,19 +1200,33 @@ mod com {
                 custom.AddCheckButton(41, w!("Include details"), false).unwrap();
                 custom.AddCheckButton(42, w!("Details unavailable"), false).unwrap();
                 custom.SetControlState(42, CDCS_VISIBLE).unwrap();
+                custom.StartVisualGroup(43, w!("Additional options")).unwrap();
+                custom.AddCheckButton(44, w!("Keep source stamps"), true).unwrap();
+                custom.EndVisualGroup().unwrap();
+                custom.SetControlState(43, CDCS_ENABLED).unwrap();
                 let told = std::rc::Rc::new(RefCell::new(Vec::new()));
                 let sink: IFileDialogEvents = Remembers { told: told.clone() }.into();
                 dialog.Advise(&sink).unwrap();
 
                 let (controls, live_checks) = instance.picker_controls().unwrap();
                 assert!(live_checks);
-                assert!(instance.check_changed(&custom, &controls, CheckValue { id: 42, checked: true }).is_none());
-                let controls = instance.check_changed(&custom, &controls, CheckValue { id: 41, checked: true }).unwrap();
+                assert!(!controls[2].visible && !controls[3].visible);
+                assert!(instance.check_changed(&custom, &controls, CheckValue { id: 42, checked: true }, true).is_none());
+                assert!(instance.check_changed(&custom, &controls, CheckValue { id: 44, checked: false }, true).is_none());
+                let controls = instance.check_changed(&custom, &controls, CheckValue { id: 41, checked: true }, true).unwrap();
                 assert_eq!(*told.borrow(), [custom.as_raw()]);
                 assert_eq!(controls[0].kind, ControlKind::Checkbox { checked: true });
                 assert_eq!(controls[1].label, "Keep metadata");
                 assert!(controls[1].enabled);
                 assert_eq!(controls[1].kind, ControlKind::Checkbox { checked: true });
+                assert!(controls[2].visible && controls[3].visible);
+                assert_eq!(controls[3].kind, ControlKind::Checkbox { checked: true });
+
+                let controls = instance.check_changed(&custom, &controls, CheckValue { id: 41, checked: false }, true).unwrap();
+                assert!(!controls[2].visible && !controls[3].visible);
+                assert_eq!(controls[3].kind, ControlKind::Checkbox { checked: true });
+                assert_eq!(*told.borrow(), [custom.as_raw(), custom.as_raw()]);
+                assert!(instance.check_changed(&custom, &controls, CheckValue { id: 41, checked: true }, false).is_none());
             }
         }
 
@@ -1374,12 +1398,12 @@ mod com {
                 let custom = custom.ok()?;
                 self.told.borrow_mut().push(custom.as_raw());
                 assert_eq!(id, 41);
-                assert!(checked.as_bool());
                 unsafe {
-                    assert!(custom.GetCheckButtonState(id)?.as_bool());
+                    assert_eq!(custom.GetCheckButtonState(id)?, checked);
                     custom.SetControlLabel(42, w!("Keep metadata"))?;
                     custom.SetControlState(42, CDCS_VISIBLE | CDCS_ENABLED)?;
                     custom.SetCheckButtonState(42, true)?;
+                    custom.SetControlState(43, if checked.as_bool() { CDCS_ENABLED | CDCS_VISIBLE } else { CDCS_ENABLED })?;
                 }
                 Ok(())
             }

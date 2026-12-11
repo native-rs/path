@@ -70,7 +70,7 @@ impl PickSession {
     fn send_check(&self, value: CheckValue) -> std::io::Result<()> {
         let mut pipe = self.pipe.borrow_mut();
         let pipe = pipe.as_mut().ok_or(std::io::ErrorKind::BrokenPipe)?;
-        write_msg(pipe, &PickerMessage::CheckChanged { check_changed: value })
+        write_msg(pipe, &PickerMessage::CheckChanged { check_changed: value, dynamic_visibility: true })
     }
 
     /// Reads only complete frames. This keeps the UI free if the calling app takes time in its event handler.
@@ -105,7 +105,7 @@ impl PickSession {
     ) {
         {
             let mut controls = self.controls.borrow_mut();
-            let Some(control) = controls.iter_mut().find(|control| control.id == value.id && control.enabled) else { return };
+            let Some(control) = controls.iter_mut().find(|control| control.id == value.id && control.visible && control.enabled) else { return };
             let ControlKind::Checkbox { checked } = &mut control.kind else { return };
             if self.check_pending.get() || *checked == value.checked {
                 return;
@@ -127,9 +127,14 @@ impl PickSession {
                         match s.read_check_update() {
                             Ok(None) => return true,
                             Ok(Some(CheckUpdate { controls: Some(controls) })) => {
+                                let lost_focus = s.check_focus.iter().any(|(id, focus)| focus.is_focused(window)
+                                    && controls.iter().any(|control| control.id == *id && (!control.visible || !control.enabled)));
                                 *s.controls.borrow_mut() = controls;
                                 s.check_pending.set(false);
                                 s.sync_uia_checks();
+                                if lost_focus {
+                                    s.name.update(cx, |input, cx| input.focus(window, cx));
+                                }
                                 cx.notify();
                             }
                             Ok(Some(CheckUpdate { controls: None })) => s.fallback(window),
@@ -181,7 +186,7 @@ impl PickSession {
 fn accessible_checks(controls: &[Control], pending: bool) -> Vec<rf_win::picker_uia::PickerUiaCheck> {
     controls.iter().filter_map(|control| match control.kind {
         ControlKind::Checkbox { checked } => Some(rf_win::picker_uia::PickerUiaCheck {
-            id: control.id, label: caption(&control.label), enabled: control.enabled && !pending, checked,
+            id: control.id, label: caption(&control.label), enabled: control.enabled && !pending, visible: control.visible, checked,
         }),
         _ => None,
     }).collect()
@@ -561,7 +566,8 @@ fn open_window(pipe: File, req: Request, cx: &mut App) {
             };
             let hint = edit_label.trim_end_matches(':').to_string();
             let ok_text = ok_label(&req).to_string();
-            let checks = accessible_checks(&req.controls, false);
+            let controls = req.live_controls.as_ref().unwrap_or(&req.controls).clone();
+            let checks = accessible_checks(&controls, false);
             let (uia_tx, mut uia_rx) = futures::channel::mpsc::unbounded();
             let uia = rf_win::picker_uia::attach(
                 hwnd,
@@ -581,7 +587,7 @@ fn open_window(pipe: File, req: Request, cx: &mut App) {
             let name = cx.new(|cx| InputState::new(window, cx).placeholder(hint).default_value(req.file_name.clone()));
             let session = Rc::new(PickSession {
                 filter_ix: Cell::new(req.filter_index.max(1)),
-                controls: RefCell::new(req.controls.clone()),
+                controls: RefCell::new(controls),
                 check_pending: Cell::new(false),
                 check_focus: checks.iter().map(|check| (check.id, cx.focus_handle().tab_stop(true))).collect(),
                 req,
@@ -919,7 +925,7 @@ fn finish(ws: &mut Workspace, paths: Vec<PathBuf>, window: &mut Window, cx: &mut
             ok: true,
             paths: paths.iter().map(|p| p.to_string_lossy().into_owned()).collect(),
             filter_index: s.filter_ix.get(),
-            checks: (!s.req.controls.is_empty()).then(|| s.controls.borrow().iter().filter_map(|control| match control.kind {
+            checks: (!s.req.controls.is_empty()).then(|| s.controls.borrow().iter().filter(|control| control.visible).filter_map(|control| match control.kind {
                 ControlKind::Checkbox { checked } => Some(CheckValue { id: control.id, checked }),
                 _ => None,
             }).collect()),
@@ -1171,10 +1177,10 @@ fn tell(msg: &str, window: &mut Window, cx: &mut App) {
 
 fn custom_options(s: &Rc<PickSession>, p: &Palette, cx: &mut Context<Workspace>) -> Option<AnyElement> {
     let controls = s.controls.borrow();
-    if controls.is_empty() {
+    if !controls.iter().any(|control| control.visible) {
         return None;
     }
-    let rows = controls.iter().map(|control| {
+    let rows = controls.iter().filter(|control| control.visible).map(|control| {
         let label = caption(&control.label);
         match control.kind {
             ControlKind::Group => div().pt_1().text_sm().font_weight(FontWeight::SEMIBOLD).child(label).into_any_element(),
