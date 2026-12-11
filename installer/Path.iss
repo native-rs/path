@@ -4,6 +4,9 @@
 #ifndef PathVersion
   #error PathVersion must match the Cargo package version
 #endif
+#if GetVersionNumbersString(BinaryDir + "\Path.exe") != PathVersion + ".0"
+  #error PathVersion does not match the version embedded in Path.exe
+#endif
 
 #ifdef PreviewBuild
   #define ProductId "native.Path.Preview.Setup"
@@ -19,6 +22,9 @@
 AppId={#ProductId}
 AppName={#ProductName}
 AppVersion={#PathVersion}
+VersionInfoVersion={#PathVersion}
+VersionInfoProductVersion={#PathVersion}
+VersionInfoCompany=native.
 AppPublisher=native.
 AppPublisherURL=https://github.com/native-rs
 AppSupportURL=https://github.com/native-rs/path/issues

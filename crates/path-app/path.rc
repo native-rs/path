@@ -1,12 +1,17 @@
+#include "path-version.h"
+
 1 ICON "../../assets/path.ico"
 2 ICON "../../assets/path-dark.ico"
 STRINGTABLE
 BEGIN
   101 "Path"
 END
+LANGUAGE 0x09, 0x01
 1 VERSIONINFO
-FILEVERSION 0,3,0,0
-PRODUCTVERSION 0,3,0,0
+FILEVERSION PATH_VERSION_NUM
+PRODUCTVERSION PATH_VERSION_NUM
+FILEOS 0x40004
+FILETYPE 0x1
 BEGIN
   BLOCK "StringFileInfo"
   BEGIN
@@ -14,7 +19,9 @@ BEGIN
     BEGIN
       VALUE "CompanyName", "native."
       VALUE "FileDescription", "Path"
+      VALUE "FileVersion", PATH_VERSION_STR
       VALUE "ProductName", "Path"
+      VALUE "ProductVersion", PATH_VERSION_STR
       VALUE "OriginalFilename", "Path.exe"
     END
   END
