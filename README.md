@@ -1,9 +1,7 @@
-<p>
-  <picture>
-    <source media="(prefers-reduced-motion: no-preference)" srcset="media/showcase.webp" type="image/webp">
-    <img src="media/showcase.png" alt="Path — файловый менеджер" width="1160">
-  </picture>
-</p>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="media/path-dark.svg">
+  <img src="media/path-light.svg" alt="Path — файловый менеджер" width="100%">
+</picture>
 
 Открой рабочую папку, найди нужный файл и разложи остальные. Файловый менеджер для повседневной работы в Windows.
 
