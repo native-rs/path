@@ -5004,8 +5004,8 @@ impl Workspace {
                     cmd("cb-delete", L::Trash, "Sil  (Del)", writable_sel, look("delete"), cx, |this, w, cx| this.with_tab(cx, |v, cx| v.delete_selected(false, w, cx))).into_any_element()
                 }),
                 "props" => on("props").then(|| {
-                    cmd("cb-props", L::Wrench, "Özellikler  (Alt+Enter)", in_folder, look("props"), cx, |this, _, cx| {
-                        this.with_tab(cx, |v, cx| if v.selection_paths().is_empty() { v.folder_properties(cx) } else { v.properties(cx) })
+                    cmd("cb-props", L::Wrench, "Özellikler  (Alt+Enter)", in_folder || in_shell, look("props"), cx, |this, _, cx| {
+                        this.with_tab(cx, |v, cx| v.properties(cx))
                     })
                     .into_any_element()
                 }),

@@ -32,7 +32,6 @@ const HIDDEN_VERBS: &[&str] = &[
     "pastelink",
     "delete",
     "rename",
-    "properties",
     "link",
     "copyaspath",
     "pintohome",
@@ -127,22 +126,20 @@ fn cursor() -> (i32, i32) {
 impl FolderView {
     /// Opens our context menu for the selection (or the folder background) at the mouse.
     pub fn show_context_menu(&mut self, background: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let shift = shift_down();
+        let menu = &cx.global::<crate::settings::Settings>().menu;
+        let classic = (shift && menu.shift_classic) || menu.always_classic;
         if matches!(self.location(), rf_core::history::Location::Shell { .. }) {
-            if shift_down() {
+            if classic {
                 self.show_shell_folder_menu(background, cx);
             } else {
                 self.show_shell_fluent_menu(background, window, cx);
             }
             return;
         }
-        let shift = unsafe {
-            use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_SHIFT};
-            GetKeyState(VK_SHIFT.0 as i32) < 0
-        };
         // Shift held: our menu with every command (issue 833: the settings promised that, and Shift opened Windows' classic menu
         // instead), or the classic menu by Settings › Menu › "Shift+right-click opens Windows' classic menu"; always, by the other setting
-        let menu_set = &cx.global::<crate::settings::Settings>().menu;
-        if (shift && menu_set.shift_classic) || menu_set.always_classic {
+        if classic {
             self.show_native_menu(background, window, cx);
             return;
         }
@@ -714,7 +711,7 @@ impl FolderView {
         }
         if !self.is_search() && !in_archive && crate::bulk_rename::can_bulk_rename(items) {
             let b = items.to_vec();
-            v.push(Item::action(t!("Toplu yeniden adlandır…"), icon(L::PencilLine), act(me, move |_, _, cx| cx.emit(FolderEvent::BulkRename(b.clone())))).hint("F2"));
+            v.push(Item::action(t!("Toplu yeniden adlandır…"), icon(L::PencilLine), act(me, move |_, _, cx| cx.emit(FolderEvent::BulkRename(b.clone())))));
         }
         // "Move to a folder": the selection into one of this folder's own folders, or into a new one made for it, without opening
         // the folder or cutting and pasting. Only in a plain folder: search results come from many folders, and an FTP server or a
@@ -866,10 +863,19 @@ impl FolderView {
         Menu { quick: self.quick_clipboard(me, false), items: v }
     }
 
-    /// F2 from the menu: bulk rename for several items, inline for one.
+    /// Rename through the list, a toolbar button, or the context menu.
     pub(crate) fn rename_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // (Home's recent item has no row to rename in: the rename dialog)
-        if self.selection_paths().len() > 1 || self.home_target().is_some() {
+        if self.renaming.is_some() {
+            return;
+        }
+        if self.home_target().is_some() {
+            // A recent item does not have an inline editor on Home.
+            cx.emit(FolderEvent::BulkRename(self.selection_paths()));
+        } else if self.selected.len() > 1 {
+            let in_place = cx.global::<crate::settings::Settings>().rename_several_in_place;
+            if in_place && self.begin_multi_rename(window, cx) {
+                return;
+            }
             cx.emit(FolderEvent::BulkRename(self.selection_paths()));
         } else {
             self.begin_rename(window, cx);
@@ -1153,7 +1159,7 @@ impl FolderView {
                     ("props", Item::action(
                         t!("Özellikler"),
                         icon(L::Wrench),
-                        act(&me, |v, _, cx| v.folder_properties(cx)),
+                        act(&me, |v, _, cx| v.properties(cx)),
                     )),
                     ("settings", Item::action(
                         t!("Ayarlar"),
@@ -2709,7 +2715,7 @@ fn split_shell_items(me: &Me, session: u64, shell: Vec<ShellItem>, background: b
         Some(v) => {
             // ours for Folder and Text (inline rename), the shell for every other template; Folder and Shortcut first, then the
             // kinds of file by name (`new_menu_order`)
-            let mut rest: Vec<ShellItem> = v
+            let mut rest: Vec<ShellItem> = tidy(v)
                 .into_iter()
                 .filter(|c| !c.separator && !c.verb.eq_ignore_ascii_case("NewFolder") && !c.verb.eq_ignore_ascii_case(".txt"))
                 .collect();
@@ -2735,10 +2741,19 @@ fn split_shell_items(me: &Me, session: u64, shell: Vec<ShellItem>, background: b
     (Pending::Ready(Rc::new(more)), open_with, new)
 }
 
-/// No leading/trailing/double separators.
+/// Removes the shell Properties command and collapses redundant separators.
 fn tidy(items: Vec<ShellItem>) -> Vec<ShellItem> {
     let mut out: Vec<ShellItem> = Vec::with_capacity(items.len());
-    for it in items {
+    for mut it in items {
+        if rf_win::ctxmenu::is_properties_command(&it.verb, &it.label) {
+            continue;
+        }
+        if !it.children.is_empty() {
+            it.children = tidy(it.children);
+            if it.children.is_empty() {
+                continue;
+            }
+        }
         if it.separator && out.last().is_none_or(|l| l.separator) {
             continue;
         }
@@ -2748,6 +2763,36 @@ fn tidy(items: Vec<ShellItem>) -> Vec<ShellItem> {
         out.pop();
     }
     out
+}
+
+#[cfg(test)]
+#[test]
+fn shell_menu_keeps_other_actions_after_removing_properties() {
+    let item = |label: &str, verb: &str, children| ShellItem {
+        id: 1,
+        label: label.into(),
+        hint: None,
+        mnemonic: None,
+        verb: verb.into(),
+        icon: None,
+        enabled: true,
+        separator: label.is_empty(),
+        children,
+        deferred: None,
+    };
+    let separator = item("", "", vec![]);
+    let menu = tidy(vec![
+        item("Details", "Properties", vec![]),
+        separator.clone(),
+        item("Provider", "", vec![item("&Свойства", "", vec![])]),
+        item("Actions", "", vec![item("Properties", "", vec![]), separator.clone(), item("Open", "open", vec![])]),
+        separator,
+        item("Properties", "vendor.inspect", vec![]),
+    ]);
+
+    assert_eq!(menu.iter().map(|row| row.label.as_str()).collect::<Vec<_>>(), ["Actions", "", "Properties"]);
+    assert_eq!(menu[0].children.len(), 1);
+    assert_eq!(menu[0].children[0].verb, "open");
 }
 
 /// Fills the "more" submenu of an open menu with the shell's items for `target` (sidebar,
@@ -2792,7 +2837,7 @@ fn to_items(me: &Me, session: u64, items: &[ShellItem], cx: &mut App) -> Vec<Ite
                 return Item::Sub { hint: None, mnemonic: it.mnemonic, label: it.label.clone().into(), icon, items: Sub::Pending { key, fallback: None }, click: None };
             }
             if !it.children.is_empty() {
-                return Item::Sub { hint: None, mnemonic: it.mnemonic, label: it.label.clone().into(), icon, items: Sub::Items(Rc::new(to_items(me, session, &tidy(it.children.clone()), cx))), click: None };
+                return Item::Sub { hint: None, mnemonic: it.mnemonic, label: it.label.clone().into(), icon, items: Sub::Items(Rc::new(to_items(me, session, &it.children, cx))), click: None };
             }
             let (id, me) = (it.id, me.clone());
             let mut item = Item::action(it.label.clone(), icon, move |_, cx| invoke_shell(&me, session, id, cx)).enabled(it.enabled).mnemonic(it.mnemonic);
@@ -2863,34 +2908,23 @@ pub(crate) fn with_options<R>(f: impl FnOnce() -> R) -> R {
 }
 
 impl FolderView {
-    /// Right-click in a shell folder (a phone, Libraries…): our menu, filled with the shell's
-    /// own commands for the selection or the folder (found by parsing names, as they have no
-    /// path). Shift gives the classic menu instead, like elsewhere.
+    /// Path commands and shell actions for a namespace folder such as Libraries or Network.
     fn show_shell_fluent_menu(&mut self, background: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Location::Shell { parsing, .. } = self.location().clone() else { return };
-        let mut sel: Vec<u32> = self.selected.iter().copied().collect();
-        sel.sort_unstable();
-        let items: Vec<PathBuf> = if background { Vec::new() } else { sel.iter().filter_map(|&i| self.shell_items.get(i as usize)).map(|c| PathBuf::from(&c.parsing)).collect() };
-        let background = items.is_empty();
-        let paths = if background { Vec::new() } else { self.selection_paths() };
-        let local_properties = !paths.is_empty() && paths.len() == items.len();
+        let location = self.location();
+        let Location::Shell { parsing, .. } = location else { return };
+        let parsing = parsing.clone();
+        let folder_name = location.title();
+        let selection = if background { Vec::new() } else { self.shell_menu_selection() };
+        let items: Vec<PathBuf> = selection.iter().map(|item| PathBuf::from(&item.parsing)).collect();
+        let background = selection.is_empty();
+        let mp = cx.global::<crate::settings::Settings>().menu.clone();
         let me = cx.entity().downgrade();
         let mut menu = Menu::default();
         if !background {
             menu.quick.push(Quick::new(L::Copy, t!("Kopyala  (Ctrl+C)"), true, act(&me, |v, w, cx| v.copy_to_clipboard(Transfer::Copy, w, cx))));
             menu.items.push(Item::Sub { hint: None, mnemonic: None, label: t!("Diğer seçenekleri göster").into(), icon: icon(L::Ellipsis), items: Sub::Pending { key: "more", fallback: None }, click: None });
-            if local_properties && cx.global::<crate::settings::Settings>().menu.properties {
-                let images = self.images.clone();
-                menu.items.push(
-                    Item::action(t!("Özellikler"), icon(L::Wrench), move |_, cx| {
-                        crate::properties_view::open(paths.clone(), images.clone(), cx)
-                    })
-                    .hint(crate::keymap_editor::menu_keys("Alt+Enter", cx)),
-                );
-            }
         } else {
             // view, sort and group on the folder background, as in a disk folder (issue 1084: a phone's folder had no way to sort)
-            let mp = cx.global::<crate::settings::Settings>().menu.clone();
             menu.items.push(Item::sub(t!("Sayfa düzeni"), icon(L::LayoutGrid), layout_items(&me, self.view_mode, self.grid_style, cx)));
             menu.items.push(Item::sub(t!("Sırala"), icon(L::ArrowUpDown), sort_items(&me, self.sort, self.sort_offers(cx), self.property_sort_items(&me, cx))));
             let mut group_menu = group_items(&me, self.group, self.items_have_paths());
@@ -2911,8 +2945,18 @@ impl FolderView {
             }
             menu.items.push(Item::Separator);
             menu.items.push(Item::Sub { hint: None, mnemonic: None, label: t!("Diğer seçenekleri göster").into(), icon: icon(L::Ellipsis), items: Sub::Pending { key: "more", fallback: None }, click: None });
-            own_access_keys(&mut menu.items);
         }
+        if mp.properties {
+            let folder = parsing.clone();
+            let images = self.images.clone();
+            menu.items.push(
+                Item::action(t!("Özellikler"), icon(L::Wrench), move |_, cx| {
+                    crate::properties_view::open_shell(selection.clone(), folder.clone(), folder_name.clone(), images.clone(), cx)
+                })
+                .hint(crate::keymap_editor::menu_keys("Alt+Enter", cx)),
+            );
+        }
+        own_access_keys(&mut menu.items);
         // on the background "more" is held back until non-empty shell verbs arrive, so virtual folders with no background menu never
         // flash "Show more options" or leave a failed placeholder at the end (issues 368, 1084)
         let menu_view = fluent_menu::show_pointer_context(menu, window.mouse_position(), background.then_some("more"), window, cx);
@@ -2930,12 +2974,7 @@ impl FolderView {
             let result = rx.await.unwrap_or_else(|_| Err("cancelled".into()));
             let _ = cx.update(|cx| {
                 let more = match result {
-                    Ok((session, mut shell)) => {
-                        if local_properties {
-                            shell.retain(|item| !item.verb.eq_ignore_ascii_case("properties"));
-                        }
-                        Pending::Ready(Rc::new(to_items(&me, session, &tidy(shell), cx)))
-                    }
+                    Ok((session, shell)) => Pending::Ready(Rc::new(to_items(&me, session, &tidy(shell), cx))),
                     Err(e) => {
                         log::info!("shell folder menu: {e}");
                         Pending::Failed

@@ -1213,7 +1213,7 @@ impl FolderView {
             }
             v.push(item(MENU_COPY_PATH, t!("Yolu kopyala\tCtrl+Shift+C")));
             if !self.is_search() && crate::bulk_rename::can_bulk_rename(&items) {
-                v.push(item(MENU_BULK_RENAME, t!("Toplu yeniden adlandır…\tF2")));
+                v.push(item(MENU_BULK_RENAME, t!("Toplu yeniden adlandır…")));
             }
             if !items.is_empty() && items.iter().all(|p| rf_archive::is_supported(p)) {
                 v.push(item(MENU_EXTRACT_HERE, t!("Buraya çıkar")));
@@ -1620,6 +1620,10 @@ impl FolderView {
 
     /// Our Properties window for the selection (or the current folder when nothing is selected).
     pub fn properties(&self, cx: &mut App) {
+        if matches!(self.location(), rf_core::Location::Shell { .. }) {
+            self.shell_properties(cx);
+            return;
+        }
         let mut paths = self.selection_paths();
         if paths.is_empty() {
             paths.extend(self.current_dir());

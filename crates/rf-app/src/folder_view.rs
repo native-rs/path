@@ -10049,7 +10049,6 @@ impl Render for FolderView {
             }))
             .on_action(cx.listener(|this, _: &Properties, _, cx| {
                 match this.location() {
-                    Location::Shell { .. } => return this.shell_properties(cx),
                     Location::RecycleBin => {
                         this.bin_view(cx).update(cx, |bin, cx| bin.properties(cx));
                         return;
@@ -10090,19 +10089,7 @@ impl Render for FolderView {
                     this.delete_selected(true, w, cx)
                 }
             }))
-            .on_action(cx.listener(|this, _: &RenameItem, window, cx| {
-                if this.home_target().is_some() {
-                    this.rename_selection(window, cx);
-                } else if this.selected.len() > 1 {
-                    // in place, when the setting says so and it can be (issue 435); the bulk rename window otherwise
-                    let in_place = cx.global::<crate::settings::Settings>().rename_several_in_place;
-                    if !(in_place && this.renaming.is_none() && this.begin_multi_rename(window, cx)) {
-                        cx.emit(FolderEvent::BulkRename(this.selection_paths()));
-                    }
-                } else {
-                    this.begin_rename(window, cx)
-                }
-            }))
+            .on_action(cx.listener(|this, _: &RenameItem, window, cx| this.rename_selection(window, cx)))
             .on_action(cx.listener(|this, _: &NewFolder, window, cx| this.create_new(true, window, cx)))
             .on_action(cx.listener(|this, _: &NewTextFile, window, cx| this.create_new(false, window, cx)))
             .on_action(cx.listener(|this, _: &DownloadFromLink, window, cx| this.download_from_link(window, cx)))
@@ -10129,7 +10116,11 @@ impl Render for FolderView {
                 }
             }))
             .on_action(cx.listener(|this, _: &ShowContextMenu, window, cx| {
-                let bg = this.selection_paths().is_empty();
+                let bg = if matches!(this.location(), Location::Shell { .. }) {
+                    this.selected.is_empty()
+                } else {
+                    this.selection_paths().is_empty()
+                };
                 this.show_context_menu(bg, window, cx)
             }))
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {

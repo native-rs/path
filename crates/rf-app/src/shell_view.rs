@@ -95,7 +95,7 @@ pub fn copy_items(cx: &mut gpui_kit::App, items: Vec<ShellChild>, cut: bool) {
 }
 
 impl crate::folder_view::FolderView {
-    fn shell_menu_selection(&self) -> Vec<ShellChild> {
+    pub(crate) fn shell_menu_selection(&self) -> Vec<ShellChild> {
         let mut selected: Vec<u32> = self.selected.iter().copied().collect();
         selected.sort_unstable();
         selected.into_iter().filter_map(|i| self.shell_items.get(i as usize).cloned()).collect()

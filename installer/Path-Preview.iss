@@ -4,16 +4,16 @@
 #ifndef SetupArt
   #error SetupArt must contain the native. installer assets
 #endif
-#if GetVersionNumbersString(PreviewRoot + "\current\Path.exe") != "0.3.19.0"
-  #error Expected Path 0.3.19 Preview
+#if GetVersionNumbersString(PreviewRoot + "\current\Path.exe") != "0.3.20.0"
+  #error Expected Path 0.3.20 Preview
 #endif
 
 [Setup]
 AppId=native.Path.Rebuilt.Preview
 AppName=Path
-AppVersion=0.3.19
-VersionInfoVersion=0.3.19
-VersionInfoProductVersion=0.3.19
+AppVersion=0.3.20
+VersionInfoVersion=0.3.20
+VersionInfoProductVersion=0.3.20
 AppPublisher=native.
 AppPublisherURL=https://github.com/native-rs
 AppSupportURL=https://github.com/native-rs/path/issues
@@ -29,7 +29,7 @@ WizardImageFile={#SetupArt}\setup-side.bmp
 WizardSmallImageFile={#SetupArt}\setup-mark.bmp
 SetupIconFile={#PreviewRoot}\assets\path.ico
 UninstallDisplayIcon={app}\current\Path.exe
-OutputBaseFilename=Path-Rebuilt-Preview-Setup-0.3.19
+OutputBaseFilename=Path-Rebuilt-Preview-Setup-0.3.20
 Compression=lzma2/fast
 SolidCompression=yes
 CloseApplications=yes
