@@ -8097,14 +8097,14 @@ impl FolderView {
         // Details and Grid get a scrollbar over the list (Columns has one list per column).
         let mut list_body = false;
         let body: AnyElement = if let Some(err) = &self.error {
-            empty_state(p, L::TriangleAlert, crate::i18n::td(err), t!("Klasör açılamadı")).into_any_element()
+            empty_state(p, L::TriangleAlert, crate::i18n::td(err), t!("Klasör açılamadı"), false).into_any_element()
         } else if shown == 0 && self.loading && self.load_started.elapsed() >= SLOW_LOAD {
             let text = self.search_stage.map_or_else(|| t!("Yükleniyor…").to_string(), |s| s.text().to_string());
-            empty_state(p, L::LoaderCircle, text, "").into_any_element()
+            empty_state(p, L::LoaderCircle, text, "", self.picking).into_any_element()
         } else if shown == 0 && !self.loading {
             // (a search that found nothing is no empty folder)
             let msg = if self.filter.query.is_empty() && !matches!(self.location(), Location::Search { .. }) { t!("Bu klasör boş") } else { t!("Eşleşen öğe yok") };
-            empty_state(p, L::FolderOpen, msg.to_string(), "").into_any_element()
+            empty_state(p, L::FolderOpen, msg.to_string(), "", self.picking).into_any_element()
         } else if self.view_mode == ViewMode::Columns {
             self.render_columns(p, cx)
         } else if self.column_list(cx) {
@@ -9740,14 +9740,15 @@ fn same_root(root: &Path, path: &Path) -> bool {
     r.len() == 2 && r.ends_with(':') && r == norm(path)
 }
 
-fn empty_state(p: &Palette, icon: L, title: String, sub: &'static str) -> impl IntoElement {
+fn empty_state(p: &Palette, icon: L, title: String, sub: &'static str, compact: bool) -> impl IntoElement {
     v_flex()
         .flex_1()
         .size_full()
         .items_center()
         .justify_center()
         .gap_2()
-        .child(Icon::new(icon).size(px(40.)).text_color(p.text_tertiary))
+        .when(compact, |d| d.flex_row().text_sm())
+        .child(Icon::new(icon).size(px(if compact { 16. } else { 40. })).text_color(p.text_tertiary))
         .child(div().text_color(p.text_secondary).child(title))
         .when(!sub.is_empty(), |d| d.child(div().text_xs().text_color(p.text_tertiary).child(sub)))
 }

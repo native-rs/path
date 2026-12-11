@@ -1,6 +1,4 @@
-//! The "Layout" flyout of the command bar, shaped like Files': five layout tiles, a size
-//! slider, and switches for hidden items, file extensions and adaptive layout (plus our dual
-//! pane and shelf). Everything applies to the current folder (remembered per folder).
+//! The View panel for choosing a layout, adjusting its size, and changing display options.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -11,8 +9,9 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::folder_view::{FolderView, GridStyle, ViewMode};
+use crate::path_controls::{self, ButtonTone};
 use crate::t;
-use crate::theme::{self, Palette};
+use crate::theme::Palette;
 
 /// (six layout tiles of 68 px since Photos came: the five of 76 px did not leave room for a sixth)
 const WIDTH: f32 = 476.;
@@ -49,28 +48,29 @@ fn render(v: &Entity<FolderView>, owner: AnyWindowHandle, dual: Rc<Cell<bool>>, 
     let tile = |id: &'static str, icon: L, label: &str, m: ViewMode, st: GridStyle| {
         let on = mode == m && (m != ViewMode::Grid || style == st);
         let w = weak.clone();
-        v_flex()
+        let tile = v_flex()
             .id(id)
-            .w(px(68.))
-            .h(px(68.))
+            .role(Role::Button)
+            .aria_label(label.to_string())
+            .aria_selected(on)
+            .flex_1()
+            .h(px(58.))
             .gap_1()
             .items_center()
             .justify_center()
-            .rounded(theme::RADIUS)
             .text_xs()
-            .when(on, |d| d.bg(p.accent).text_color(p.accent_text))
-            .when(!on, |d| d.bg(p.hover).hover(|s| s.bg(p.pressed)))
-            .child(Icon::new(icon).size(px(20.)))
+            .text_color(if on { p.text } else { p.text_secondary })
+            .child(Icon::new(icon).size(px(18.)))
             .child(label.to_string())
             .on_click(move |_, window, cx| {
                 let _ = w.update(cx, |v, cx| v.set_layout(m, st, cx));
                 window.refresh();
-            })
+            });
+        path_controls::button(tile, p, true, if on { ButtonTone::Selected } else { ButtonTone::Quiet })
     };
     let tiles = h_flex()
         .px_4()
         .gap_2()
-        .justify_between()
         .child(tile("lt-details", L::List, t!("Ayrıntılar"), ViewMode::Details, GridStyle::Tiles))
         .child(tile("lt-list", L::TextAlignJustify, t!("Liste"), ViewMode::Grid, GridStyle::List))
         .child(tile("lt-cards", L::LayoutList, t!("Kartlar"), ViewMode::Grid, GridStyle::Cards))
@@ -83,7 +83,7 @@ fn render(v: &Entity<FolderView>, owner: AnyWindowHandle, dual: Rc<Cell<bool>>, 
     let stops = FolderView::size_stops(mode, style) as f32;
     let cur = size.unwrap_or(1) as usize;
     let frac = cur as f32 / (stops - 1.) as f32;
-    let track_color = if enabled { p.accent } else { p.text_tertiary };
+    let track_color = if enabled { p.text_secondary } else { p.text_tertiary };
     let mut stop_row = h_flex().absolute().inset_0();
     for i in 0..stops as usize {
         let w = weak.clone();
@@ -119,13 +119,19 @@ fn render(v: &Entity<FolderView>, owner: AnyWindowHandle, dual: Rc<Cell<bool>>, 
             div()
                 .absolute()
                 .top(px(3.))
-                .left(relative(frac * 0.94))
-                .size(px(18.))
-                .rounded_full()
-                .bg(p.card_bg)
-                .border_1()
-                .border_color(p.border)
-                .child(div().m(px(4.)).size(px(8.)).rounded_full().bg(track_color)),
+                .left(px(9.))
+                .right(px(9.))
+                .child(
+                    div()
+                        .absolute()
+                        .left(relative(frac))
+                        .ml(px(-9.))
+                        .size(px(18.))
+                        .rounded_full()
+                        .bg(p.card_bg)
+                        .border_1()
+                        .border_color(if enabled { p.text_secondary } else { p.border }),
+                ),
         )
         .child(stop_row);
     let size_icons = h_flex().mx_4().mt_1().justify_between().text_color(if enabled { p.text_secondary } else { p.text_tertiary }).children(

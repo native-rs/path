@@ -561,8 +561,7 @@ pub(crate) fn switch(id: impl Into<ElementId>, p: &Palette, on: bool, toggle: im
     let track: AnyElement = if p.liquid {
         crate::liquid::switch_track(id, p, on, false, toggle)
     } else {
-        let knob = if on { p.accent_text } else { p.text_secondary };
-        h_flex()
+        let track = h_flex()
             .id(id)
             .w(px(40.))
             .h(px(20.))
@@ -570,13 +569,13 @@ pub(crate) fn switch(id: impl Into<ElementId>, p: &Palette, on: bool, toggle: im
             .items_center()
             .rounded_full()
             .border_1()
-            // Tab reaches the switch, Enter / Space flips it
-            .tab_index(0)
-            .when(on, |d| d.bg(p.accent).border_color(p.accent).justify_end())
-            .when(!on, |d| d.border_color(p.text_secondary).hover(|s| s.bg(p.hover)))
-            .child(div().size(px(12.)).rounded_full().bg(knob))
-            .on_click(move |_, window, cx| toggle(window, cx))
-            .into_any_element()
+            .border_color(p.text_secondary)
+            .when(on, |d| d.bg(p.selection).justify_end())
+            .hover(|style| style.bg(if on { p.pressed } else { p.hover }))
+            .cursor_pointer()
+            .child(div().size(px(12.)).rounded_full().bg(p.text_secondary))
+            .on_click(move |_, window, cx| toggle(window, cx));
+        crate::path_controls::keyboard_stop(track, crate::path_controls::focus_color(p)).into_any_element()
     };
     h_flex()
         .gap_3()
@@ -5480,9 +5479,9 @@ pub(crate) const STORE_PAGE: &str = "ms-windows-store://pdp/?ProductId=9N240DPGL
 
 fn about(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
     let version = if crate::i18n::active().code() == "ru-RU" {
-        "0.3.18 · предварительная версия"
+        "0.3.19 · предварительная версия"
     } else {
-        "0.3.18 Preview"
+        "0.3.19 Preview"
     };
     let pp = *p;
     vec![

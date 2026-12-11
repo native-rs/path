@@ -8634,7 +8634,7 @@ impl Render for Workspace {
                             .children(filter_strip)
                             // (in the Open / Save dialog, a click in the list is the user's own pick: PickSession::touched)
                             .child(div().flex_1().min_h_0().flex().flex_col().when(self.picker.is_some(), |d| {
-                                d.capture_any_mouse_down(cx.listener(|this, _: &MouseDownEvent, _, _| {
+                                d.overflow_hidden().capture_any_mouse_down(cx.listener(|this, _: &MouseDownEvent, _, _| {
                                     if let Some(s) = this.picker() {
                                         s.touched.set(true);
                                     }
