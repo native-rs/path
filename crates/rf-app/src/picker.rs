@@ -15,7 +15,7 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rf_core::Location;
-use path_dialog::proto::{CheckUpdate, CheckValue, Control, ControlKind, Mode, PickerMessage, Request, Response, first_ext, read_msg, write_msg};
+use path_dialog::proto::{CheckValue, Control, ControlKind, Mode, PickerEvent, PickerMessage, PickerUpdate, Request, Response, TypeChange, first_ext, read_msg, write_msg};
 use gpui_kit::component::scroll::ScrollableElement;
 
 use crate::folder_view::FolderView;
@@ -36,8 +36,9 @@ pub struct PickSession {
     pub name: Entity<InputState>,
     /// 1-based, as in the request.
     pub filter_ix: Cell<u32>,
+    format_extension: RefCell<Option<String>>,
     controls: RefCell<Vec<Control>>,
-    check_pending: Cell<bool>,
+    update_pending: Cell<bool>,
     check_focus: Vec<(u32, FocusHandle)>,
     /// The selection the name box was last filled from.
     last_selection: RefCell<Vec<PathBuf>>,
@@ -61,20 +62,22 @@ impl PickSession {
         self.req.mode == Mode::Folder
     }
 
+    pub(crate) fn set_name(&self, name: impl Into<SharedString>, window: &mut Window, cx: &mut App) {
+        let name = name.into();
+        if let Some(uia) = &self.uia {
+            uia.set_name(&name);
+        }
+        self.name.update(cx, |input, cx| input.set_value(name, window, cx));
+    }
+
     fn sync_uia_checks(&self) {
         if let Some(uia) = &self.uia {
-            uia.update_checks(accessible_checks(&self.controls.borrow(), self.check_pending.get()));
+            uia.update_checks(accessible_checks(&self.controls.borrow(), self.update_pending.get()));
         }
     }
 
-    fn send_check(&self, value: CheckValue) -> std::io::Result<()> {
-        let mut pipe = self.pipe.borrow_mut();
-        let pipe = pipe.as_mut().ok_or(std::io::ErrorKind::BrokenPipe)?;
-        write_msg(pipe, &PickerMessage::CheckChanged { check_changed: value, dynamic_visibility: true })
-    }
-
     /// Reads only complete frames. This keeps the UI free if the calling app takes time in its event handler.
-    fn read_check_update(&self) -> std::io::Result<Option<CheckUpdate>> {
+    fn read_update(&self) -> std::io::Result<Option<PickerUpdate>> {
         use windows::Win32::Foundation::HANDLE;
         use windows::Win32::System::Pipes::PeekNamedPipe;
         let mut pipe = self.pipe.borrow_mut();
@@ -91,7 +94,7 @@ impl PickSession {
             return Ok(None);
         }
         let frame = u32::from_le_bytes(header) as usize;
-        if frame > path_dialog::proto::MAX_CHECK_UPDATE_BYTES - header.len() {
+        if frame > path_dialog::proto::MAX_PICKER_UPDATE_BYTES - header.len() {
             return Err(std::io::ErrorKind::InvalidData.into());
         }
         if (available as usize) < frame + header.len() {
@@ -107,52 +110,88 @@ impl PickSession {
             let mut controls = self.controls.borrow_mut();
             let Some(control) = controls.iter_mut().find(|control| control.id == value.id && control.visible && control.enabled) else { return };
             let ControlKind::Checkbox { checked } = &mut control.kind else { return };
-            if self.check_pending.get() || *checked == value.checked {
+            if self.update_pending.get() || *checked == value.checked {
                 return;
             }
             *checked = value.checked;
         }
         if self.req.live_checks {
-            if let Err(error) = self.send_check(value) {
-                log::warn!("picker checkbox: {error}");
-                self.fallback(window);
-                return;
-            }
-            self.check_pending.set(true);
-            cx.spawn_in(window, async move |ws, cx| {
-                loop {
-                    cx.background_executor().timer(std::time::Duration::from_millis(16)).await;
-                    let result = ws.update_in(cx, |ws, window, cx| {
-                        let Some(s) = ws.picker().filter(|s| s.check_pending.get()) else { return false };
-                        match s.read_check_update() {
-                            Ok(None) => return true,
-                            Ok(Some(CheckUpdate { controls: Some(controls) })) => {
-                                let lost_focus = s.check_focus.iter().any(|(id, focus)| focus.is_focused(window)
-                                    && controls.iter().any(|control| control.id == *id && (!control.visible || !control.enabled)));
-                                *s.controls.borrow_mut() = controls;
-                                s.check_pending.set(false);
-                                s.sync_uia_checks();
-                                if lost_focus {
-                                    s.name.update(cx, |input, cx| input.focus(window, cx));
-                                }
-                                cx.notify();
-                            }
-                            Ok(Some(CheckUpdate { controls: None })) => s.fallback(window),
-                            Err(error) => {
-                                log::warn!("picker checkbox update: {error}");
-                                s.fallback(window);
-                            }
-                        }
-                        false
-                    });
-                    if !matches!(result, Ok(true)) {
-                        break;
-                    }
-                }
-            }).detach();
+            self.send_event(PickerEvent::CheckChanged { check_changed: value, dynamic_visibility: true }, None, window, cx);
+        } else {
+            self.sync_uia_checks();
+            cx.notify();
         }
+    }
+
+    pub(crate) fn change_filter(&self, ix: u32, ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+        if self.update_pending.get() || ix == self.filter_ix.get() {
+            return;
+        }
+        let Some(filter) = ix.checked_sub(1).and_then(|i| self.req.filters.get(i as usize)) else { return };
+        let typed = self.name.read(cx).value().to_string();
+        let renaming = if self.req.mode == Mode::Save {
+            renamed_for_type(&typed, &self.patterns(), &filter.spec)
+        } else {
+            None
+        };
+        if self.req.live_types {
+            let file_name = renaming.unwrap_or_else(|| typed.clone());
+            self.send_event(PickerEvent::TypeChanged { type_changed: TypeChange { index: ix, file_name } }, Some(typed), window, cx);
+        } else {
+            ws.apply_pick_filter(ix, renaming, window, cx);
+        }
+    }
+
+    fn send_event(
+        &self, event: PickerEvent, original_name: Option<String>, window: &mut Window, cx: &mut Context<Workspace>,
+    ) {
+        let sent = self.pipe.borrow_mut().as_mut().ok_or(std::io::ErrorKind::BrokenPipe.into())
+            .and_then(|pipe| write_msg(pipe, &PickerMessage::Event(event)));
+        if let Err(error) = sent {
+            log::warn!("picker event: {error}");
+            self.fallback(window);
+            return;
+        }
+        self.update_pending.set(true);
         self.sync_uia_checks();
         cx.notify();
+        cx.spawn_in(window, async move |ws, cx| {
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_millis(16)).await;
+                let result = ws.update_in(cx, |ws, window, cx| {
+                    let Some(s) = ws.picker().filter(|s| s.update_pending.get()) else { return false };
+                    match s.read_update() {
+                        Ok(None) => return true,
+                        Ok(Some(PickerUpdate { controls: Some(controls), file_type }))
+                            if file_type.is_some() == original_name.is_some() => {
+                            let lost_focus = s.check_focus.iter().any(|(id, focus)| focus.is_focused(window)
+                                && controls.iter().any(|control| control.id == *id && (!control.visible || !control.enabled)));
+                            *s.controls.borrow_mut() = controls;
+                            s.update_pending.set(false);
+                            s.sync_uia_checks();
+                            if let Some(format) = file_type {
+                                let use_name = original_name.as_ref().is_some_and(|original| s.name.read(cx).value().as_ref() == original.as_str());
+                                *s.format_extension.borrow_mut() = format.extension;
+                                ws.apply_pick_filter(format.index, use_name.then_some(format.file_name), window, cx);
+                            }
+                            if lost_focus {
+                                s.name.update(cx, |input, cx| input.focus(window, cx));
+                            }
+                            cx.notify();
+                        }
+                        Ok(Some(_)) => s.fallback(window),
+                        Err(error) => {
+                            log::warn!("picker event update: {error}");
+                            s.fallback(window);
+                        }
+                    }
+                    false
+                });
+                if !matches!(result, Ok(true)) {
+                    break;
+                }
+            }
+        }).detach();
     }
 
     fn fallback(&self, window: &mut Window) {
@@ -385,6 +424,10 @@ fn ok_label(req: &Request) -> SharedString {
 }
 
 fn caption(label: &str) -> String {
+    caption_in_language(label, crate::i18n::active())
+}
+
+fn caption_in_language(label: &str, language: crate::i18n::Lang) -> String {
     let mut chars = label.chars().peekable();
     let mut display = String::new();
     while let Some(c) = chars.next() {
@@ -392,7 +435,46 @@ fn caption(label: &str) -> String {
             display.push(c);
         }
     }
-    display
+    if language.code() != "ru-RU" {
+        return display;
+    }
+    let (label, suffix) = display.split_once(" (")
+        .map_or((display.as_str(), ""), |(head, _)| (head, &display[head.len()..]));
+    let (text, punctuation) = label.strip_suffix(':').map_or((label, ""), |head| (head, ":"));
+    let russian = match text.trim().to_ascii_lowercase().as_str() {
+        "open" => "Открыть",
+        "open file" => "Открыть файл",
+        "open folder" => "Открыть папку",
+        "save" => "Сохранить",
+        "save as" => "Сохранить как",
+        "save file" => "Сохранить файл",
+        "select folder" | "choose folder" => "Выбрать папку",
+        "select file" | "choose file" => "Выбрать файл",
+        "select" => "Выбрать",
+        "cancel" => "Отмена",
+        "close" => "Закрыть",
+        "back" => "Назад",
+        "ok" => "ОК",
+        "file name" | "filename" => "Имя файла",
+        "file type" | "files of type" => "Тип файла",
+        "all files" => "Все файлы",
+        "plain text" | "text files" => "Текстовые файлы",
+        "image files" => "Изображения",
+        "video files" => "Видеофайлы",
+        "export" => "Экспортировать",
+        "export as" => "Экспортировать как",
+        "export options" => "Параметры экспорта",
+        "metadata options" => "Параметры метаданных",
+        "text details" => "Сведения о тексте",
+        "include csv header" => "Добавить заголовок CSV",
+        "include file details" => "Включить сведения о файле",
+        "read-only option" => "Параметр только для чтения",
+        "keep metadata" => "Сохранить метаданные",
+        "keep source stamps" => "Сохранить исходные даты",
+        "options are applied after export." => "Параметры применяются после экспорта.",
+        _ => return display,
+    };
+    format!("{russian}{punctuation}{suffix}")
 }
 
 fn cancel_label(req: &Request) -> SharedString {
@@ -507,7 +589,7 @@ fn open_window(pipe: File, req: Request, cx: &mut App) {
         .map(Location::Path)
         .unwrap_or(Location::Home);
     let title = {
-        let base = if req.title.trim().is_empty() { mode_title(req.mode).to_string() } else { req.title.clone() };
+        let base = if req.title.trim().is_empty() { mode_title(req.mode).to_string() } else { caption(&req.title) };
         if req.app.is_empty() { base } else { format!("{base} — {}", req.app.trim_end_matches(".exe")) }
     };
     let owner = req.owner;
@@ -587,8 +669,9 @@ fn open_window(pipe: File, req: Request, cx: &mut App) {
             let name = cx.new(|cx| InputState::new(window, cx).placeholder(hint).default_value(req.file_name.clone()));
             let session = Rc::new(PickSession {
                 filter_ix: Cell::new(req.filter_index.max(1)),
+                format_extension: RefCell::new(req.format_extension.clone()),
                 controls: RefCell::new(controls),
-                check_pending: Cell::new(false),
+                update_pending: Cell::new(false),
                 check_focus: checks.iter().map(|check| (check.id, cx.focus_handle().tab_stop(true))).collect(),
                 req,
                 pipe: RefCell::new(pipe),
@@ -623,7 +706,7 @@ fn open_window(pipe: File, req: Request, cx: &mut App) {
                                         let _ = ws_ent.update(cx, |ws, cx| {
                                             if let Some(s) = ws.picker() {
                                                 s.touched.set(true);
-                                                s.name.update(cx, |st, cx| st.set_value(val, window, cx));
+                                                s.set_name(val, window, cx);
                                             }
                                         });
                                     }
@@ -637,6 +720,7 @@ fn open_window(pipe: File, req: Request, cx: &mut App) {
                                     rf_win::picker_uia::PickerUiaCmd::FocusCheckbox(id) => {
                                         ws_ent.update(cx, |ws, cx| {
                                             if let Some(s) = ws.picker()
+                                                && s.controls.borrow().iter().any(|item| item.id == id && item.visible && item.enabled)
                                                 && let Some((_, focus)) = s.check_focus.iter().find(|(control, _)| *control == id)
                                             {
                                                 window.focus(focus, cx);
@@ -894,7 +978,7 @@ fn sync_name(ws: &Workspace, s: &PickSession, window: &mut Window, cx: &mut App)
     // button ("Select Folder") do not say two things.
     if takes_folders(&s.req) && matches!(sel.as_slice(), [(_, true)]) && !s.last_selection.borrow().is_empty() {
         s.last_selection.borrow_mut().clear();
-        s.name.update(cx, |st, cx| st.set_value("", window, cx));
+        s.set_name("", window, cx);
         return;
     }
     if s.req.mode == Mode::Save && !s.touched.get() {
@@ -907,12 +991,12 @@ fn sync_name(ws: &Workspace, s: &PickSession, window: &mut Window, cx: &mut App)
     }
     *s.last_selection.borrow_mut() = wanted.clone();
     let text = names_text(&wanted);
-    s.name.update(cx, |st, cx| st.set_value(text, window, cx));
+    s.set_name(text, window, cx);
 }
 
 fn finish(ws: &mut Workspace, paths: Vec<PathBuf>, window: &mut Window, cx: &mut App) {
     if let Some(s) = ws.picker() {
-        if s.check_pending.get() {
+        if s.update_pending.get() {
             return;
         }
         let key = app_key(&s.req);
@@ -925,11 +1009,12 @@ fn finish(ws: &mut Workspace, paths: Vec<PathBuf>, window: &mut Window, cx: &mut
             ok: true,
             paths: paths.iter().map(|p| p.to_string_lossy().into_owned()).collect(),
             filter_index: s.filter_ix.get(),
-            checks: (!s.req.controls.is_empty()).then(|| s.controls.borrow().iter().filter(|control| control.visible).filter_map(|control| match control.kind {
+            checks: (s.req.live_checks || !s.req.controls.is_empty()).then(|| s.controls.borrow().iter().filter(|control| control.visible).filter_map(|control| match control.kind {
                 ControlKind::Checkbox { checked } => Some(CheckValue { id: control.id, checked }),
                 _ => None,
             }).collect()),
             live_checks: s.req.live_checks,
+            live_types: s.req.live_types,
             ..Default::default()
         });
     }
@@ -967,7 +1052,7 @@ pub(crate) fn picked(ws: &mut Workspace, paths: Vec<PathBuf>, window: &mut Windo
         Mode::Save => {
             if let Some(p) = paths.into_iter().next() {
                 let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                s.name.update(cx, |st, cx| st.set_value(name, window, cx));
+                s.set_name(name, window, cx);
                 accept(ws, window, cx);
             }
         }
@@ -989,7 +1074,7 @@ fn valid_save_target(target: &Path) -> bool {
 
 pub(crate) fn accept(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     let Some(s) = ws.picker() else { return };
-    if s.check_pending.get() {
+    if s.update_pending.get() {
         return;
     }
     // A name typed in the file name box that is a shortcut's ("Projects" with Projects.lnk here): one to a folder goes there, as in
@@ -1026,7 +1111,7 @@ fn accept_as_typed(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Wor
     let sel = selection(ws, cx);
     let navigate = |ws: &mut Workspace, to: PathBuf, window: &mut Window, cx: &mut Context<Workspace>| {
         ws.active_view().update(cx, |v, cx| v.navigate(Location::Path(to), cx));
-        s.name.update(cx, |st, cx| st.set_value("", window, cx));
+        s.set_name("", window, cx);
     };
     match s.req.mode {
         Mode::Folder => {
@@ -1082,8 +1167,15 @@ fn accept_as_typed(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Wor
                 return tell(t!("Dosya adı şu karakterleri içeremez: \\ / : * ? \" < > | ve nokta ile bitemez."), window, cx);
             }
             if target.extension().is_none() {
-                let ext = save_ext(&s.patterns(), &s.req.default_ext);
+                let ext = match s.format_extension.borrow().as_deref() {
+                    Some("") => None,
+                    Some(ext) => Some(ext.to_owned()),
+                    None => save_ext(&s.patterns(), &s.req.default_ext),
+                };
                 if let Some(ext) = ext {
+                    if ext.contains(['\\', '/']) || !valid_save_target(Path::new(&ext)) {
+                        return tell(t!("Dosya adı şu karakterleri içeremez: \\ / : * ? \" < > | ve nokta ile bitemez."), window, cx);
+                    }
                     target.set_extension(ext);
                 }
             }
@@ -1136,7 +1228,7 @@ pub(crate) fn pick_address_file(ws: &mut Workspace, tab: Entity<FolderView>, pat
             }
             s.touched.set(true);
             *s.last_selection.borrow_mut() = vec![target.clone()];
-            s.name.update(cx, |st, cx| st.set_value(name, window, cx));
+            s.set_name(name, window, cx);
             confirm_overwrite(target, window, cx);
         }
         AddressFileAction::Navigate(dir) => {
@@ -1229,7 +1321,7 @@ pub(crate) fn footer(ws: &mut Workspace, s: &Rc<PickSession>, p: &Palette, windo
     // file type: a select box, like the ones in Settings
     let filter = (!s.req.filters.is_empty() && s.req.mode != Mode::Folder).then(|| {
         let current: SharedString =
-            s.req.filters.get(s.filter_ix.get().saturating_sub(1) as usize).map(|f| f.name.clone()).unwrap_or_default().into();
+            s.req.filters.get(s.filter_ix.get().saturating_sub(1) as usize).map(|f| caption(&f.name)).unwrap_or_default().into();
         let me = cx.entity().downgrade();
         let filters = s.req.filters.clone();
         let sel = s.filter_ix.get();
@@ -1240,9 +1332,13 @@ pub(crate) fn footer(ws: &mut Workspace, s: &Rc<PickSession>, p: &Palette, windo
                 .enumerate()
                 .map(|(i, f)| {
                     let me = me.clone();
-                    crate::select_box::Choice::new(f.name.clone(), sel == i as u32 + 1, move |window, cx| {
+                    crate::select_box::Choice::new(caption(&f.name), sel == i as u32 + 1, move |window, cx| {
                         if let Some(ws) = me.upgrade() {
-                            ws.update(cx, |ws, cx| ws.set_pick_filter(i as u32 + 1, window, cx));
+                            ws.update(cx, |ws, cx| {
+                                if let Some(s) = ws.picker() {
+                                    s.change_filter(i as u32 + 1, ws, window, cx);
+                                }
+                            });
                         }
                     })
                 })
@@ -1301,7 +1397,7 @@ pub(crate) fn footer(ws: &mut Workspace, s: &Rc<PickSession>, p: &Palette, windo
             // (where it is drawn, for "Snap To")
             let at = s.ok_at.clone();
             button("pick-ok", ok, true)
-                .when(s.check_pending.get(), |button| button.opacity(0.55).cursor_default())
+                .when(s.update_pending.get(), |button| button.opacity(0.55).cursor_default())
                 .relative()
                 .child(canvas(move |b, _, _| at.set(Some(b)), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
                 .child(uia_place(s, rf_win::picker_uia::PickerPart::Accept))
@@ -1333,6 +1429,17 @@ pub(crate) fn footer(ws: &mut Workspace, s: &Rc<PickSession>, p: &Palette, windo
 mod tests {
     // not `super::*`: gpui's `test` macro would shadow the built-in one
     use super::{folder_choice, names_text, parse_names, renamed_for_type, resolve, save_ext, typed_shortcut, valid_save_target};
+
+    #[test]
+    fn russian_picker_captions_keep_formats_and_unrecognized_text() {
+        let ru = crate::i18n::Lang::from_code("ru");
+        assert_eq!(ru.code(), "ru-RU");
+        assert_eq!(super::caption_in_language("&Export as:", ru), "Экспортировать как:");
+        assert_eq!(super::caption_in_language("All files (*.*)", ru), "Все файлы (*.*)");
+        assert_eq!(super::caption_in_language("Include CSV header", ru), "Добавить заголовок CSV");
+        assert_eq!(super::caption_in_language("summary", ru), "summary");
+        assert_eq!(super::caption_in_language("&Export", crate::i18n::Lang::En), "Export");
+    }
 
     /// A name typed into the file name box may be a shortcut's (a folder of shortcuts to get around with, as in Windows' own
     /// dialog): "Projects" names "Projects.lnk" when there is one, and "Projects.lnk" itself; a path too.

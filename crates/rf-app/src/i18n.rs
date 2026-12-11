@@ -41,6 +41,7 @@ impl Lang {
     }
 
     pub fn from_code(code: &str) -> Lang {
+        let code = if code.eq_ignore_ascii_case("ru") { "ru-RU" } else { code };
         match code {
             "system" => Lang::System,
             "tr" | "tr-TR" => Lang::Tr,

@@ -53,22 +53,45 @@ pub struct CheckValue {
 #[derive(Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum PickerMessage {
+    Event(PickerEvent),
+    Finished(Response),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum PickerEvent {
     CheckChanged {
         check_changed: CheckValue,
         #[serde(default)]
         dynamic_visibility: bool,
     },
-    Finished(Response),
+    TypeChanged { type_changed: TypeChange },
 }
 
 #[derive(Serialize, Deserialize)]
-pub struct CheckUpdate {
+pub struct TypeChange {
+    pub index: u32,
+    pub file_name: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq, Eq)]
+pub struct FileTypeUpdate {
+    pub index: u32,
+    pub file_name: String,
+    /// The suffix the app explicitly requested while handling this type.
+    pub extension: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Default)]
+pub struct PickerUpdate {
     /// None asks Path to close and reopen the Windows dialog for this request.
     pub controls: Option<Vec<Control>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_type: Option<FileTypeUpdate>,
 }
 
 // A live update must fit in the pipe buffer so the picker can read it only after the entire frame arrives.
-pub const MAX_CHECK_UPDATE_BYTES: usize = 60 << 10;
+pub const MAX_PICKER_UPDATE_BYTES: usize = 60 << 10;
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
 pub struct Request {
@@ -89,6 +112,8 @@ pub struct Request {
     pub live_controls: Option<Vec<Control>>,
     #[serde(default)]
     pub live_checks: bool,
+    #[serde(default)]
+    pub live_types: bool,
     /// Folder to start in (the app's choice, else its default).
     pub folder: Option<String>,
     pub file_name: String,
@@ -97,6 +122,8 @@ pub struct Request {
     pub filter_index: u32,
     /// Without the dot ("txt"); added on save when the name has no extension.
     pub default_ext: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format_extension: Option<String>,
     pub overwrite_prompt: bool,
     /// The calling app's window (the picker stays above it).
     pub owner: isize,
@@ -141,6 +168,8 @@ pub struct Response {
     pub checks: Option<Vec<CheckValue>>,
     #[serde(default)]
     pub live_checks: bool,
+    #[serde(default)]
+    pub live_types: bool,
 }
 
 /// The programs whose Open / Save windows stay Windows' own (issue 371: "a per-app blacklist ... One incompatible app wouldn't

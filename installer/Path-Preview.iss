@@ -4,16 +4,16 @@
 #ifndef SetupArt
   #error SetupArt must contain the native. installer assets
 #endif
-#if GetVersionNumbersString(PreviewRoot + "\current\Path.exe") != "0.3.13.0"
-  #error Expected Path 0.3.13 Preview
+#if GetVersionNumbersString(PreviewRoot + "\current\Path.exe") != "0.3.14.0"
+  #error Expected Path 0.3.14 Preview
 #endif
 
 [Setup]
 AppId=native.Path.Rebuilt.Preview
-AppName=Path Preview
-AppVersion=0.3.13
-VersionInfoVersion=0.3.13
-VersionInfoProductVersion=0.3.13
+AppName=Path
+AppVersion=0.3.14
+VersionInfoVersion=0.3.14
+VersionInfoProductVersion=0.3.14
 AppPublisher=native.
 AppPublisherURL=https://github.com/native-rs
 AppSupportURL=https://github.com/native-rs/path/issues
@@ -29,7 +29,7 @@ WizardImageFile={#SetupArt}\setup-side.bmp
 WizardSmallImageFile={#SetupArt}\setup-mark.bmp
 SetupIconFile={#PreviewRoot}\assets\path.ico
 UninstallDisplayIcon={app}\current\Path.exe
-OutputBaseFilename=Path-Rebuilt-Preview-Setup-0.3.13
+OutputBaseFilename=Path-Rebuilt-Preview-Setup-0.3.14
 Compression=lzma2/fast
 SolidCompression=yes
 CloseApplications=yes
@@ -53,19 +53,20 @@ Source: "{#PreviewRoot}\data\settings.toml"; DestDir: "{app}\data"; Flags: onlyi
 
 [InstallDelete]
 Type: files; Name: "{autoprograms}\native.\Path Preview 0.3.2.lnk"
+Type: files; Name: "{autoprograms}\native.\Path Rebuilt Preview.lnk"
 
 [Icons]
-Name: "{autoprograms}\native.\Path Rebuilt Preview"; Filename: "{app}\current\Path.exe"; AppUserModelID: "native.Path.Rebuilt.Preview"; IconFilename: "{app}\current\Path.exe"
+Name: "{autoprograms}\native.\Path"; Filename: "{app}\current\Path.exe"; AppUserModelID: "native.Path.Rebuilt.Preview"; IconFilename: "{app}\current\Path.exe"
 
 [Run]
 Filename: "{app}\current\Path.exe"; Parameters: "--register-path-folders"; Flags: runhidden waituntilterminated; Tasks: pathfolders
 Filename: "{app}\current\Path.exe"; Parameters: "--register-path-dialogs"; Flags: runhidden waituntilterminated; Tasks: pathdialogs
-Filename: "{app}\current\Path.exe"; Description: "Открыть Path Preview"; Flags: postinstall nowait skipifsilent
+Filename: "{app}\current\Path.exe"; Description: "Открыть Path"; Flags: postinstall nowait skipifsilent
 
 [UninstallRun]
 Filename: "{app}\current\Path.exe"; Parameters: "--restore-windows-dialogs"; Flags: runhidden waituntilterminated; RunOnceId: "PathDialogRestore"
 Filename: "{app}\current\Path.exe"; Parameters: "--restore-explorer-folders"; Flags: runhidden waituntilterminated; RunOnceId: "PathFolderRestore"
 
 [Messages]
-WelcomeLabel1=Установка Path Preview
+WelcomeLabel1=Установка Path
 WelcomeLabel2=Файловый менеджер native. для Windows.

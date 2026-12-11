@@ -48,10 +48,10 @@ mod com {
     use windows::Win32::UI::Shell::*;
     use windows::Win32::System::Ole::IOleWindow;
     use windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow;
-    use windows::core::{GUID, HRESULT, IUnknown, Interface, PCWSTR, PWSTR, Ref, Result, implement, w};
+    use windows::core::{GUID, HRESULT, HSTRING, IUnknown, Interface, PCWSTR, PWSTR, Ref, Result, implement, w};
     use windows_core::{BOOL as WBOOL, IUnknownImpl as _};
 
-    use crate::proto::{CheckValue, Control, ControlKind, Filter, Mode, Request};
+    use crate::proto::{CheckValue, Control, ControlKind, FileTypeUpdate, Filter, Mode, PickerUpdate, Request};
 
     /// How long to wait before offering a pick to the app again after its OnFileOk said S_FALSE: Firefox's input protection waits
     /// `security.notification_enable_delay`, 500 ms out of the box, after the first folder.
@@ -185,6 +185,8 @@ mod com {
         filters: Vec<Filter>,
         type_index: u32,
         default_ext: String,
+        default_ext_revision: u64,
+        notifying_type: bool,
         folder: Option<String>,
         default_folder: Option<String>,
         file_name: String,
@@ -347,11 +349,13 @@ mod com {
                 controls: Vec::new(),
                 live_controls: None,
                 live_checks: false,
+                live_types: false,
                 folder,
                 file_name: clean_file_name,
                 filters: st.filters.clone(),
                 filter_index: st.type_index.max(1),
                 default_ext: st.default_ext.trim_start_matches('.').to_string(),
+                format_extension: None,
                 overwrite_prompt: self.save && st.options.0 & FOS_OVERWRITEPROMPT.0 != 0,
                 owner: owner.0 as isize,
                 app: exe_name(),
@@ -373,14 +377,56 @@ mod com {
                 controls.retain(|control| control.visible);
                 return Some((controls, false));
             }
-            // Multiple types or a file-event-only sink may require updating controls on selection changes.
-            if filters > 1
-                || !controls.iter().any(|control| control.visible && matches!(control.kind, ControlKind::Checkbox { .. }))
+            // A file-event-only sink may require updates on selection changes.
+            if (filters < 2 && !controls.iter().any(|control| control.visible && matches!(control.kind, ControlKind::Checkbox { .. })))
                 || !sinks.iter().all(|sink| sink.cast::<IFileDialogControlEvents>().is_ok())
             {
                 return None;
             }
             Some((controls, true))
+        }
+
+        fn filter_changed(
+            &self, dialog: &IFileDialog, filters: &[Filter], original: &[Control], index: u32, file_name: &str,
+        ) -> Option<PickerUpdate> {
+            if index == 0 || index as usize > filters.len() || file_name.contains('\0') {
+                return None;
+            }
+            let (sinks, extension_revision) = {
+                let state = self.st.borrow();
+                if state.filters != filters {
+                    return None;
+                }
+                (state.sinks.iter().map(|(_, sink)| sink.clone()).collect::<Vec<_>>(), state.default_ext_revision)
+            };
+            if sinks.is_empty() {
+                return None;
+            }
+            let filename = HSTRING::from(file_name);
+            unsafe {
+                dialog.SetFileTypeIndex(index).ok()?;
+                dialog.SetFileName(PCWSTR(filename.as_ptr())).ok()?;
+            }
+            self.st.borrow_mut().notifying_type = true;
+            for sink in sinks {
+                let _ = unsafe { sink.OnTypeChange(dialog) };
+            }
+            let file_type = {
+                let mut state = self.st.borrow_mut();
+                state.notifying_type = false;
+                if state.filters != filters || state.type_index == 0 || state.type_index as usize > filters.len() {
+                    return None;
+                }
+                FileTypeUpdate {
+                    index: state.type_index,
+                    file_name: state.file_name.clone(),
+                    extension: (state.default_ext_revision != extension_revision)
+                        .then(|| state.default_ext.trim_start_matches('.').to_owned()),
+                }
+            };
+            let controls = self.control_snapshot()?;
+            same_control_layout(original, &controls, true)
+                .then_some(PickerUpdate { controls: Some(controls), file_type: Some(file_type) })
         }
 
         fn control_snapshot(&self) -> Option<Vec<Control>> {
@@ -554,19 +600,10 @@ mod com {
                 return self.show_windows(owner, "custom controls require Windows");
             }
             let folder_label = self.folder_label();
-            let mut req = self.request(owner);
             if !folder_label.is_empty() {
                 crate::log(&format!("show: the app takes a folder too (its button says {folder_label:?} for one)"));
             }
-            req.folder_label = folder_label;
             let has_owner = !owner.is_invalid();
-            {
-                use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
-                let mut pid = 0u32;
-                unsafe { GetWindowThreadProcessId(owner, Some(&mut pid)) };
-                let front = unsafe { GetForegroundWindow() } == owner;
-                crate::log(&format!("show: {:?}, owner {:?} of process {pid}, owner in front: {front}", req.mode, owner.0));
-            }
             // Windows' dialog tells its event sinks that its first folder is in place (OnFolderChange) as it opens. Firefox's input
             // protection (FileDialogInputProtector) refuses any OnFileOk that comes before that, or within its delay after it, with
             // S_FALSE: without this every pick in Firefox was refused (issue 116). Told now, before the user is asked.
@@ -580,9 +617,24 @@ mod com {
                     }
                 }
             }
-            let Some((controls, live_checks)) = self.picker_controls() else {
+            let Some((mut controls, live_checks)) = self.picker_controls() else {
                 return self.show_windows(owner, "custom controls changed during initialization");
             };
+            let mut req = self.request(owner);
+            let notify_types = req.mode != Mode::Folder && !req.filters.is_empty() && !self.st.borrow().sinks.is_empty();
+            if notify_types {
+                let me = self.to_interface::<IFileOpenDialog>().cast::<IFileDialog>()?;
+                let file_name = self.st.borrow().file_name.clone();
+                let Some(PickerUpdate { controls: Some(updated), file_type: Some(initial) }) =
+                    self.filter_changed(&me, &req.filters, &controls, req.filter_index, &file_name)
+                else {
+                    return self.show_windows(owner, "file type could not be initialized");
+                };
+                controls = updated;
+                req = self.request(owner);
+                req.format_extension = initial.extension;
+            }
+            req.folder_label = folder_label;
             if controls.iter().any(|control| !control.visible) {
                 req.controls = controls.iter().filter(|control| control.visible).cloned().collect();
                 req.live_controls = Some(controls);
@@ -590,6 +642,14 @@ mod com {
                 req.controls = controls;
             }
             req.live_checks = live_checks;
+            req.live_types = notify_types && req.filters.len() > 1;
+            {
+                use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+                let mut pid = 0u32;
+                unsafe { GetWindowThreadProcessId(owner, Some(&mut pid)) };
+                let front = unsafe { GetForegroundWindow() } == owner;
+                crate::log(&format!("show: {:?}, owner {:?} of process {pid}, owner in front: {front}", req.mode, owner.0));
+            }
             if has_owner {
                 unsafe {
                     let _ = EnableWindow(owner, false);
@@ -600,10 +660,21 @@ mod com {
             #[cfg(test)]
             let answer = tests::CANNED.with(|c| c.borrow_mut().take());
             #[cfg(not(test))]
-            let answer = crate::ipc::pick(&req, owner, |value, dynamic_visibility| {
-                let custom = self.to_interface::<IFileDialogCustomize>();
+            let answer = crate::ipc::pick(&req, owner, |event| {
+                use crate::proto::PickerEvent;
                 let original = req.live_controls.as_deref().unwrap_or(&req.controls);
-                self.check_changed(&custom, original, value, dynamic_visibility)
+                match event {
+                    PickerEvent::CheckChanged { check_changed: value, dynamic_visibility } if req.live_checks => {
+                        let custom = self.to_interface::<IFileDialogCustomize>();
+                        let controls = self.check_changed(&custom, original, value, dynamic_visibility)?;
+                        Some(PickerUpdate { controls: Some(controls), file_type: None })
+                    }
+                    PickerEvent::TypeChanged { type_changed: value } if req.live_types => {
+                        let me = self.to_interface::<IFileOpenDialog>().cast::<IFileDialog>().ok()?;
+                        self.filter_changed(&me, &req.filters, original, value.index, &value.file_name)
+                    }
+                    _ => None,
+                }
             });
             if has_owner {
                 unsafe {
@@ -621,6 +692,11 @@ mod com {
             if !resp.ok || resp.paths.is_empty() {
                 crate::log("show: cancelled");
                 return Err(ERROR_CANCELLED.to_hresult().into());
+            }
+            if req.live_types && ((req.live_checks && !resp.live_types)
+                || (resp.live_types && resp.filter_index != self.st.borrow().type_index.max(1)))
+            {
+                return self.show_windows(owner, "file type unavailable from Path");
             }
             let checks_accepted = if req.live_checks {
                 // Every change has already reached the app on its original dialog thread.
@@ -751,8 +827,11 @@ mod com {
         }
         fn GetFileTypeIndex(&self) -> Result<u32> {
             trace("GetFileTypeIndex");
-            if self.st.borrow().result.is_some() {
-                return Ok(self.st.borrow().type_index);
+            {
+                let state = self.st.borrow();
+                if state.result.is_some() || state.notifying_type {
+                    return Ok(state.type_index);
+                }
             }
             unsafe { self.real.GetFileTypeIndex() }
         }
@@ -822,7 +901,7 @@ mod com {
         }
         fn GetFileName(&self) -> Result<PWSTR> {
             trace("GetFileName");
-            if self.st.borrow().probe.is_some() {
+            if self.st.borrow().probe.is_some() || self.st.borrow().notifying_type {
                 return co_string(&self.st.borrow().file_name);
             }
             if self.st.borrow().result.is_some() {
@@ -864,8 +943,11 @@ mod com {
         }
         fn SetDefaultExtension(&self, ext: &PCWSTR) -> Result<()> {
             trace("SetDefaultExtension");
-            self.st.borrow_mut().default_ext = wstr(ext);
-            unsafe { self.real.SetDefaultExtension(*ext) }
+            unsafe { self.real.SetDefaultExtension(*ext) }?;
+            let mut state = self.st.borrow_mut();
+            state.default_ext = wstr(ext);
+            state.default_ext_revision = state.default_ext_revision.wrapping_add(1);
+            Ok(())
         }
         fn Close(&self, hr: HRESULT) -> Result<()> {
             trace("Close");
@@ -1205,7 +1287,7 @@ mod com {
                 custom.EndVisualGroup().unwrap();
                 custom.SetControlState(43, CDCS_ENABLED).unwrap();
                 let told = std::rc::Rc::new(RefCell::new(Vec::new()));
-                let sink: IFileDialogEvents = Remembers { told: told.clone() }.into();
+                let sink: IFileDialogEvents = Remembers { told: told.clone(), format_updates: false }.into();
                 dialog.Advise(&sink).unwrap();
 
                 let (controls, live_checks) = instance.picker_controls().unwrap();
@@ -1227,6 +1309,40 @@ mod com {
                 assert_eq!(controls[3].kind, ControlKind::Checkbox { checked: true });
                 assert_eq!(*told.borrow(), [custom.as_raw(), custom.as_raw()]);
                 assert!(instance.check_changed(&custom, &controls, CheckValue { id: 41, checked: true }, false).is_none());
+            }
+        }
+
+        #[test]
+        fn file_type_changes_notify_the_application_and_return_its_updates() {
+            unsafe {
+                let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+                let instance = windows::core::ComObject::new(Dialog::new(true).unwrap());
+                let dialog: IFileDialog = instance.to_interface::<IFileSaveDialog>().cast().unwrap();
+                let custom: IFileDialogCustomize = dialog.cast().unwrap();
+                dialog.SetFileTypes(&[
+                    COMDLG_FILTERSPEC { pszName: w!("Plain text"), pszSpec: w!("*.txt") },
+                    COMDLG_FILTERSPEC { pszName: w!("CSV"), pszSpec: w!("*.csv") },
+                ]).unwrap();
+                dialog.SetFileTypeIndex(1).unwrap();
+                custom.AddCheckButton(41, w!("Include details"), false).unwrap();
+                let told = std::rc::Rc::new(RefCell::new(Vec::new()));
+                let sink: IFileDialogEvents = Remembers { told: told.clone(), format_updates: true }.into();
+                dialog.Advise(&sink).unwrap();
+
+                let req = instance.request(HWND::default());
+                let (controls, live_checks) = instance.picker_controls().unwrap();
+                assert!(live_checks);
+                assert!(instance.filter_changed(&dialog, &req.filters, &controls, 3, "draft").is_none());
+                assert!(told.borrow().is_empty());
+                let initial = instance.filter_changed(&dialog, &req.filters, &controls, 1, "draft").unwrap();
+                assert_eq!(initial.file_type.unwrap().index, 1);
+                let update = instance.filter_changed(&dialog, &req.filters, &controls, 2, "draft").unwrap();
+                assert_eq!(*told.borrow(), [dialog.as_raw(), dialog.as_raw()]);
+                let file_type = update.file_type.unwrap();
+                assert_eq!(file_type.index, 2);
+                assert_eq!(file_type.file_name, "summary");
+                assert_eq!(file_type.extension.as_deref(), Some("export"));
+                assert_eq!(update.controls.unwrap()[0].label, "Include header");
             }
         }
 
@@ -1387,6 +1503,7 @@ mod com {
         #[implement(IFileDialogEvents, IFileDialogControlEvents)]
         struct Remembers {
             told: std::rc::Rc<RefCell<Vec<*mut c_void>>>,
+            format_updates: bool,
         }
 
         #[allow(non_snake_case)]
@@ -1428,7 +1545,19 @@ mod com {
                 Ok(FDESVR_DEFAULT)
             }
             fn OnTypeChange(&self, pfd: Ref<IFileDialog>) -> Result<()> {
-                self.told.borrow_mut().push(pfd.ok()?.as_raw());
+                let dialog = pfd.ok()?;
+                self.told.borrow_mut().push(dialog.as_raw());
+                if self.format_updates && unsafe { dialog.GetFileTypeIndex()? } == 2 {
+                    let name = unsafe { dialog.GetFileName()? };
+                    let typed = wstr(&PCWSTR(name.0));
+                    unsafe { CoTaskMemFree(Some(name.0.cast())) };
+                    assert_eq!(typed, "draft");
+                    unsafe {
+                        dialog.SetFileName(w!("summary"))?;
+                        dialog.SetDefaultExtension(w!("export"))?;
+                        dialog.cast::<IFileDialogCustomize>()?.SetControlLabel(41, w!("Include header"))?;
+                    }
+                }
                 Ok(())
             }
             fn OnOverwrite(&self, _: Ref<IFileDialog>, _: Ref<IShellItem>) -> Result<FDE_OVERWRITE_RESPONSE> {
@@ -1445,7 +1574,7 @@ mod com {
             let dialog: IFileSaveDialog = Dialog::new(true).unwrap().into();
             let mine = dialog.cast::<IFileDialog>().unwrap();
             let told = std::rc::Rc::new(RefCell::new(Vec::new()));
-            let sink: IFileDialogEvents = Remembers { told: told.clone() }.into();
+            let sink: IFileDialogEvents = Remembers { told: told.clone(), format_updates: false }.into();
             let theirs = real_dialog(&FileSaveDialog).unwrap();
             let relay: IFileDialogEvents =
                 Relay { app: sink, me: mine.as_raw(), me_custom: dialog.cast::<IFileDialogCustomize>().unwrap().as_raw() }.into();

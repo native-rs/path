@@ -5479,14 +5479,20 @@ fn open_url(url: &'static str) {
 pub(crate) const STORE_PAGE: &str = "ms-windows-store://pdp/?ProductId=9N240DPGLG00";
 
 fn about(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
-    const VERSION_LABEL: &str = "Path 0.3.13 Preview";
+    let version = if crate::i18n::active().code() == "ru-RU" {
+        "0.3.14 · предварительная версия"
+    } else {
+        "0.3.14 Preview"
+    };
     let pp = *p;
     vec![
         v_flex().px_1().py_2().gap_2()
             .child(div().text_2xl().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child("Path"))
             .child(h_flex().gap_3().items_center()
-                .child(div().text_sm().text_color(p.text_secondary).child("native. · 0.3.13 Preview"))
-                .child(button("copy-ver", p, t!("Kopyala"), |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(VERSION_LABEL.to_owned())))))
+                .child(div().text_sm().text_color(p.text_secondary).child(format!("native. · {version}")))
+                .child(button("copy-ver", p, t!("Kopyala"), move |_, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(format!("Path {version}")));
+                })))
             .into_any_element(),
         section(p, t!("Yardım ve destek")),
         link_row(p, "open-log", L::FolderOpen, t!("Kayıt ve ayar klasörünü aç"), None, |_, cx| {
