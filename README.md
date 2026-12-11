@@ -27,12 +27,13 @@
 
 ## Локальная сборка Preview
 
-Path 0.3.3 Preview для Windows x64 включает вкладки, две панели, настраиваемую боковую панель, контекстное меню и предпросмотр. Светлая и тёмная палитры используют токены native SDK. Навигация, команды и настройки используют Gravity UI Icons. Значки и миниатюры файлов и папок загружаются из Windows Shell.
+Path 0.3.4 Preview для Windows x64 включает вкладки, две панели, настраиваемую боковую панель, контекстное меню и предпросмотр. Светлая и тёмная палитры используют токены native SDK. Навигация, команды и настройки используют Gravity UI Icons. Значки и миниатюры файлов и папок загружаются из Windows Shell.
 
 Для сборки нужны Rust 1.100.1, MSVC и Windows SDK с компилятором шейдеров `fxc.exe`. Для установщика нужен Inno Setup 6. Команды запускаются из папки репозитория.
 
 ```powershell
 cargo build --locked --profile fast --target x86_64-pc-windows-msvc -p rf-app --bin rustyfiles --bin directlook
+cargo build --locked --profile fast --target x86_64-pc-windows-msvc -p rf-dialog --lib
 .\tools\package-preview.ps1 -BuildDirectory .\target\x86_64-pc-windows-msvc\fast
 ```
 

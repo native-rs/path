@@ -347,8 +347,7 @@ fn path_label(text: &'static str) -> &'static str {
             .replace("rustyfiles", "Path")
             .replace("RustyFiles", "Path")
             .replace("Rustyfiles", "Path")
-            .replace("Path.com", "rustyfiles.com")
-            .replace("Path_dialog.dll", "rustyfiles_dialog.dll");
+            .replace("Path.com", "rustyfiles.com");
         Box::leak(label.into_boxed_str())
     })
 }

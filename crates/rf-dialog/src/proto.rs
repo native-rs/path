@@ -85,7 +85,14 @@ pub fn windows_apps_path() -> Option<std::path::PathBuf> {
     if let Some(dir) = std::env::var_os("RUSTYFILES_CONFIG_DIR") {
         return Some(std::path::PathBuf::from(dir).join(WINDOWS_APPS_FILE));
     }
-    std::env::var_os("LOCALAPPDATA").map(|base| std::path::PathBuf::from(base).join("rustyfiles").join(WINDOWS_APPS_FILE))
+    support_directory().map(|directory| directory.join(WINDOWS_APPS_FILE))
+}
+
+pub const PICK_PIPE_PREFIX: &str = r"\\.\pipe\native-path-pick-";
+pub const PICKER_SIDECAR: &str = "path-exe.txt";
+
+pub fn support_directory() -> Option<std::path::PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(|base| std::path::PathBuf::from(base).join("native.Path"))
 }
 
 pub const WINDOWS_APPS_FILE: &str = "dialog-windows-apps.txt";
@@ -98,7 +105,7 @@ pub fn windows_app_listed(text: &str, exe: &str) -> bool {
 
 /// The list file's text for these programs.
 pub fn windows_apps_text(apps: &[String]) -> String {
-    let mut out = String::from("# Programs whose Open / Save windows stay Windows' own. Written by rustyfiles from Settings > Advanced.\n");
+    let mut out = String::from("# Programs whose Open / Save windows stay Windows' own. Written by Path from Settings > Windows integration.\n");
     for a in apps {
         out.push_str(a.trim());
         out.push('\n');

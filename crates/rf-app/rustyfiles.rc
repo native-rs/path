@@ -3,8 +3,8 @@
 
 // The name Windows shows (Open with, Default apps, Task Manager).
 1 VERSIONINFO
-FILEVERSION 0,3,3,0
-PRODUCTVERSION 0,3,3,0
+FILEVERSION 0,3,4,0
+PRODUCTVERSION 0,3,4,0
 FILEOS 0x40004
 FILETYPE 0x1
 BEGIN
@@ -15,8 +15,8 @@ BEGIN
       VALUE "FileDescription", "Path"
       VALUE "CompanyName", "native."
       VALUE "ProductName", "native. Path"
-      VALUE "FileVersion", "0.3.3"
-      VALUE "ProductVersion", "0.3.3"
+      VALUE "FileVersion", "0.3.4"
+      VALUE "ProductVersion", "0.3.4"
       VALUE "OriginalFilename", "Path.exe"
       VALUE "InternalName", "Path"
     END

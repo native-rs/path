@@ -327,7 +327,11 @@ impl SidebarTree {
             }
         });
         // drives come and go: the roots follow the sidebar's own list of places
-        let sub = cx.observe(&places, |t, _, cx| t.refresh_roots(cx));
+        let sub = cx.observe(&places, |tree, _, cx| {
+            tree.refresh_roots(cx);
+            cx.notify();
+        });
+        let images_sub = cx.observe(&images, |_, _, cx| cx.notify());
         let tags_sub = cx.observe_global::<crate::tags::Tags>(|_, cx| cx.notify());
         let theme_sub = cx.observe_global::<crate::settings::Settings>(|_, cx| cx.notify());
         let mut this = Self {
@@ -358,7 +362,7 @@ impl SidebarTree {
             wanted: HashSet::new(),
             tx,
             _rx_task: task,
-            _subs: vec![sub, tags_sub, theme_sub],
+            _subs: vec![sub, tags_sub, theme_sub, images_sub],
         };
         this.refresh_roots(cx);
         this
@@ -864,9 +868,19 @@ impl SidebarTree {
                 crate::image_cache::PackPicture::Ready(im) => Some(im),
                 _ => None,
             }
-        } else if (info.own_icon || crate::image_cache::folder_icon_given(info.path)) && root.is_none() {
-            // (only a folder whose desktop.ini names a picture: issue 225; one given its first icon since it was listed: issue 349)
-            self.images.update(cx, |c, cx| if c.folder_names_icon(info.path, cx) { c.icon(dir, &e, cx) } else { None })
+        } else if root.is_none() {
+            self.images.update(cx, |c, cx| {
+                let custom = (info.own_icon || crate::image_cache::folder_icon_given(info.path))
+                    && c.folder_names_icon(info.path, cx);
+                if custom {
+                    c.icon(dir, &e, cx)
+                } else {
+                    // Plain folders share the native cache entry, even in a very wide tree.
+                    let mut plain = e.clone();
+                    plain.attrs = 0x10;
+                    c.icon(dir, &plain, cx)
+                }
+            })
         } else {
             None
         };
@@ -877,13 +891,19 @@ impl SidebarTree {
             s.windows_file_explorer_theme || s.sidebar_windows_icons
         };
         let root_drive_icon = (windows_icons
-            && matches!(root, Some(RootKind::Fixed | RootKind::Removable | RootKind::Network | RootKind::Optical)))
+            && matches!(root, Some(RootKind::Fixed | RootKind::Removable | RootKind::Network | RootKind::Optical | RootKind::External)))
         .then(|| {
             self.images.update(cx, |images, cx| {
                 images.shell_icon_ui(&info.path.to_string_lossy(), 16, cx)
             })
         })
         .flatten();
+        let drive = root.and_then(|_| self.places.read(cx).drives.iter().find(|drive| drive.root == info.path))
+            .filter(|drive| drive.total > 0);
+        let settings = cx.global::<crate::settings::Settings>();
+        let drive_meter = drive.filter(|_| settings.sidebar_drive_bars).map(|d| d.used_fraction());
+        let drive_size = drive.filter(|_| settings.sidebar_drive_space)
+            .map(|d| crate::workspace::drive_space_text(d.total, d.free, settings.sidebar_drive_free));
         let icon_color = match root {
             Some(RootKind::Profile) => p.accent,
             Some(_) => p.text_secondary,
@@ -906,7 +926,10 @@ impl SidebarTree {
         };
         let drop_dir = info.path.to_path_buf();
         let (drop_bg, drop_border) = (p.selection, p.accent);
-        let full_name = deep.then(|| SharedString::from(crate::rtl::display_text(&info.label)));
+        let full_name = match drive_size {
+            Some(size) => Some(SharedString::from(format!("{}\n{size}", crate::rtl::display_text(&info.label)))),
+            None => deep.then(|| SharedString::from(crate::rtl::display_text(&info.label))),
+        };
         // a USB stick's or a disc's root: "Güvenle çıkar" at the row's end, as in Explorer's navigation pane
         let eject_letter = matches!(root, Some(RootKind::Removable | RootKind::Optical | RootKind::External))
             .then(|| info.path.to_str().and_then(|s| s.chars().next()).filter(|c| c.is_ascii_alphabetic()))
@@ -978,14 +1001,15 @@ impl SidebarTree {
                     .when_some(tag_dot, |d, c| d.child(crate::tags::corner_dot(c, p.card_bg))),
             )
             .child(
-                div()
+                v_flex()
                     .flex_1()
                     .min_w_0()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .whitespace_nowrap()
-                    .when(hidden, |d| d.opacity(0.7))
-                    .child(crate::rtl::display_text(&info.label)),
+                    .gap(px(2.))
+                    .child(div()
+                        .overflow_hidden().text_ellipsis().whitespace_nowrap()
+                        .when(hidden, |d| d.opacity(0.7))
+                        .child(crate::rtl::display_text(&info.label)))
+                    .when_some(drive_meter, |d, used| d.child(crate::workspace::sidebar_drive_meter(used, p))),
             )
             .when_some(eject_letter, |d, letter| {
                 d.child(

@@ -10,6 +10,11 @@ $stage = Join-Path $root ('dist/stage-' + [guid]::NewGuid().ToString('N').Substr
 $output = Join-Path $root 'dist'
 $program = Get-Item -LiteralPath (Join-Path $BuildDirectory 'rustyfiles.exe')
 $directLook = Get-Item -LiteralPath (Join-Path $BuildDirectory 'directlook.exe')
+$dialogs = Get-Item -LiteralPath (Join-Path $BuildDirectory 'path_dialog.dll')
+if ($dialogs.VersionInfo.OriginalFilename -ne 'path_dialog.dll' -or
+    $dialogs.VersionInfo.ProductName -ne 'native. Path') {
+    throw 'Build the adapted Path dialog library before packaging.'
+}
 if ($program.VersionInfo.OriginalFilename -ne 'Path.exe' -or
     $program.VersionInfo.ProductName -ne 'native. Path') {
     throw 'Build the adapted Path and DirectLook binaries before packaging.'
@@ -19,6 +24,7 @@ foreach ($directory in @('current','assets','licenses','data')) {
 }
 Copy-Item -LiteralPath $program.FullName -Destination (Join-Path $stage 'current/Path.exe')
 Copy-Item -LiteralPath $directLook.FullName -Destination (Join-Path $stage 'current/directlook.exe')
+Copy-Item -LiteralPath $dialogs.FullName -Destination (Join-Path $stage 'current/path_dialog.dll')
 Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination (Join-Path $stage 'licenses/LICENSE-upstream.txt')
 Copy-Item -LiteralPath (Join-Path $root 'crates/rf-app/assets/gravity/LICENSE') -Destination (Join-Path $stage 'licenses/LICENSE-gravity.txt')
 Copy-Item -LiteralPath (Join-Path $root 'crates/rf-app/assets/path.ico') -Destination (Join-Path $stage 'assets/path.ico')

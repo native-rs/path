@@ -21,7 +21,7 @@ fn main() {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let mut f: *mut std::ffi::c_void = std::ptr::null_mut();
-        let hr = rustyfiles_dialog::DllGetClassObject(&FileSaveDialog as *const GUID, &IClassFactory::IID, &mut f);
+        let hr = path_dialog::DllGetClassObject(&FileSaveDialog as *const GUID, &IClassFactory::IID, &mut f);
         assert!(hr.is_ok(), "class object: {hr:?}");
         let factory = IClassFactory::from_raw(f);
         let unk: IUnknown = factory.cast().unwrap();

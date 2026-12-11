@@ -228,7 +228,7 @@ pub(crate) enum DialogReg {
 
 /// Brings the Open/Save dialog registration in line with this build. The registered DLL is a copy of the one next to this exe,
 /// outside the install folder (`%LocalAppData%\rustyfiles\dialog\<build>\`): apps keep it loaded, and an update can't replace an
-/// install folder with a loaded DLL in it. Next to the copy, `rustyfiles-exe.txt` tells the DLL which rustyfiles to start.
+/// install folder with a loaded DLL in it. Next to the copy, `path-exe.txt` tells the DLL which rustyfiles to start.
 ///
 /// The registration must never point at a missing DLL: every app's Open/Save dialog then fails and some apps crash (issue 82). So
 /// the copy registered now is never deleted, all of it runs under a lock every rustyfiles process takes (two builds starting
@@ -236,21 +236,21 @@ pub(crate) enum DialogReg {
 /// instead, is removed. Returns whether the registration changed.
 pub(crate) fn dialog_registration(mode: DialogReg) -> anyhow::Result<bool> {
     use rf_win::dialog_reg as reg;
-    let root = PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or_else(|| anyhow::anyhow!("no LOCALAPPDATA"))?).join("rustyfiles").join("dialog");
+    let root = path_dialog::proto::support_directory().ok_or_else(|| anyhow::anyhow!("no LOCALAPPDATA"))?.join("dialog");
     // nothing of ours registered and no copies kept: nothing to follow, and no folder is made (issue 657: the portable copy made
     // %LocalAppData%\rustyfiles at every start)
     if mode == DialogReg::Follow && !root.exists() && !reg::any_ours(reg::CLASSES) {
         return Ok(false);
     }
-    let _ = std::fs::create_dir_all(&root);
-    let _lock = FileLock::take(&root.join(".lock"));
+    std::fs::create_dir_all(&root)?;
+    let _lock = FileLock::take(&root.join(".lock")).ok_or_else(|| anyhow::anyhow!("Path dialog registration is busy"))?;
     let dll = if mode == DialogReg::Enable || reg::any_ours(reg::CLASSES) { dialog_copy(&root) } else { None };
     let mut changed = match (mode, &dll) {
         (DialogReg::Enable, Some(dll)) => {
             reg::enable(dll, reg::CLASSES)?;
             true
         }
-        (DialogReg::Enable, None) => anyhow::bail!("{} could not be copied from next to rustyfiles.exe", reg::DLL_NAME),
+        (DialogReg::Enable, None) => anyhow::bail!("{} could not be copied from next to Path.exe", reg::DLL_NAME),
         (DialogReg::Follow, Some(dll)) => reg::point_to(dll, reg::CLASSES),
         (DialogReg::Follow, None) => false,
     };
@@ -265,7 +265,7 @@ pub(crate) fn dialog_registration(mode: DialogReg) -> anyhow::Result<bool> {
 }
 
 /// Deletes the copies under `root` except those in `keep` (one registered now: another build may have just registered it). A copy
-/// whose DLL an app has loaded stays whole, so the loaded DLL still finds rustyfiles-exe.txt.
+/// whose DLL an app has loaded stays whole, so the loaded DLL still finds path-exe.txt.
 fn delete_old_copies(root: &std::path::Path, keep: &[PathBuf]) {
     let same = |a: &std::path::Path, b: &std::path::Path| a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy());
     let Ok(rd) = std::fs::read_dir(root) else { return };
@@ -292,7 +292,7 @@ mod dialog_copy_tests {
             let d = root.join(name);
             std::fs::create_dir_all(&d).unwrap();
             std::fs::write(d.join(rf_win::dialog_reg::DLL_NAME), b"x").unwrap();
-            std::fs::write(d.join("rustyfiles-exe.txt"), b"x").unwrap();
+            std::fs::write(d.join("path-exe.txt"), b"x").unwrap();
             d
         };
         let (registered, old, loaded) = (make("0.8.6-a"), make("0.8.5-b"), make("0.8.4-c"));
@@ -303,46 +303,49 @@ mod dialog_copy_tests {
         super::delete_old_copies(&root, &[upper]);
         assert!(registered.join(rf_win::dialog_reg::DLL_NAME).exists(), "the registered copy was deleted");
         assert!(!old.exists());
-        assert!(loaded.join(rf_win::dialog_reg::DLL_NAME).exists() && loaded.join("rustyfiles-exe.txt").exists());
+        assert!(loaded.join(rf_win::dialog_reg::DLL_NAME).exists() && loaded.join("path-exe.txt").exists());
         assert!(root.join(".lock").exists());
         drop(held);
         let _ = std::fs::remove_dir_all(&root);
     }
 }
 
-/// This build's copy of the dialog DLL under `root` (made when missing), with `rustyfiles-exe.txt` beside it.
+/// This build's copy of the dialog DLL under `root` (made when missing), with `path-exe.txt` beside it.
 fn dialog_copy(root: &std::path::Path) -> Option<String> {
     let exe = std::env::current_exe().ok()?;
     let src = exe.with_file_name(rf_win::dialog_reg::DLL_NAME);
     let meta = std::fs::metadata(&src).ok()?;
-    let stamp = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+    let stamp = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
     let dir = root.join(format!("{}-{:x}-{:x}", env!("CARGO_PKG_VERSION"), meta.len(), stamp));
     let dst = dir.join(rf_win::dialog_reg::DLL_NAME);
+    std::fs::create_dir_all(&dir).ok()?;
+    let sidecar = dir.join(path_dialog::proto::PICKER_SIDECAR);
+    let launch = rf_win::package::launch_path(&exe).display().to_string();
+    if std::fs::read_to_string(&sidecar).ok().as_deref() != Some(&launch) {
+        std::fs::write(&sidecar, &launch).ok()?;
+    }
     if !dst.exists() {
-        std::fs::create_dir_all(&dir).ok()?;
         grant_app_packages(&dir);
-        let part = dir.join("rustyfiles_dialog.dll.part");
+        let part = dst.with_extension("dll.part");
         std::fs::copy(&src, &part).ok()?;
         std::fs::rename(&part, &dst).ok()?;
     }
-    let _ = std::fs::write(dir.join("rustyfiles-exe.txt"), rf_win::package::launch_path(&exe).display().to_string());
     Some(dst.display().to_string())
 }
 
-/// A lock across processes: a file held open with no sharing. Waits up to three seconds for it, then goes on without it (better
-/// than never registering).
-struct FileLock(#[allow(dead_code)] Option<std::fs::File>);
+/// Serializes changes to the dialog copies and their registry entries.
+struct FileLock(#[allow(dead_code)] std::fs::File);
 
 impl FileLock {
-    fn take(path: &std::path::Path) -> FileLock {
+    fn take(path: &std::path::Path) -> Option<FileLock> {
         use std::os::windows::fs::OpenOptionsExt as _;
         for _ in 0..60 {
             if let Ok(f) = std::fs::OpenOptions::new().create(true).truncate(false).write(true).share_mode(0).open(path) {
-                return FileLock(Some(f));
+                return Some(FileLock(f));
             }
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
-        FileLock(None)
+        None
     }
 }
 
@@ -754,6 +757,10 @@ pub fn main() {
         std::process::exit(shell::probe::run());
     }
     match std::env::args().nth(1).as_deref() {
+        Some("--restore-windows-dialogs") => {
+            let result = rf_win::dialog_reg::disable(rf_win::dialog_reg::CLASSES);
+            std::process::exit(i32::from(result.is_err()));
+        }
         Some("--register-path-folders") => {
             let result = std::env::current_exe().map_err(anyhow::Error::from).and_then(|exe| {
                 rf_win::default_fm::enable(&exe.to_string_lossy(), rf_win::default_fm::CLASSES)

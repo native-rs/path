@@ -1871,13 +1871,6 @@ fn general(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     ));
     v.push(card(
         p,
-        L::Clock,
-        t!("Son kullanılanlarda rustyfiles menüsü"),
-        Some(t!("Giriş sayfasındaki son kullanılan öğelere sağ tıklayınca Windows'un menüsü yerine rustyfiles'ın menüsü açılır")),
-        sw("home-recent-menu", p, s.menu.home_recent_own_menu, |s, v| s.menu.home_recent_own_menu = v),
-    ));
-    v.push(card(
-        p,
         L::Zap,
         t!("Menüyü önceden hazırla"),
         Some(t!("İşaretçi bir öğenin üzerinde durunca menüsü arka planda hazırlanır; sağ tık onu hemen açar. Windows'un kabuk uzantıları sağ tıklanmayan öğeler için de çalışır.")),
@@ -5315,7 +5308,7 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     part_at(out.len(), Sub::FilesArchives);
     out.extend(archives);
     part_at(out.len(), Sub::Integration);
-    // other apps' Open / Save / folder dialogs show rustyfiles (needs rustyfiles_dialog.dll)
+    // The optional file picker is shipped with Path Setup.
     out.push(card(
         p,
         L::FolderOpen,
@@ -5323,7 +5316,7 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         Some(if has_dll {
             t!("Uygulamaların dosya açma, kaydetme ve klasör seçme pencereleri rustyfiles ile açılır. Pencereye kendi seçeneklerini ekleyen uygulamalarda Windows'un penceresi açılır. Açık uygulamalarda, yeniden başlatınca geçerli olur.")
         } else {
-            t!("rustyfiles_dialog.dll bulunamadı: rustyfiles'ı kurulum betiğiyle kurun.")
+            t!("Dosya seçici bileşeni bulunamadı. Path kurulumunu yeniden çalıştırın.")
         }),
         switch("dlg", p, dialogs_on, move |window, _| {
             if !has_dll && !dialogs_on {
@@ -5343,7 +5336,7 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     out.push(card(
         p,
         L::Sparkles,
-        t!("Aç / Kaydet penceresinde de HyperGlass"),
+        t!("Aç / Kaydet penceresinde ana pencere malzemesi"),
         Some(t!("Kapalıyken pencere mattır: arkasındaki program görünmez, yazılar okunaklı kalır. Açıkken ana pencerenin malzemesi kullanılır.")),
         sw("picker-glass", p, s.picker_see_through, |s, v| s.picker_see_through = v),
     ));
@@ -5479,13 +5472,13 @@ fn open_url(url: &'static str) {
 pub(crate) const STORE_PAGE: &str = "ms-windows-store://pdp/?ProductId=9N240DPGLG00";
 
 fn about(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
-    const VERSION_LABEL: &str = "Path 0.3.3 Preview";
+    const VERSION_LABEL: &str = "Path 0.3.4 Preview";
     let pp = *p;
     vec![
         v_flex().px_1().py_2().gap_2()
             .child(div().text_2xl().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child("Path"))
             .child(h_flex().gap_3().items_center()
-                .child(div().text_sm().text_color(p.text_secondary).child("native. · 0.3.3 Preview"))
+                .child(div().text_sm().text_color(p.text_secondary).child("native. · 0.3.4 Preview"))
                 .child(button("copy-ver", p, t!("Kopyala"), |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(VERSION_LABEL.to_owned())))))
             .into_any_element(),
         section(p, t!("Yardım ve destek")),

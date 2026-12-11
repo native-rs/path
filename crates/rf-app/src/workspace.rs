@@ -1592,7 +1592,7 @@ impl Workspace {
         pk.filter_ix.set(ix);
         let patterns = pk.patterns();
         // Save: the name's extension follows the chosen type, as in Windows' own dialog (issue 424)
-        if pk.req.mode == rustyfiles_dialog::proto::Mode::Save {
+        if pk.req.mode == path_dialog::proto::Mode::Save {
             let typed = pk.name.read(cx).value().to_string();
             if let Some(name) = crate::picker::renamed_for_type(&typed, &before, &patterns) {
                 pk.name.update(cx, |st, cx| st.set_value(name, window, cx));
@@ -6239,13 +6239,7 @@ impl Workspace {
             let frac = d.used_fraction();
             // (the bar can be switched off, discussion 830; the numbers then stand alone under the name)
             let bar = (d.total > 0 && (bars || space_numbers)).then(|| {
-                let line = div()
-                    .mt(px(5.))
-                    .h(px(2.))
-                    .w_full()
-                    .rounded_full()
-                    .bg(p.pressed)
-                    .child(div().h_full().rounded_full().bg(if frac > 0.9 { p.danger } else { p.accent }).w(relative(frac)));
+                let line = sidebar_drive_meter(frac, p).mt(px(5.));
                 if !space_numbers {
                     return line.into_any_element();
                 }
@@ -8606,7 +8600,7 @@ impl Render for Workspace {
                                         return;
                                     }
                                     let Some(s) = this.picker() else { return };
-                                    use rustyfiles_dialog::proto::Mode;
+                                    use path_dialog::proto::Mode;
                                     match (k.key.as_str(), s.req.mode) {
                                         ("s", Mode::Save | Mode::Folder) | ("o", Mode::Open | Mode::Folder) => {
                                             cx.stop_propagation();
@@ -9066,7 +9060,16 @@ mod pane_tests {
 }
 
 /// A drive's used and total space as the sidebar says it under the drive's bar: "238 GB / 500 GB".
-fn drive_space_text(total: u64, free: u64, free_of_total: bool) -> String {
+pub(crate) fn sidebar_drive_meter(used: f32, palette: &Palette) -> Div {
+    div()
+        .h(px(2.))
+        .w_full()
+        .rounded_full()
+        .bg(palette.pressed)
+        .child(div().h_full().rounded_full().bg(if used > 0.9 { palette.danger } else { palette.accent }).w(relative(used)))
+}
+
+pub(crate) fn drive_space_text(total: u64, free: u64, free_of_total: bool) -> String {
     if free_of_total {
         // (worded as Home's drive cards word it)
         return format!("{} {} / {}", rf_core::format::size(free), t!("boş"), rf_core::format::size(total));

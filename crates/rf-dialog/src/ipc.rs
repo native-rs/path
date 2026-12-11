@@ -169,14 +169,15 @@ fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
 /// own dialog instead).
 pub fn pick(req: &Request, owner: HWND) -> Option<Response> {
     static N: AtomicU32 = AtomicU32::new(0);
-    let name = format!(r"\\.\pipe\rustyfiles-pick-{}-{}-{}", unsafe { GetCurrentProcessId() }, N.fetch_add(1, Ordering::Relaxed), unguessable());
+    let prefix = crate::proto::PICK_PIPE_PREFIX;
+    let name = format!("{prefix}{}-{}-{}", unsafe { GetCurrentProcessId() }, N.fetch_add(1, Ordering::Relaxed), unguessable());
     // next to the DLL (a dev build), or where the sidecar file says (the registered copy)
     let dir = own_dir()?;
-    let exe = Some(dir.join("rustyfiles.exe"))
-        .filter(|p| p.exists())
-        .or_else(|| std::fs::read_to_string(dir.join("rustyfiles-exe.txt")).ok().map(|s| PathBuf::from(s.trim())).filter(|p| p.exists()));
+    let exe = std::fs::read_to_string(dir.join(crate::proto::PICKER_SIDECAR)).ok().map(|s| PathBuf::from(s.trim()))
+        .filter(|p| p.is_absolute() && p.is_file())
+        .or_else(|| Some(dir.join("Path.exe")).filter(|p| p.is_file()));
     let Some(exe) = exe else {
-        crate::log(&format!("pick: no rustyfiles.exe found from {}", dir.display()));
+        crate::log(&format!("pick: no Path.exe found from {}", dir.display()));
         return None;
     };
     unsafe {
@@ -210,7 +211,7 @@ pub fn pick(req: &Request, owner: HWND) -> Option<Response> {
             Err(e) if e.code() == ERROR_PIPE_CONNECTED.to_hresult() => {}
             Err(e) if e.code() == ERROR_IO_PENDING.to_hresult() => {
                 if !pump_until(event.0, Some(CONNECT_TIMEOUT)) {
-                    crate::log("pick: rustyfiles didn't connect");
+                    crate::log("pick: Path didn't connect");
                     // (the connect still holds `ov` on this stack, see `abandon`)
                     abandon(pipe.0, &ov);
                     return None;
@@ -224,7 +225,7 @@ pub fn pick(req: &Request, owner: HWND) -> Option<Response> {
         match client_image(pipe.0) {
             Some(img) if same_file(&img, &exe) => {}
             other => {
-                crate::log(&format!("pick: the pipe's other end is not rustyfiles ({:?}); Windows' dialog instead", other));
+                crate::log(&format!("pick: the pipe's other end is not Path ({:?}); Windows' dialog instead", other));
                 return None;
             }
         }

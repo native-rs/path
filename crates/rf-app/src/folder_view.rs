@@ -2334,11 +2334,9 @@ impl FolderView {
         self.selected.len() == 1 && self.selected.iter().all(|&i| self.entries.get(i as usize).is_some_and(|e| e.is_dir()))
     }
 
-    /// Settings › "rustyfiles' menu on Recent items" (issue 594): on Home, the recent item a click or a right click selected stands
-    /// for the selection, so that the menu's commands (open, delete, copy, cut, properties, Windows' own) act on it. (Not "only with
-    /// nothing selected": Home has no rows of its own, so a selection there is one left over from the folder before.)
+    /// The selected recent item participates in the same commands as a folder row.
     pub(crate) fn home_target(&self) -> Option<PathBuf> {
-        if !matches!(self.location(), Location::Home) || !crate::settings::home_recent_own_menu() {
+        if !matches!(self.location(), Location::Home) {
             return None;
         }
         self.home_selected.clone()
@@ -8559,21 +8557,23 @@ impl FolderView {
                 _ => None,
             }
         };
-        // Pinned folders and recent files: a real `desktop.ini` icon (and every .exe/.lnk) keeps the shell's own picture.
-        // With no pack chosen Home keeps its Lucide icons, as on main.
-        let item_icon = |cx: &mut Context<Self>, path: &std::path::Path, names: &[&'static str], cat: crate::icons::Category, ext: &str, is_dir: bool, size: f32| -> Option<Arc<RenderImage>> {
-            if !freedesktop || pack.is_empty() {
-                return None;
-            }
+        // Keep Home's file pictures in the same native cache as folder listings.
+        let item_icon = |cx: &mut Context<Self>, path: &std::path::Path, names: &[&'static str], ext: &str, is_dir: bool, size: f32| -> Option<Arc<RenderImage>> {
             let px = (size as u32).max(crate::image_cache::ICON_PX);
             let own = matches!(ext.to_ascii_lowercase().as_str(), "exe" | "lnk");
             let kind = if is_dir { rf_core::EntryKind::Dir } else { rf_core::EntryKind::File };
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            let entry = rf_core::Entry::new(&name, kind, 0, 0, 0, if is_dir { 0x10 | 0x1 } else { 0x20 });
             let dir = path.parent().unwrap_or_else(|| std::path::Path::new(""));
-            let names: Vec<&'static str> = if own { Vec::new() } else { names.to_vec() };
-            let _ = cat;
-            match self.images.update(cx, |c, cx| c.themed_or_native_picture(dir, &entry, &names, px, true, cx)) {
+            if !freedesktop || pack.is_empty() {
+                let own_folder = is_dir && (!crate::icon_theme::special_folder_names(path).is_empty()
+                    || crate::image_cache::folder_icon_given(path));
+                let attrs = if is_dir { 0x10 | u32::from(own_folder) } else { 0x20 };
+                let entry = rf_core::Entry::new(&name, kind, 0, 0, 0, attrs);
+                return self.images.update(cx, |c, cx| c.icon_sized(dir, &entry, px, cx));
+            }
+            let entry = rf_core::Entry::new(&name, kind, 0, 0, 0, if is_dir { 0x10 | 0x1 } else { 0x20 });
+            let names: &[&'static str] = if own { &[] } else { names };
+            match self.images.update(cx, |c, cx| c.themed_or_native_picture(dir, &entry, names, px, true, cx)) {
                 crate::image_cache::PackPicture::Ready(im) => Some(im),
                 _ => None,
             }
@@ -8610,7 +8610,7 @@ impl FolderView {
             };
             let mut names = crate::icon_theme::special_folder_names(&f.path).to_vec();
             names.extend_from_slice(crate::icon_theme::FOLDER_NAMES);
-            let picture = item_icon(cx, &f.path, &names, Category::Folder, "", true, 28.);
+            let picture = if freedesktop || !windows_file_explorer_theme { item_icon(cx, &f.path, &names, "", true, 28.) } else { None };
             pinned_grid = pinned_grid.child(
                 crate::path_controls::button(
                     h_flex().id(("pin", i)).role(Role::Button).aria_label(labels[i].clone())
@@ -8861,7 +8861,7 @@ impl FolderView {
             } else {
                 crate::icon_theme::image_names(cat, ext)
             };
-            let picture = item_icon(cx, &r.target, &names, cat, ext, is_dir, 16.);
+            let picture = item_icon(cx, &r.target, &names, ext, is_dir, 16.);
             let use_win = windows_icons.applies(is_dir);
             // Settings › "Windows' icons while pictures load": Windows' own icon for the item's type, as the lists show, instead of ours
             let picture = match (picture, use_win, r.target.parent()) {
@@ -8927,31 +8927,14 @@ impl FolderView {
                             crate::ops::drag_paths_out(vec![path]);
                         }
                     }))
-                    // a right click: the item selected and Windows' menu for it (copy, delete, Open with, Properties…), issue 440
+                    // Select the item first, then use the same commands as a folder row.
                     .on_mouse_down(MouseButton::Right, {
                         let target = target.clone();
                         cx.listener(move |this, _: &MouseDownEvent, window, cx| {
                             cx.stop_propagation();
                             this.home_selected = Some(target.clone());
                             cx.notify();
-                            // Settings › "rustyfiles' menu on Recent items" (issue 594): its own menu, as on any item of a folder
-                            if crate::settings::home_recent_own_menu() {
-                                this.show_context_menu(false, window, cx);
-                                return;
-                            }
-                            let path = target.clone();
-                            let shift = unsafe {
-                                windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(windows::Win32::UI::Input::KeyboardAndMouse::VK_SHIFT.0 as i32) < 0
-                            };
-                            rf_win::sta::run(move |owner| {
-                                let mut pt = windows::Win32::Foundation::POINT::default();
-                                unsafe {
-                                    let _ = windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt);
-                                }
-                                if let Err(e) = rf_win::ctxmenu::show_for_one(owner, &path, (pt.x, pt.y), shift, &[]) {
-                                    log::warn!("recent item menu: {e:#}");
-                                }
-                            });
+                            this.show_context_menu(false, window, cx);
                         })
                     })
                     .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
@@ -10062,7 +10045,9 @@ impl Render for FolderView {
                 }
             }))
             .on_action(cx.listener(|this, _: &RenameItem, window, cx| {
-                if this.selected.len() > 1 {
+                if this.home_target().is_some() {
+                    this.rename_selection(window, cx);
+                } else if this.selected.len() > 1 {
                     // in place, when the setting says so and it can be (issue 435); the bulk rename window otherwise
                     let in_place = cx.global::<crate::settings::Settings>().rename_several_in_place;
                     if !(in_place && this.renaming.is_none() && this.begin_multi_rename(window, cx)) {
@@ -10098,7 +10083,7 @@ impl Render for FolderView {
                 }
             }))
             .on_action(cx.listener(|this, _: &ShowContextMenu, window, cx| {
-                let bg = this.selected.is_empty();
+                let bg = this.selection_paths().is_empty();
                 this.show_context_menu(bg, window, cx)
             }))
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
