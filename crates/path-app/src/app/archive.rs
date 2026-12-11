@@ -11,6 +11,34 @@ use std::{
     },
 };
 use windows::{Win32::Storage::FileSystem::MoveFileW, core::PCWSTR};
+use zeroize::{Zeroize, Zeroizing};
+
+pub(super) type ArchivePassword = Arc<Zeroizing<String>>;
+
+#[derive(Debug)]
+pub(super) enum ArchiveError {
+    Password(PasswordError),
+    Message(String),
+}
+
+pub(super) enum ArchiveAction {
+    Read,
+    Extract(Vec<String>),
+}
+
+pub(super) struct PasswordPrompt {
+    pub action: ArchiveAction,
+    pub error: PasswordError,
+}
+
+impl PasswordPrompt {
+    pub fn message(&self) -> &'static str {
+        match self.error {
+            PasswordError::Required => "Введите пароль архива",
+            PasswordError::Wrong => "Неверный пароль архива",
+        }
+    }
+}
 
 pub(super) struct ArchiveItem {
     pub name: String,
@@ -80,6 +108,8 @@ pub(super) struct ArchiveView {
     pub folder: String,
     pub index: Option<ArchiveIndex>,
     pub error: Option<String>,
+    pub password: Option<ArchivePassword>,
+    pub prompt: Option<PasswordPrompt>,
     pub extraction: Option<Arc<AtomicBool>>,
     pub open_id: Arc<()>,
     pub selection: Selection,
@@ -93,6 +123,8 @@ impl ArchiveView {
             folder: String::new(),
             index: None,
             error: None,
+            password: None,
+            prompt: None,
             extraction: None,
             open_id: Arc::new(()),
             selection: Selection::default(),
@@ -199,63 +231,83 @@ pub(super) fn known_extension(path: &Path) -> bool {
         })
 }
 
-pub(super) fn list_archive(path: &Path) -> Result<ArchiveIndex, String> {
-    path_archive::list(path)
-        .map(ArchiveIndex::new)
-        .map_err(|error| {
-            if error.downcast_ref::<PasswordError>().is_some() {
-                "Для просмотра этого архива нужен пароль".into()
-            } else {
-                "Не удалось прочитать архив".into()
-            }
-        })
+pub(super) fn list_archive(
+    path: &Path,
+    password: Option<&str>,
+) -> Result<ArchiveIndex, ArchiveError> {
+    let mut opts = Options {
+        password: password.map(str::to_owned),
+        ..Default::default()
+    };
+    let result = path_archive::list_with(path, &opts);
+    opts.password.zeroize();
+    result.map(ArchiveIndex::new).map_err(|error| {
+        if let Some(password_error) = error.downcast_ref::<PasswordError>() {
+            ArchiveError::Password(*password_error)
+        } else {
+            ArchiveError::Message("Не удалось прочитать архив".into())
+        }
+    })
 }
 
 pub(super) fn extract_archive(
     path: &Path,
     destination: &Path,
     selected: &[String],
+    password: Option<&str>,
     cancel: &AtomicBool,
-) -> Result<PathBuf, String> {
+) -> Result<PathBuf, ArchiveError> {
     if cancel.load(Ordering::Relaxed) {
-        return Err("Распаковка отменена".into());
+        return Err(ArchiveError::Message("Распаковка отменена".into()));
     }
-    let destination = std::fs::canonicalize(destination)
-        .map_err(|error| format!("Папка для распаковки недоступна ({error})"))?;
+    let destination = std::fs::canonicalize(destination).map_err(|error| {
+        ArchiveError::Message(format!("Папка для распаковки недоступна ({error})"))
+    })?;
     let staging = tempfile::Builder::new()
         .prefix(".path-unpack-")
         .tempdir_in(&destination)
-        .map_err(|error| format!("Не удалось создать папку для распаковки ({error})"))?;
-    let opts = Options {
+        .map_err(|error| {
+            ArchiveError::Message(format!("Не удалось создать папку для распаковки ({error})"))
+        })?;
+    let mut opts = Options {
         only: selected.to_vec(),
         exact_selection: true,
+        password: password.map(str::to_owned),
         ..Options::default()
     };
     let result = path_archive::extract_with(path, staging.path(), &opts, &mut |_| {}, &|| {
         cancel.load(Ordering::Relaxed)
     });
-    let stats = result.map_err(|error| -> String {
+    opts.password.zeroize();
+    let stats = result.map_err(|error| {
         if error.downcast_ref::<path_archive::Cancelled>().is_some() {
-            "Распаковка отменена".into()
-        } else if error.downcast_ref::<PasswordError>().is_some() {
-            "Для распаковки этого архива нужен пароль".into()
+            ArchiveError::Message("Распаковка отменена".into())
+        } else if let Some(password_error) = error.downcast_ref::<PasswordError>() {
+            ArchiveError::Password(*password_error)
         } else {
-            "Не удалось распаковать архив. Проверьте формат и свободное место.".into()
+            ArchiveError::Message(
+                "Не удалось распаковать архив. Проверьте формат и свободное место.".into(),
+            )
         }
     })?;
     if cancel.load(Ordering::Relaxed) {
-        return Err("Распаковка отменена".into());
+        return Err(ArchiveError::Message("Распаковка отменена".into()));
     }
     if !selected.is_empty() && stats.files == 0 && stats.dirs == 0 {
-        return Err("В архиве нет выбранных файлов и папок, доступных для распаковки".into());
+        return Err(ArchiveError::Message(
+            "В архиве нет выбранных файлов и папок, доступных для распаковки".into(),
+        ));
     }
 
     let target = path_archive::named_dir(path, &destination);
     let from = wide(staging.path());
     let to = wide(&target);
     // Publish the completed directory without replacing a destination created during extraction.
-    unsafe { MoveFileW(PCWSTR(from.as_ptr()), PCWSTR(to.as_ptr())) }
-        .map_err(|error| format!("Не удалось сохранить распакованные файлы ({error})"))?;
+    unsafe { MoveFileW(PCWSTR(from.as_ptr()), PCWSTR(to.as_ptr())) }.map_err(|error| {
+        ArchiveError::Message(format!(
+            "Не удалось сохранить распакованные файлы ({error})"
+        ))
+    })?;
     let _ = staging.keep();
     Ok(target)
 }
@@ -308,7 +360,7 @@ mod tests {
 
         let selected = vec!["Проект/Материалы".into(), "Проект/Прочти.txt".into()];
         let cancelled = AtomicBool::new(true);
-        assert!(extract_archive(&archive, &destination, &selected, &cancelled).is_err());
+        assert!(extract_archive(&archive, &destination, &selected, None, &cancelled).is_err());
         assert_eq!(std::fs::read_dir(&destination).unwrap().count(), 1);
         cancelled.store(false, Ordering::Relaxed);
         assert!(
@@ -316,12 +368,13 @@ mod tests {
                 &archive,
                 &destination,
                 &["Устаревший путь.txt".into()],
+                None,
                 &cancelled
             )
             .is_err()
         );
         assert_eq!(std::fs::read_dir(&destination).unwrap().count(), 1);
-        let result = extract_archive(&archive, &destination, &selected, &cancelled).unwrap();
+        let result = extract_archive(&archive, &destination, &selected, None, &cancelled).unwrap();
         assert_eq!(
             std::fs::read_to_string(result.join("Проект/Материалы/Смета.txt")).unwrap(),
             "смета"
@@ -336,5 +389,66 @@ mod tests {
             "сохранить"
         );
         assert_eq!(std::fs::read_dir(&destination).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn protects_archive_contents_until_the_correct_password_is_supplied() {
+        let scratch = tempfile::tempdir().unwrap();
+        let document = scratch.path().join("Заметки.txt");
+        std::fs::write(&document, b"encrypted fixture").unwrap();
+        let destination = scratch.path().join("out");
+        std::fs::create_dir(&destination).unwrap();
+        let password = " тестовый пароль ";
+        let cancel = AtomicBool::new(false);
+        for format in [path_archive::Format::Zip, path_archive::Format::SevenZ] {
+            let archive = scratch
+                .path()
+                .join(format!("secret.{}", format.extension()));
+            let opts = path_archive::CompressOptions {
+                password: Some(password.into()),
+                ..Default::default()
+            };
+            path_archive::compress_with(
+                std::slice::from_ref(&document),
+                &archive,
+                format,
+                1,
+                &opts,
+                &mut |_| {},
+                &|| false,
+            )
+            .unwrap();
+            if format == path_archive::Format::SevenZ {
+                assert!(matches!(
+                    list_archive(&archive, None),
+                    Err(ArchiveError::Password(_))
+                ));
+            } else {
+                assert_eq!(list_archive(&archive, None).unwrap().children("").len(), 1);
+            }
+            assert!(matches!(
+                extract_archive(&archive, &destination, &[], None, &cancel),
+                Err(ArchiveError::Password(_))
+            ));
+            assert!(matches!(
+                extract_archive(&archive, &destination, &[], Some("wrong"), &cancel),
+                Err(ArchiveError::Password(_))
+            ));
+            assert!(!destination.join("secret").exists());
+            assert_eq!(
+                list_archive(&archive, Some(password))
+                    .unwrap()
+                    .children("")
+                    .len(),
+                1
+            );
+            let result =
+                extract_archive(&archive, &destination, &[], Some(password), &cancel).unwrap();
+            assert_eq!(
+                std::fs::read(result.join("Заметки.txt")).unwrap(),
+                b"encrypted fixture"
+            );
+            std::fs::rename(result, destination.join(format.extension())).unwrap();
+        }
     }
 }

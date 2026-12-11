@@ -8,7 +8,7 @@ mod selection;
 mod view;
 
 use crate::{file_ops, folder_launch, preview, shell_icons::ShellIcons, update};
-use archive::ArchiveView;
+use archive::{ArchiveAction, ArchiveError, ArchivePassword, ArchiveView, PasswordPrompt};
 use gpui::{prelude::*, *};
 use input::{InputEvent, InputState};
 use layout::FileView;
@@ -277,6 +277,7 @@ pub struct PathWindow {
     address: Entity<InputState>,
     query: Entity<InputState>,
     edit: Entity<InputState>,
+    archive_password: Entity<InputState>,
     editor: Option<Editor>,
     editing_address: bool,
     rows_focus: FocusHandle,
@@ -338,6 +339,7 @@ impl PathWindow {
         let address = cx.new(|cx| InputState::new("Путь к папке", cx));
         let query = cx.new(|cx| InputState::new("Фильтр в папке", cx));
         let edit = cx.new(|cx| InputState::new("", cx));
+        let archive_password = cx.new(InputState::password);
         let (shell_icons, icon_results) = ShellIcons::new();
         cx.spawn(async move |entity, cx| {
             while let Ok(response) = icon_results.recv().await {
@@ -393,6 +395,11 @@ impl PathWindow {
                     }
                 },
             ),
+            cx.subscribe_in(&archive_password, window, |this, _, event, window, cx| {
+                if matches!(event, InputEvent::Submit) {
+                    this.submit_archive_password(window, cx);
+                }
+            }),
             cx.observe_window_appearance(window, |this, window, cx| {
                 this.theme = NativeTheme::new(window_scheme(window));
                 cx.set_global(this.theme);
@@ -434,6 +441,7 @@ impl PathWindow {
             address,
             query,
             edit,
+            archive_password,
             editor: None,
             editing_address: false,
             rows_focus: cx.focus_handle(),
@@ -557,6 +565,7 @@ impl PathWindow {
         self.query
             .update(cx, |state, cx| state.set_value(query, window, cx));
         window.focus(&self.rows_focus, cx);
+        self.focus_archive_password(window, cx);
         self.update_preview(cx);
     }
 
@@ -824,7 +833,7 @@ impl PathWindow {
         if entry.is_dir() {
             self.go(path, window, cx);
         } else if archive::known_extension(&path) {
-            self.open_archive(path, cx);
+            self.open_archive(path, window, cx);
         } else {
             let task = cx.background_spawn(async move { shell_open(&path) });
             cx.spawn(async move |entity, cx| {
@@ -840,19 +849,40 @@ impl PathWindow {
         }
     }
 
-    fn open_archive(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+    fn open_archive(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let side = self.panes.active_side();
-        let view = ArchiveView::new(path.clone());
-        let id = view.open_id.clone();
         let pane = self.panes.active_mut();
         pane.status = None;
-        pane.archive = Some(view);
+        pane.archive = Some(ArchiveView::new(path));
         self.context_menu = None;
         self.compact_preview_open = false;
-        let task = cx.background_spawn(async move { archive::list_archive(&path) });
-        cx.spawn(async move |entity, cx| {
+        self.read_archive(side, None, window, cx);
+    }
+
+    fn read_archive(
+        &mut self,
+        side: PaneSide,
+        password: Option<ArchivePassword>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(view) = self
+            .panes
+            .get_mut(side)
+            .and_then(|pane| pane.archive.as_mut())
+        else {
+            return;
+        };
+        let path = view.path.clone();
+        let id = view.open_id.clone();
+        view.error = None;
+        let worker_password = password.clone();
+        let task = cx.background_spawn(async move {
+            archive::list_archive(&path, worker_password.as_ref().map(|p| p.as_str()))
+        });
+        cx.spawn_in(window, async move |entity, cx| {
             let result = task.await;
-            let _ = entity.update(cx, |this, cx| {
+            let _ = entity.update_in(cx, |this, window, cx| {
                 if let Some(view) = this
                     .panes
                     .get_mut(side)
@@ -860,8 +890,21 @@ impl PathWindow {
                     && Arc::ptr_eq(&view.open_id, &id)
                 {
                     match result {
-                        Ok(index) => view.index = Some(index),
-                        Err(error) => view.error = Some(error),
+                        Ok(index) => {
+                            view.index = Some(index);
+                            view.password = password;
+                        }
+                        Err(ArchiveError::Message(error)) => view.error = Some(error),
+                        Err(ArchiveError::Password(error)) => {
+                            view.password = None;
+                            view.prompt = Some(PasswordPrompt {
+                                action: ArchiveAction::Read,
+                                error,
+                            });
+                            if this.panes.active_side() == side {
+                                this.focus_archive_password(window, cx);
+                            }
+                        }
                     }
                     cx.notify();
                 }
@@ -888,20 +931,19 @@ impl PathWindow {
             pane.archive = None;
             self.activate_pane(side, window, cx);
             window.focus(&self.rows_focus, cx);
+            self.focus_archive_password(window, cx);
             cx.notify();
         }
     }
 
-    fn unpack_archive(&mut self, side: PaneSide, only_selected: bool, cx: &mut Context<Self>) {
-        let Some(pane) = self.panes.get_mut(side) else {
-            return;
-        };
-        let destination = pane.path().to_owned();
-        let Some(view) = pane
-            .archive
-            .as_mut()
-            .filter(|view| view.extraction.is_none())
-        else {
+    fn unpack_archive(
+        &mut self,
+        side: PaneSide,
+        only_selected: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(view) = self.panes.get(side).and_then(|pane| pane.archive.as_ref()) else {
             return;
         };
         let selected = if only_selected {
@@ -913,6 +955,26 @@ impl PathWindow {
         } else {
             Vec::new()
         };
+        self.extract_archive_selection(side, selected, view.password.clone(), window, cx);
+    }
+
+    fn extract_archive_selection(
+        &mut self,
+        side: PaneSide,
+        selected: Vec<String>,
+        password: Option<ArchivePassword>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(pane) = self.panes.get_mut(side) else {
+            return;
+        };
+        let destination = pane.path().to_owned();
+        let Some(view) = pane.archive.as_mut().filter(|view| {
+            view.index.is_some() && view.extraction.is_none() && view.prompt.is_none()
+        }) else {
+            return;
+        };
         let cancel = Arc::new(AtomicBool::new(false));
         view.extraction = Some(cancel.clone());
         view.error = None;
@@ -920,13 +982,24 @@ impl PathWindow {
         let path = view.path.clone();
         let open_id = view.open_id.clone();
         let worker_destination = destination.clone();
+        let worker_password = password.clone();
+        let worker_selected = selected.clone();
         let task = cx.background_spawn(async move {
-            archive::extract_archive(&path, &worker_destination, &selected, &cancel)
+            archive::extract_archive(
+                &path,
+                &worker_destination,
+                &worker_selected,
+                worker_password.as_ref().map(|p| p.as_str()),
+                &cancel,
+            )
         });
-        cx.spawn(async move |entity, cx| {
+        cx.spawn_in(window, async move |entity, cx| {
             let result = task.await;
-            let _ = entity.update(cx, |this, cx| {
-                this.refresh_folder(&destination, cx);
+            let _ = entity.update_in(cx, |this, window, cx| {
+                if result.is_ok() {
+                    this.refresh_folder(&destination, cx);
+                }
+                let active = this.panes.active_side() == side;
                 if let Some(pane) = this.panes.get_mut(side) {
                     if let Some(view) = pane
                         .archive
@@ -936,10 +1009,21 @@ impl PathWindow {
                         view.extraction = None;
                         match result {
                             Ok(target) => {
+                                view.password = password;
                                 pane.status =
                                     Some(format!("Файлы распакованы в «{}»", title(&target)));
                             }
-                            Err(error) => view.error = Some(error),
+                            Err(ArchiveError::Message(error)) => view.error = Some(error),
+                            Err(ArchiveError::Password(error)) => {
+                                view.password = None;
+                                view.prompt = Some(PasswordPrompt {
+                                    action: ArchiveAction::Extract(selected),
+                                    error,
+                                });
+                                if active {
+                                    this.focus_archive_password(window, cx);
+                                }
+                            }
                         }
                     }
                 }
@@ -948,6 +1032,68 @@ impl PathWindow {
         })
         .detach();
         cx.notify();
+    }
+
+    fn focus_archive_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let show = self
+            .panes
+            .active()
+            .archive
+            .as_ref()
+            .is_some_and(|view| view.prompt.is_some());
+        self.archive_password.update(cx, |input, cx| {
+            input.set_value("", window, cx);
+            if show {
+                input.focus(window, cx);
+            }
+        });
+    }
+
+    fn submit_archive_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let value = self
+            .archive_password
+            .update(cx, |input, cx| input.take_password(window, cx));
+        if value.is_empty() {
+            return;
+        }
+        let side = self.panes.active_side();
+        let Some(prompt) = self
+            .panes
+            .active_mut()
+            .archive
+            .as_mut()
+            .and_then(|view| view.prompt.take())
+        else {
+            return;
+        };
+        window.focus(&self.rows_focus, cx);
+        let password = Some(Arc::new(value));
+        match prompt.action {
+            ArchiveAction::Read => self.read_archive(side, password, window, cx),
+            ArchiveAction::Extract(selected) => {
+                self.extract_archive_selection(side, selected, password, window, cx)
+            }
+        }
+    }
+
+    fn dismiss_archive_password(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(prompt) = self
+            .panes
+            .active_mut()
+            .archive
+            .as_mut()
+            .and_then(|view| view.prompt.take())
+        else {
+            return false;
+        };
+        if matches!(prompt.action, ArchiveAction::Read) {
+            self.close_archive(self.panes.active_side(), window, cx);
+        } else {
+            self.focus_archive_password(window, cx);
+            window.focus(&self.rows_focus, cx);
+            cx.notify();
+        }
+        true
     }
 
     fn selected_paths(&self) -> Vec<PathBuf> {

@@ -265,6 +265,9 @@ impl Render for PathWindow {
                     return;
                 }
                 if this.panes.active().archive.is_some() {
+                    if this.dismiss_archive_password(window, cx) {
+                        return;
+                    }
                     if let Some(archive) = this.panes.active_mut().archive.as_mut()
                         && archive.selection.len() > 0
                     {
@@ -1470,12 +1473,16 @@ impl PathWindow {
         let items = archive.children();
         let selected = archive.selection.len();
         let only_selected = selected > 0;
+        let asking_password = archive.prompt.is_some();
+        let active = side == self.panes.active_side();
         let message = archive
             .error
             .as_deref()
             .or(pane.status.as_deref())
             .unwrap_or_else(|| {
-                if archive.extraction.is_some() {
+                if asking_password {
+                    ""
+                } else if archive.extraction.is_some() {
                     "Распаковываем архив…"
                 } else if archive.index.is_none() {
                     "Читаем архив…"
@@ -1498,7 +1505,7 @@ impl PathWindow {
                     .flex_col()
                     .flex_1()
                     .min_h_0()
-                    .when(side == self.panes.active_side(), |body| {
+                    .when(active, |body| {
                         body.track_focus(&self.rows_focus)
                             .key_context("PathArchive")
                     })
@@ -1570,7 +1577,9 @@ impl PathWindow {
                                 )
                             })
                             .when(
-                                archive.extraction.is_none() && archive.index.is_some(),
+                                !asking_password
+                                    && archive.extraction.is_none()
+                                    && archive.index.is_some(),
                                 |header| {
                                     header.child(
                                         button(theme, "archive-unpack")
@@ -1579,15 +1588,26 @@ impl PathWindow {
                                             } else {
                                                 "Распаковать всё"
                                             })
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.unpack_archive(side, only_selected, cx);
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.activate_pane(side, window, cx);
+                                                this.unpack_archive(
+                                                    side,
+                                                    only_selected,
+                                                    window,
+                                                    cx,
+                                                );
                                             })),
                                     )
                                 },
                             ),
                     )
-                    .when(items.is_empty(), |body| body.child(div().flex_1()))
-                    .when(!items.is_empty(), |body| {
+                    .when_some(archive.prompt.as_ref(), |body, prompt| {
+                        body.child(self.archive_password_form(prompt, active, side, cx))
+                    })
+                    .when(!asking_password && items.is_empty(), |body| {
+                        body.child(div().flex_1())
+                    })
+                    .when(!asking_password && !items.is_empty(), |body| {
                         body.child(
                             uniform_list(
                                 (
@@ -1612,6 +1632,76 @@ impl PathWindow {
                             format!("Элементов {}", items.len())
                         },
                     )),
+            )
+    }
+
+    fn archive_password_form(
+        &self,
+        prompt: &PasswordPrompt,
+        active: bool,
+        side: PaneSide,
+        cx: &Context<Self>,
+    ) -> Div {
+        let theme = self.theme;
+        div()
+            .flex()
+            .flex_1()
+            .items_center()
+            .justify_center()
+            .px_3()
+            .child(
+                div()
+                    .w_full()
+                    .max_w(px(344.))
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(prompt.message()),
+                    )
+                    .when(active, |form| {
+                        form.child(
+                            div()
+                                .h(px(36.))
+                                .rounded(px(7.))
+                                .border_1()
+                                .border_color(gpui_rgb(theme.tokens.colors.focus))
+                                .bg(gpui_rgb(theme.tokens.colors.canvas))
+                                .child(self.archive_password.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .justify_end()
+                                .gap_1()
+                                .child(
+                                    button(theme, "archive-password-cancel")
+                                        .child("Отмена")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.dismiss_archive_password(window, cx);
+                                        })),
+                                )
+                                .child(
+                                    button(theme, "archive-password-submit")
+                                        .bg(gpui_rgb(theme.tokens.colors.selected))
+                                        .child("Продолжить")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.submit_archive_password(window, cx);
+                                        })),
+                                ),
+                        )
+                    })
+                    .when(!active, |form| {
+                        form.child(
+                            button(theme, "activate-archive-password")
+                                .child("Ввести пароль")
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.activate_pane(side, window, cx);
+                                })),
+                        )
+                    }),
             )
     }
 

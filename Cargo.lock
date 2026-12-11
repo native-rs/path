@@ -3718,6 +3718,7 @@ dependencies = [
  "ureq",
  "windows 0.62.2",
  "windows-registry",
+ "zeroize",
 ]
 
 [[package]]
