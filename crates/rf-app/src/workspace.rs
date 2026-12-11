@@ -3940,8 +3940,7 @@ impl Workspace {
         crate::fluent_menu::show_context(Menu { quick: Vec::new(), items }, window.mouse_position(), window, cx);
     }
 
-    /// Right-click on the sidebar's Recycle Bin (discussion 1257): open it, bring the last deleted item back, or empty it, without
-    /// opening it first. Both run on a background thread; emptying is asked by Windows, as from the bin's own button.
+    /// The sidebar bin menu can restore the last item, empty the bin, or open its settings in Path.
     fn recycle_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         use crate::fluent_menu::{Item, Menu, MenuIcon};
         let me = cx.entity().downgrade();
@@ -3998,6 +3997,15 @@ impl Workspace {
                     let _ = cx.update(|cx| reload_bins(cx));
                 })
                 .detach();
+            }),
+            Item::Separator,
+            Item::action(t!("Özellikler"), MenuIcon::Lucide(L::Info), move |window, cx| {
+                let _ = me.update(cx, |ws, cx| {
+                    ws.navigate(Location::RecycleBin, window, cx);
+                    ws.active_view().update(cx, |view, cx| {
+                        view.bin_view(cx).update(cx, |bin, cx| bin.open_settings(window, cx));
+                    });
+                });
             }),
         ];
         crate::fluent_menu::show_context(Menu { quick: Vec::new(), items }, window.mouse_position(), window, cx);

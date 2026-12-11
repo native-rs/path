@@ -19,7 +19,7 @@ use gpui_kit::*;
 use rf_core::format;
 use rf_win::recycle::RecycleItem;
 
-use crate::actions::{CutItems, DeleteItems, DeletePermanently, InvertSelection, SelectAll};
+use crate::actions::{CutItems, DeleteItems, DeletePermanently, InvertSelection, Properties, SelectAll};
 use crate::fluent_menu::{self, Item, Menu, MenuIcon};
 use crate::image_cache::ImageCache;
 use crate::recycle_settings_view::{BinDialogEvent, BinSettingsDialog, Store};
@@ -421,6 +421,12 @@ impl RecycleView {
         cx.notify();
     }
 
+    pub(crate) fn properties(&self, cx: &mut App) {
+        let items = rf_core::recycle_bin::command_targets(&self.order, &self.selected).into_iter()
+            .filter_map(|i| self.items.get(i).cloned()).collect();
+        crate::properties_view::open_recycled(items, cx);
+    }
+
     /// Our menu: on a row, for the rows selected; on the background, the bin's own commands.
     fn context_menu(&mut self, row: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings.is_some() {
@@ -464,6 +470,12 @@ impl RecycleView {
                 .hint("Shift+Del")
                 .enabled(has_sel),
             );
+        }
+        if has_sel {
+            let me = me.clone();
+            items.push(Item::action(t!("Özellikler"), MenuIcon::Lucide(L::Info), move |_, cx| {
+                let _ = me.update(cx, |v, cx| v.properties(cx));
+            }).hint(crate::keymap_editor::menu_keys("Alt+Enter", cx)));
         }
         items.push(Item::Separator);
         items.push(Item::action(t!("Geri Dönüşüm Kutusu ayarları…"), MenuIcon::Lucide(L::Settings), move |window, cx| {
@@ -981,6 +993,7 @@ impl Render for RecycleView {
             }))
             // the folder list's own Delete / Shift+Delete bindings reach here first, because the view has the focus
             .on_action(cx.listener(|this, _: &DeleteItems, window, cx| this.delete_key(window, cx)))
+            .on_action(cx.listener(|this, _: &Properties, _, cx| this.properties(cx)))
             .on_action(cx.listener(|this, _: &CutItems, _, cx| this.cut_selected(cx)))
             .on_action(cx.listener(|this, _: &DeletePermanently, window, cx| this.delete_key(window, cx)))
             // Ctrl+A and "invert selection": every row that is shown (what the search box hides is left alone)

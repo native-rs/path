@@ -10010,6 +10010,14 @@ impl Render for FolderView {
                 }
             }))
             .on_action(cx.listener(|this, _: &Properties, _, cx| {
+                match this.location() {
+                    Location::Shell { .. } => return this.shell_properties(cx),
+                    Location::RecycleBin => {
+                        this.bin_view(cx).update(cx, |bin, cx| bin.properties(cx));
+                        return;
+                    }
+                    _ => {}
+                }
                 // Home: the tile a click selected (a drive, a pinned folder, a recent item) is what Alt+Enter is about, whatever
                 // Settings says about the recent items' menu (issue 1456: Alt+Enter on a selected drive did nothing)
                 if let Some(p) = this.home_selected.clone().filter(|_| matches!(this.location(), Location::Home) && this.selection_paths().is_empty()) {

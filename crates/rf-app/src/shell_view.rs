@@ -95,15 +95,31 @@ pub fn copy_items(cx: &mut gpui_kit::App, items: Vec<ShellChild>, cut: bool) {
 }
 
 impl crate::folder_view::FolderView {
+    fn shell_menu_selection(&self) -> Vec<ShellChild> {
+        let mut selected: Vec<u32> = self.selected.iter().copied().collect();
+        selected.sort_unstable();
+        selected.into_iter().filter_map(|i| self.shell_items.get(i as usize).cloned()).collect()
+    }
+
+    pub(crate) fn shell_properties(&self, cx: &mut gpui_kit::App) {
+        let location = self.location();
+        if let rf_core::history::Location::Shell { parsing, .. } = location {
+            crate::properties_view::open_shell(self.shell_menu_selection(), parsing.clone(), location.title(), self.images.clone(), cx);
+        }
+    }
+
     /// Right-click in a shell folder (a phone, Libraries…): the shell's own menu for the selected
     /// items, found by their parsing names (they have no path), or for the folder's background.
-    /// The shell carries out what is chosen (copy, delete on the device, properties…); the
+    /// Path shows Properties. The shell carries out the device's other commands; the
     /// listing is read again afterwards.
     pub fn show_shell_folder_menu(&mut self, background: bool, cx: &mut gpui_kit::Context<Self>) {
-        let rf_core::history::Location::Shell { parsing, .. } = self.location().clone() else { return };
-        let mut sel: Vec<u32> = self.selected.iter().copied().collect();
-        sel.sort_unstable();
-        let items: Vec<PathBuf> = if background { Vec::new() } else { sel.iter().filter_map(|&i| self.shell_items.get(i as usize)).map(|c| PathBuf::from(&c.parsing)).collect() };
+        let location = self.location().clone();
+        let rf_core::history::Location::Shell { parsing, .. } = &location else { return };
+        let folder_name = location.title();
+        let parsing = parsing.clone();
+        let folder_parsing = parsing.clone();
+        let selected = if background { Vec::new() } else { self.shell_menu_selection() };
+        let items: Vec<PathBuf> = selected.iter().map(|item| PathBuf::from(&item.parsing)).collect();
         let (tx, rx) = futures::channel::oneshot::channel();
         rf_win::sta::run(move |owner| {
             let mut pt = windows::Win32::Foundation::POINT::default();
@@ -120,8 +136,10 @@ impl crate::folder_view::FolderView {
         cx.spawn(async move |this, cx| {
             match rx.await {
                 Ok(Ok(rf_win::ctxmenu::MenuOutcome::Dismissed)) | Err(_) => {}
-                Ok(Ok(rf_win::ctxmenu::MenuOutcome::Properties(paths))) => {
-                    let _ = this.update(cx, |v, cx| crate::properties_view::open(paths, v.images.clone(), cx));
+                Ok(Ok(rf_win::ctxmenu::MenuOutcome::Properties(_))) => {
+                    let _ = this.update(cx, move |v, cx| {
+                        crate::properties_view::open_shell(selected, folder_parsing, folder_name, v.images.clone(), cx);
+                    });
                 }
                 Ok(Ok(_)) => {
                     // the device may have changed (a deletion, a new folder): list it again

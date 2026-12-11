@@ -35,6 +35,9 @@ use crate::select_box::{Choice, select_box};
 use crate::t;
 use crate::theme::{self, Palette};
 
+mod summary;
+pub(crate) use summary::{open_recycled, open_shell};
+
 const READONLY: u32 = 0x1;
 const HIDDEN: u32 = 0x2;
 const SYSTEM: u32 = 0x4;

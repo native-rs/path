@@ -12,7 +12,7 @@ use windows::Win32::UI::Shell::{
     IShellFolder, IShellItem, IShellItemArray, SHBindToObject, SHCreateItemFromIDList, SHCreateShellItemArrayFromShellItem, SHParseDisplayName, SVGIO_SELECTION, SVGIO_TYPE_MASK, _SVGIO,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreatePopupMenu, DestroyMenu, InsertMenuW, MF_BYPOSITION, MF_GRAYED, MF_SEPARATOR, MF_STRING, PostMessageW, SW_SHOWNORMAL, SetForegroundWindow, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+    CreatePopupMenu, DestroyMenu, GetMenuStringW, InsertMenuW, MF_BYCOMMAND, MF_BYPOSITION, MF_GRAYED, MF_SEPARATOR, MF_STRING, PostMessageW, SW_SHOWNORMAL, SetForegroundWindow, TPM_RETURNCMD, TPM_RIGHTBUTTON,
     TrackPopupMenuEx, WM_DRAWITEM, WM_INITMENUPOPUP, WM_MEASUREITEM, WM_MENUCHAR, WM_NULL,
 };
 use windows::core::{GUID, IUnknown, IUnknownImpl, Interface, PCSTR, PCWSTR, PSTR, implement};
@@ -27,7 +27,7 @@ pub enum MenuOutcome {
     Dismissed,
     /// User chose "Rename": the app should start inline rename.
     Rename,
-    /// The classic menu's Properties command for a file-system target.
+    /// Path presents the classic menu's Properties command for a file or shell item.
     Properties(Vec<PathBuf>),
     /// A shell verb ran (e.g. "delete", "copy", "properties", or a handler without a verb).
     Invoked(String),
@@ -622,7 +622,7 @@ pub fn invoke(owner: HWND, session: u64, id: u32, screen: (i32, i32)) -> anyhow:
     let Some(s) = take_session(session) else {
         anyhow::bail!("menu session expired");
     };
-    let r = invoke_offset(owner, &s.cm, s.dir.as_deref(), &s.items, id - 1, screen, false);
+    let r = invoke_offset(owner, &s.cm, s.dir.as_deref(), &s.items, id - 1, screen, None);
     drop(s);
     crate::extpin::pin_loaded();
     r
@@ -680,7 +680,7 @@ pub fn invoke_default(owner: HWND, target: &ShellTarget) -> anyhow::Result<()> {
         let r = if id == u32::MAX || id == 0 {
             Err(anyhow::anyhow!("the shell menu has no default command"))
         } else {
-            invoke_offset(owner, &cm, dir.as_deref(), &[], id - 1, (0, 0), false).map(|_| ())
+            invoke_offset(owner, &cm, dir.as_deref(), &[], id - 1, (0, 0), None).map(|_| ())
         };
         let _ = DestroyMenu(hmenu);
         crate::extpin::pin_loaded();
@@ -727,15 +727,18 @@ fn classic_properties_target(verb: &str, dir: Option<&Path>, items: &[PathBuf]) 
         return None;
     }
     if items.is_empty() {
-        return dir.filter(|p| p.is_absolute()).map(|p| vec![p.to_path_buf()]);
+        return dir.map(|p| vec![p.to_path_buf()]);
     }
-    items.iter().all(|p| p.is_absolute()).then(|| items.to_vec())
+    Some(items.to_vec())
 }
 
-fn invoke_offset(owner: HWND, cm: &IContextMenu, dir: Option<&Path>, items: &[PathBuf], offset: u32, (x, y): (i32, i32), classic: bool) -> anyhow::Result<MenuOutcome> {
+fn invoke_offset(owner: HWND, cm: &IContextMenu, dir: Option<&Path>, items: &[PathBuf], offset: u32, (x, y): (i32, i32), classic_caption: Option<&str>) -> anyhow::Result<MenuOutcome> {
     let verb = verb_of(cm, offset as usize);
-    if classic && let Some(paths) = classic_properties_target(&verb, dir, items) {
-        return Ok(MenuOutcome::Properties(paths));
+    if let Some(caption) = classic_caption {
+        let command = classic_command(&verb, caption);
+        if let Some(paths) = classic_properties_target(command, dir, items) {
+            return Ok(MenuOutcome::Properties(paths));
+        }
     }
     if verb.eq_ignore_ascii_case("rename") {
         return Ok(MenuOutcome::Rename);
@@ -1064,7 +1067,10 @@ fn run_menu(
         } else if id >= EXTRA_BASE {
             Ok(MenuOutcome::Custom(id - EXTRA_BASE))
         } else {
-            invoke_offset(owner, cm, dir, items, id - 1, (x, y), true)
+            let mut caption = [0u16; 256];
+            let n = GetMenuStringW(hmenu, id, Some(&mut caption), MF_BYCOMMAND).max(0) as usize;
+            let caption = String::from_utf16_lossy(&caption[..n]);
+            invoke_offset(owner, cm, dir, items, id - 1, (x, y), Some(&caption))
         };
         let _ = DestroyMenu(hmenu);
         // (submenus filled while it was open and the command itself may have loaded more)
@@ -1076,6 +1082,15 @@ fn run_menu(
 /// A menu row's words as people read them: no `&` accelerator mark, no `\t` shortcut, any letter case.
 pub fn plain_label(s: &str) -> String {
     s.split('\t').next().unwrap_or("").replace('&', "").trim().to_lowercase()
+}
+
+fn classic_command<'a>(verb: &'a str, caption: &str) -> &'a str {
+    // Older menu handlers sometimes only expose the visible name.
+    if verb.is_empty() && matches!(plain_label(caption).as_str(), "properties" | "свойства") {
+        "properties"
+    } else {
+        verb
+    }
 }
 
 /// The entries of `extra` that Windows' menu does not already have under the same words (`existing`, as [`plain_label`] gives
@@ -1185,15 +1200,27 @@ pub fn show_simple(owner: HWND, screen: (i32, i32), items: &[ExtraItem]) -> Opti
 #[cfg(test)]
 mod tests {
     #[test]
-    fn classic_properties_use_the_file_selection_or_folder_background() {
+    fn classic_properties_use_the_selection_or_folder_background() {
         let folder = Path::new(r"C:\Projects");
         let file = folder.join("Plan.txt");
         let virtual_item = PathBuf::from("::{virtual-item}");
         assert_eq!(classic_properties_target("Properties", Some(folder), &[file.clone()]), Some(vec![file.clone()]));
         assert_eq!(classic_properties_target("properties", Some(folder), &[]), Some(vec![folder.to_path_buf()]));
-        assert!(classic_properties_target("properties", Some(folder), &[file, virtual_item]).is_none());
+        assert_eq!(
+            classic_properties_target("properties", Some(folder), &[file.clone(), virtual_item.clone()]),
+            Some(vec![file, virtual_item.clone()])
+        );
+        assert_eq!(classic_properties_target("properties", Some(&virtual_item), &[]), Some(vec![virtual_item]));
         assert!(classic_properties_target("properties", None, &[]).is_none());
         assert!(classic_properties_target("open", Some(folder), &[]).is_none());
+    }
+
+    #[test]
+    fn classic_properties_recognize_localized_captions_when_the_verb_is_unavailable() {
+        assert_eq!(classic_command("", "&Свойства\tAlt+Enter"), "properties");
+        assert_eq!(classic_command("", "&Properties"), "properties");
+        assert_eq!(classic_command("open", "Свойства"), "open");
+        assert_eq!(classic_command("", "Дополнительные свойства"), "");
     }
 
     #[test]
