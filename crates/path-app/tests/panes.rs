@@ -1,8 +1,9 @@
 #[path = "../src/app/panes.rs"]
+#[expect(dead_code, reason = "The executable uses side labels and mutable lookup")]
 mod panes;
 
-use panes::{PaneSide, Panes, Tab};
-use std::path::PathBuf;
+use panes::{PaneSide, Panes, Tab, valid_transfer};
+use std::path::{Path, PathBuf};
 
 #[test]
 fn each_side_keeps_its_own_history_when_the_active_side_changes() {
@@ -32,4 +33,12 @@ fn closing_the_other_side_keeps_the_current_folder() {
     assert_eq!(panes.active_side(), PaneSide::Left);
     assert_eq!(panes.active().path(), right);
     assert!(panes.get(PaneSide::Right).is_none());
+}
+
+#[test]
+fn drag_rejects_the_source_and_descendants_and_accepts_a_peer_folder() {
+    let files = [PathBuf::from(r"C:\Projects\Path")];
+    assert!(!valid_transfer(&files, Path::new(r"c:\projects")));
+    assert!(!valid_transfer(&files, Path::new(r"c:\projects\path\target")));
+    assert!(valid_transfer(&files, Path::new(r"D:\Archive")));
 }
