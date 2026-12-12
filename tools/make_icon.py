@@ -1,77 +1,37 @@
-"""Builds crates/rf-app/assets/rustyfiles.ico (and rustyfiles.png) from the SVG logo.
+"""Build Path's Windows resources from the native-rs/design application SVG.
 
-Every icon size is rendered from vector (no downscaling): rustyfiles.svg for 32 px and up,
-rustyfiles-small.svg (no glow / rim light, larger bolt) for 16–24 px, which is what the
-taskbar and Explorer show. Rendering uses headless Chrome or Edge (transparent background);
-packing uses Pillow. Usage: python tools/make_icon.py
+Run with Python, Pillow and PyMuPDF. assets/path.svg comes from
+https://github.com/native-rs/design/blob/4526aedc4c9da1eddc0073969e30737147d6f9d1/export_apps.py
+The dark window variant uses the colors of brand/icons/path-dark.svg.
 """
-import os
-import shutil
-import subprocess
-import tempfile
+import io
+from pathlib import Path
+import xml.etree.ElementTree as ET
 
+import fitz
 from PIL import Image
 
-ASSETS = os.path.join(os.path.dirname(__file__), "..", "crates", "rf-app", "assets")
-BIG = os.path.join(ASSETS, "rustyfiles.svg")
-SMALL = os.path.join(ASSETS, "rustyfiles-small.svg")
-SIZES = [16, 20, 24, 32, 40, 48, 64, 128, 256]
-SMALL_MAX = 24
+ASSETS = Path(__file__).resolve().parents[1] / "assets"
+SIZES = (16, 20, 24, 32, 40, 48, 64, 128, 256)
 
 
-def browser():
-    for p in (
-        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
-    ):
-        if os.path.exists(p):
-            return p
-    raise SystemExit("Chrome or Edge is needed to render the SVG")
-
-
-def render(svg_path, size, work, exe):
-    """One size, rendered by the browser at exactly size x size, transparent."""
-    page = os.path.join(work, f"icon-{size}.html")
-    with open(svg_path, encoding="utf-8") as f:
-        svg = f.read()
-    svg = svg.replace("<svg ", f'<svg width="{size}" height="{size}" ', 1)
-    with open(page, "w", encoding="utf-8") as f:
-        f.write(f"<!doctype html><html><body style='margin:0;background:transparent'>{svg}</body></html>")
-    out = os.path.join(work, f"icon-{size}.png")
-    subprocess.run(
-        [
-            exe,
-            "--headless=new",
-            "--disable-gpu",
-            "--hide-scrollbars",
-            "--force-device-scale-factor=1",
-            f"--user-data-dir={os.path.join(work, 'profile')}",
-            "--default-background-color=00000000",
-            f"--window-size={size},{size}",
-            f"--screenshot={out}",
-            "file:///" + page.replace("\\", "/"),
-        ],
-        check=True,
-        capture_output=True,
-    )
-    return Image.open(out).convert("RGBA").crop((0, 0, size, size))
+def render(svg):
+    with fitz.open(stream=svg.encode("utf-8"), filetype="svg") as document:
+        pixmap = document[0].get_pixmap(matrix=fitz.Matrix(24, 24), alpha=True)
+        return Image.open(io.BytesIO(pixmap.tobytes("png"))).convert("RGBA")
 
 
 def main():
-    exe = browser()
-    work = tempfile.mkdtemp(prefix="rf-icon-")
-    try:
-        images = [render(SMALL if s <= SMALL_MAX else BIG, s, work, exe) for s in SIZES]
-        biggest = images[-1]
-        out = os.path.join(ASSETS, "rustyfiles.ico")
-        # each size is its own rendering (Pillow keeps appended images whose size matches)
-        # plain BMP frames: every Windows API and tool reads them (some choke on PNG frames)
-        biggest.save(out, sizes=[(s, s) for s in SIZES], append_images=images[:-1], bitmap_format="bmp")
-        biggest.save(os.path.join(ASSETS, "rustyfiles.png"))
-        print("wrote", os.path.abspath(out))
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
+    source = (ASSETS / "path.svg").read_text(encoding="utf-8")
+    light = render(source)
+    light.save(ASSETS / "path.ico", sizes=[(size, size) for size in SIZES])
+    light.resize((256, 256), Image.Resampling.LANCZOS).save(ASSETS / "path.png")
+    dark = ET.fromstring(source)
+    interior, outline = dark
+    interior.set("fill", "#202020")
+    outline.set("fill", "#f0f0f0")
+    ET.register_namespace("", "http://www.w3.org/2000/svg")
+    render(ET.tostring(dark, encoding="unicode")).save(ASSETS / "path-dark.ico", sizes=[(size, size) for size in SIZES])
 
 
 if __name__ == "__main__":

@@ -1,8 +1,55 @@
-//! Updates the icon of shortcuts to this installation of Path.
+//! Window and shortcut icons for this installation of Path.
 
 use std::path::{Path, PathBuf};
 
 use crate::shortcut;
+use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, HICON};
+
+struct WindowIcon(HICON);
+
+impl Drop for WindowIcon {
+    fn drop(&mut self) {
+        unsafe { let _ = DestroyIcon(self.0); }
+    }
+}
+
+fn resource_icon(resource: u16, width: i32, height: i32) -> Option<HICON> {
+    use std::{cell::RefCell, collections::HashMap};
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::WindowsAndMessaging::{IMAGE_ICON, LR_DEFAULTCOLOR, LoadImageW};
+    use windows::core::PCWSTR;
+
+    // Windows borrows both handles. Main windows on the same UI thread can share them.
+    thread_local! { static ICONS: RefCell<HashMap<(u16, i32, i32), WindowIcon>> = RefCell::default(); }
+    ICONS.with_borrow_mut(|icons| {
+        let key = (resource, width, height);
+        if let Some(icon) = icons.get(&key) { return Some(icon.0); }
+        let handle = unsafe {
+            let module = GetModuleHandleW(None).ok()?;
+            LoadImageW(Some(module.into()), PCWSTR(resource as usize as *const u16), IMAGE_ICON, width, height, LR_DEFAULTCOLOR).ok()?
+        };
+        let icon = HICON(handle.0);
+        icons.insert(key, WindowIcon(icon));
+        Some(icon)
+    })
+}
+
+pub fn apply_to_window(hwnd: isize, dark: bool) {
+    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
+    use windows::Win32::UI::WindowsAndMessaging::{ICON_BIG, ICON_SMALL, SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON, SendMessageW, WM_SETICON};
+
+    let hwnd = HWND(hwnd as *mut _);
+    let dpi = unsafe { GetDpiForWindow(hwnd) };
+    if dpi == 0 { return; }
+    let resource = if dark { 2 } else { 1 };
+    for (kind, x, y) in [(ICON_SMALL, SM_CXSMICON, SM_CYSMICON), (ICON_BIG, SM_CXICON, SM_CYICON)] {
+        let (width, height) = unsafe { (GetSystemMetricsForDpi(x, dpi), GetSystemMetricsForDpi(y, dpi)) };
+        if let Some(icon) = resource_icon(resource, width, height) {
+            unsafe { SendMessageW(hwnd, WM_SETICON, Some(WPARAM(kind as usize)), Some(LPARAM(icon.0 as isize))); }
+        }
+    }
+}
 
 const LINKS: [&str; 3] = ["Path.lnk", "Path Preview.lnk", "Path Rebuilt Preview.lnk"];
 

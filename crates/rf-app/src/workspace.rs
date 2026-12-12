@@ -157,7 +157,7 @@ pub struct Workspace {
     /// scope the Omnibar's globe button picks, taken up again from an active search's root.
     search_everywhere: bool,
     /// (dark, system appearance) last pushed to the window frame (see render).
-    frame_dark: Option<(bool, WindowAppearance)>,
+    frame_dark: Option<(bool, WindowAppearance, u32)>,
     /// Background material last applied to the window.
     applied_backdrop: Option<(crate::settings::BackdropPref, bool)>,
     /// The backdrop setting last seen: a change of it lets Glass try again after a failure.
@@ -7993,13 +7993,14 @@ impl Render for Workspace {
                     .into_any_element(),
             );
         }
-        let frame_key = (p.dark, window.appearance());
+        let frame_key = (p.dark, window.appearance(), window.scale_factor().to_bits());
         if material_changed || self.frame_dark != Some(frame_key) {
             self.frame_dark = Some(frame_key);
             self.rail_peek_bg = None;
             let hwnd = crate::look::window::hwnd_of(window);
             if hwnd != 0 {
                 rf_win::window::apply_workspace_frame(hwnd, theme::workspace_material(backdrop, cleartype).1, p.dark);
+                rf_win::app_icon::apply_to_window(hwnd, p.dark);
             }
         }
         self.viewport_w = f32::from(window.viewport_size().width);

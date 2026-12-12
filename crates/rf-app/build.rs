@@ -78,7 +78,8 @@ fn main() {
     println!("cargo:rustc-env=NATIVE_PATH_VERSION={path_version}");
     println!("cargo:rerun-if-changed=rustyfiles.rc");
     println!("cargo:rerun-if-changed=directlook.rc");
-    println!("cargo:rerun-if-changed=assets/path.ico");
+    println!("cargo:rerun-if-changed=../../assets/path.ico");
+    println!("cargo:rerun-if-changed=../../assets/path-dark.ico");
     println!("cargo:rerun-if-changed=assets/directlook.ico");
     // each exe gets its own name (Windows shows FileDescription in Open with / Task Manager)
     // The .rc files say 0.1.0 as a placeholder: the version resource (Task Manager, Properties →
@@ -90,7 +91,9 @@ fn main() {
         let ver = std::env::var("CARGO_PKG_VERSION").unwrap();
         let out_assets = out.join("assets");
         let _ = std::fs::create_dir_all(&out_assets);
-        let _ = std::fs::copy(dir.join("assets/path.ico"), out_assets.join("path.ico"));
+        for name in ["path.ico", "path-dark.ico"] {
+            std::fs::copy(dir.join("../../assets").join(name), out_assets.join(name)).expect("copy Path window icon");
+        }
         let _ = std::fs::copy(dir.join("assets/directlook.ico"), out_assets.join("directlook.ico"));
         for (rc, bin) in [("rustyfiles.rc", "rustyfiles"), ("directlook.rc", "directlook")] {
             let version = if bin == "rustyfiles" { path_version } else { &ver };
