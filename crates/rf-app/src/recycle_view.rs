@@ -422,13 +422,27 @@ impl RecycleView {
     }
 
     pub(crate) fn properties(&self, cx: &mut App) {
-        let items = rf_core::recycle_bin::command_targets(&self.order, &self.selected).into_iter()
+        let items: Vec<_> = rf_core::recycle_bin::command_targets(&self.order, &self.selected).into_iter()
             .filter_map(|i| self.items.get(i).cloned()).collect();
-        crate::properties_view::open_recycled(items, cx);
+        if items.is_empty() {
+            crate::recycle_settings_view::open_properties(false, cx);
+        } else {
+            crate::properties_view::open_recycled(items, cx);
+        }
     }
 
-    /// Our menu: on a row, for the rows selected; on the background, the bin's own commands.
-    fn context_menu(&mut self, row: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn keyboard_context_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let selection = self.order.iter().copied().enumerate().find(|(_, id)| self.selected.contains(id));
+        let scroll = self.scroll.0.borrow().base_handle.clone();
+        let bounds = scroll.bounds();
+        let y = selection.map_or(px(8.), |(pos, _)| {
+            (theme::ROW_H * (pos as f32 + 0.5) + scroll.offset().y).max(px(8.))
+        });
+        let point = bounds.origin + point(px(24.), y.min((bounds.size.height - px(8.)).max(px(8.))));
+        self.context_menu(selection.map(|(_, id)| id), point, window, cx);
+    }
+
+    fn context_menu(&mut self, row: Option<usize>, point: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings.is_some() {
             return;
         }
@@ -436,52 +450,62 @@ impl RecycleView {
             if !self.selected.contains(&i) {
                 self.selected.clear();
                 self.selected.insert(i);
+                self.anchor = Some(i);
             }
-            cx.notify();
+        } else {
+            self.selected.clear();
+            self.anchor = None;
         }
-        let has_sel = !rf_core::recycle_bin::command_targets(&self.order, &self.selected).is_empty() && !self.busy;
+        cx.notify();
         let me = cx.entity().downgrade();
         let mut items = Vec::new();
-        {
-            let me = me.clone();
-            items.push(
-                Item::action(t!("Geri yükle"), MenuIcon::Lucide(L::Undo2), move |_, cx| {
-                    let _ = me.update(cx, |v, cx| v.restore_selected(cx));
-                })
-                .enabled(has_sel),
-            );
+        if row.is_some() {
+            {
+                let me = me.clone();
+                items.push(
+                    Item::action(t!("Geri yükle"), MenuIcon::Lucide(L::Undo2), move |_, cx| {
+                        let _ = me.update(cx, |v, cx| v.restore_selected(cx));
+                    })
+                    .enabled(!self.busy),
+                );
+            }
+            {
+                let me = me.clone();
+                items.push(
+                    Item::action(t!("Kes"), MenuIcon::Lucide(L::Scissors), move |_, cx| {
+                        let _ = me.update(cx, |v, cx| v.cut_selected(cx));
+                    })
+                    .hint("Ctrl+X")
+                    .enabled(!self.busy),
+                );
+            }
+            {
+                let me = me.clone();
+                items.push(
+                    Item::action(t!("Kalıcı olarak sil"), MenuIcon::Lucide(L::TrashOff), move |window, cx| {
+                        let _ = me.update(cx, |v, cx| v.delete_selected(window, cx));
+                    })
+                    .hint("Shift+Del")
+                    .enabled(!self.busy),
+                );
+            }
+            items.push(Item::Separator);
         }
-        {
-            let me = me.clone();
-            items.push(
-                Item::action(t!("Kes"), MenuIcon::Lucide(L::Scissors), move |_, cx| {
-                    let _ = me.update(cx, |v, cx| v.cut_selected(cx));
-                })
-                .hint("Ctrl+X")
-                .enabled(has_sel),
-            );
+        let props = me.clone();
+        items.push(Item::action(t!("Özellikler"), MenuIcon::Lucide(L::Info), move |_, cx| {
+            if row.is_some() {
+                let _ = props.update(cx, |v, cx| v.properties(cx));
+            } else {
+                crate::recycle_settings_view::open_properties(false, cx);
+            }
+        }).hint(crate::keymap_editor::menu_keys("Alt+Enter", cx)));
+        if row.is_some() {
+            items.push(Item::Separator);
+            items.push(Item::action(t!("Geri Dönüşüm Kutusu ayarları…"), MenuIcon::Lucide(L::Settings), move |window, cx| {
+                let _ = me.update(cx, |v, cx| v.open_settings(window, cx));
+            }));
         }
-        {
-            let me = me.clone();
-            items.push(
-                Item::action(t!("Kalıcı olarak sil"), MenuIcon::Lucide(L::TrashOff), move |window, cx| {
-                    let _ = me.update(cx, |v, cx| v.delete_selected(window, cx));
-                })
-                .hint("Shift+Del")
-                .enabled(has_sel),
-            );
-        }
-        if has_sel {
-            let me = me.clone();
-            items.push(Item::action(t!("Özellikler"), MenuIcon::Lucide(L::Info), move |_, cx| {
-                let _ = me.update(cx, |v, cx| v.properties(cx));
-            }).hint(crate::keymap_editor::menu_keys("Alt+Enter", cx)));
-        }
-        items.push(Item::Separator);
-        items.push(Item::action(t!("Geri Dönüşüm Kutusu ayarları…"), MenuIcon::Lucide(L::Settings), move |window, cx| {
-            let _ = me.update(cx, |v, cx| v.open_settings(window, cx));
-        }));
-        fluent_menu::show(Menu { quick: Vec::new(), items }, window.mouse_position(), window, cx);
+        fluent_menu::show(Menu { quick: Vec::new(), items }, point, window, cx);
     }
 }
 
@@ -893,7 +917,7 @@ impl Render for RecycleView {
                                         // the page's own right click (the background menu) must not open a second menu over this one
                                         cx.stop_propagation();
                                         window.focus(&this.focus, cx);
-                                        this.context_menu(Some(i), window, cx);
+                                        this.context_menu(Some(i), window.mouse_position(), window, cx);
                                     }),
                                 )
                                 .on_mouse_down(
@@ -1009,7 +1033,7 @@ impl Render for RecycleView {
                 MouseButton::Right,
                 cx.listener(|this, _: &MouseDownEvent, window, cx| {
                     window.focus(&this.focus, cx);
-                    this.context_menu(None, window, cx);
+                    this.context_menu(None, window.mouse_position(), window, cx);
                 }),
             )
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| this.band_moved(ev, cx)))

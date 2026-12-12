@@ -10227,6 +10227,10 @@ impl Render for FolderView {
                 }
             }))
             .on_action(cx.listener(|this, _: &ShowContextMenu, window, cx| {
+                if matches!(this.location(), Location::RecycleBin) {
+                    this.bin_view(cx).update(cx, |bin, cx| bin.keyboard_context_menu(window, cx));
+                    return;
+                }
                 let bg = if matches!(this.location(), Location::Shell { .. }) {
                     this.selected.is_empty()
                 } else {
