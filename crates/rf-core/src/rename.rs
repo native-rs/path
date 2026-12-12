@@ -159,24 +159,24 @@ pub fn expand_template(pattern: &str, mut lookup: impl FnMut(&str) -> Option<Str
     out
 }
 
-/// The dates a pattern can take (YYYY-MM-DD): modified, created and today (issue 435).
-struct Dates {
-    modified: String,
-    created: String,
-    today: String,
+/// Format only dates actually present in a name. All rows in one preview share today's date.
+fn date_token(token: &str, modified: i64, created: i64, today: &std::cell::OnceCell<String>) -> Option<String> {
+    match token {
+        "date" => Some(format_date(modified)),
+        "created" => Some(format_date(created)),
+        "today" => Some(today.get_or_init(|| chrono::Local::now().format("%Y-%m-%d").to_string()).clone()),
+        _ => None,
+    }
 }
 
 /// Expands `{n}`, `{n:03}`, `{name}`, `{ext}`, `{date}`, `{created}`, `{today}`; unknown braces are kept literally.
-fn expand_pattern(pattern: &str, n: i64, stem: &str, ext: &str, dates: &Dates) -> String {
+fn expand_pattern(pattern: &str, n: i64, stem: &str, ext: &str, item: &RenameItem, today: &std::cell::OnceCell<String>) -> String {
     expand_template(pattern, |tok| match tok {
         "name" => Some(stem.to_string()),
         "ext" => Some(ext.trim_start_matches('.').to_string()),
-        "date" => Some(dates.modified.clone()),
-        "created" => Some(dates.created.clone()),
-        "today" => Some(dates.today.clone()),
         "n" => Some(n.to_string()),
         t if t.starts_with("n:") => t[2..].parse::<usize>().ok().map(|w| format!("{n:0w$}", w = w.min(32))),
-        _ => None,
+        _ => date_token(tok, item.modified_ms, item.created_ms, today),
     })
 }
 
@@ -231,6 +231,34 @@ pub fn validate(name: &str) -> Result<(), RenameError> {
     Ok(())
 }
 
+fn regex_diagnostic(pattern: &str, error: regex::Error) -> String {
+    use crate::tr::tr;
+    use regex_syntax::{Error, ast::ErrorKind};
+
+    if matches!(error, regex::Error::CompiledTooBig(_)) {
+        return tr("İfade çok karmaşık. Daha kısa bir desen deneyin.").to_owned();
+    }
+    // Read the parser's typed span only on failure. Its column counts characters, including Unicode.
+    let (reason, column) = match regex_syntax::Parser::new().parse(pattern) {
+        Err(Error::Parse(e)) => {
+            let reason = match e.kind() {
+                ErrorKind::GroupUnclosed => tr("Kapanış parantezi eksik"),
+                ErrorKind::GroupUnopened => tr("Fazladan kapanış parantezi"),
+                ErrorKind::ClassUnclosed => tr("Kapanış köşeli parantezi eksik"),
+                ErrorKind::ClassRangeInvalid | ErrorKind::ClassRangeLiteral => tr("Geçersiz karakter aralığı"),
+                ErrorKind::EscapeUnrecognized | ErrorKind::EscapeUnexpectedEof => tr("Geçersiz kaçış dizisi"),
+                ErrorKind::UnsupportedLookAround => tr("İleri ve geri bakış desteklenmiyor"),
+                ErrorKind::UnsupportedBackreference => tr("Arama deseninde geri başvuru desteklenmiyor"),
+                _ => tr("Deseni kontrol edin"),
+            };
+            (reason, e.span().start.column)
+        }
+        Err(Error::Translate(e)) => (tr("Deseni kontrol edin"), e.span().start.column),
+        _ => return tr("Deseni kontrol edin").to_owned(),
+    };
+    tr("{reason} (konum {column})").replace("{reason}", reason).replace("{column}", &column.to_string())
+}
+
 /// The Find/Replace pattern, built once for all the items (not per item: with thousands of
 /// files selected that was a regex build per file per keystroke).
 fn find_regex(spec: &RenameSpec) -> Option<Result<regex::Regex, RenameError>> {
@@ -239,16 +267,21 @@ fn find_regex(spec: &RenameSpec) -> Option<Result<regex::Regex, RenameError>> {
         return None;
     }
     let pat = if *regex { find.clone() } else { regex::escape(find) };
-    Some(RegexBuilder::new(&pat).case_insensitive(*case_insensitive).build().map_err(|e| RenameError::BadRegex(e.to_string().lines().last().unwrap_or("").trim().to_string())))
+    Some(RegexBuilder::new(&pat).case_insensitive(*case_insensitive).build().map_err(|e| RenameError::BadRegex(regex_diagnostic(&pat, e))))
 }
 
-fn transform(item: &RenameItem, idx: usize, spec: &RenameSpec, re: Option<&Result<regex::Regex, RenameError>>) -> Result<String, RenameError> {
+fn transform(
+    item: &RenameItem,
+    idx: usize,
+    spec: &RenameSpec,
+    re: Option<&regex::Regex>,
+    today: &std::cell::OnceCell<String>,
+) -> String {
     let (stem, ext) = split_ext(&item.name, item.is_dir);
     let (target, tail): (&str, &str) = if spec.include_ext { (&item.name, "") } else { (stem, ext) };
     let body = match &spec.mode {
         Mode::FindReplace { replace, regex, .. } => {
             if let Some(re) = re {
-                let re = re.as_ref().map_err(Clone::clone)?;
                 if *regex {
                     re.replace_all(target, replace.as_str()).into_owned()
                 } else {
@@ -261,14 +294,7 @@ fn transform(item: &RenameItem, idx: usize, spec: &RenameSpec, re: Option<&Resul
         Mode::Pattern { pattern, start, step } => {
             let n = start.saturating_add(step.saturating_mul(idx as i64));
             let name_tok = if spec.include_ext { item.name.as_str() } else { stem };
-            // (a date is formatted only when the pattern uses it)
-            let when = |tok: &str, ms: i64| if pattern.contains(tok) { format_date(ms) } else { String::new() };
-            let dates = Dates {
-                modified: when("{date", item.modified_ms),
-                created: when("{created", item.created_ms),
-                today: when("{today", chrono::Local::now().timestamp_millis()),
-            };
-            expand_pattern(pattern, n, name_tok, ext, &dates)
+            expand_pattern(pattern, n, name_tok, ext, item, today)
         }
         Mode::Case(k) => {
             // The extension (when included) is never cased with locale rules: ".AVI" must
@@ -287,17 +313,22 @@ fn transform(item: &RenameItem, idx: usize, spec: &RenameSpec, re: Option<&Resul
         }
         Mode::PrefixSuffix { prefix, suffix } => format!("{prefix}{target}{suffix}"),
     };
-    Ok(format!("{body}{tail}"))
+    format!("{body}{tail}")
 }
 
 /// Computes new names. The result has the same length/order as `items`; an unchanged name is `Ok(old)`.
 pub fn compute(items: &[RenameItem], spec: &RenameSpec) -> Vec<Result<String, RenameError>> {
-    let re = find_regex(spec);
+    let re = match find_regex(spec) {
+        Some(Ok(regex)) => Some(regex),
+        Some(Err(error)) => return vec![Err(error); items.len()],
+        None => None,
+    };
+    let today = std::cell::OnceCell::new();
     let mut out: Vec<Result<String, RenameError>> = items
         .iter()
         .enumerate()
         .map(|(i, it)| {
-            let n = transform(it, i, spec, re.as_ref())?;
+            let n = transform(it, i, spec, re.as_ref(), &today);
             validate(&n)?;
             Ok(n)
         })
@@ -443,14 +474,11 @@ pub fn apply_edit(name: &str, edit: &Edit) -> String {
 /// The tokens the in-place rename can insert ({n:02}, {today}, {created}, {date}), filled in for one item: `n` is its place in the
 /// view (from 1), the dates are the item's own. Other braces stay as they are.
 pub fn fill_tokens(text: &str, n: i64, modified_ms: i64, created_ms: i64) -> String {
-    let dates = Dates { modified: format_date(modified_ms), created: format_date(created_ms), today: chrono::Local::now().format("%Y-%m-%d").to_string() };
+    let today = std::cell::OnceCell::new();
     expand_template(text, |tok| match tok {
-        "date" => Some(dates.modified.clone()),
-        "created" => Some(dates.created.clone()),
-        "today" => Some(dates.today.clone()),
         "n" => Some(n.to_string()),
         t if t.starts_with("n:") => t[2..].parse::<usize>().ok().map(|w| format!("{n:0w$}", w = w.min(32))),
-        _ => None,
+        _ => date_token(tok, modified_ms, created_ms, &today),
     })
 }
 
@@ -588,6 +616,27 @@ mod tests {
         let s = fr(r"(\d{4})-(\d{2})-(\d{2})", "$3.$2.$1", false, true);
         assert_eq!(ok(compute(&items(&["rapor 2024-03-15.pdf"]), &s)), ["rapor 15.03.2024.pdf"]);
         assert!(matches!(compute(&items(&["a"]), &fr("(", "", false, true))[0], Err(RenameError::BadRegex(_))));
+    }
+
+    #[test]
+    fn regex_diagnostic_reports_the_character_position() {
+        for (pattern, reason) in [("я(", "Kapanış parantezi eksik"), ("я[", "Kapanış köşeli parantezi eksik")] {
+            let plan = compute(&items(&["first", "second"]), &fr(pattern, "", false, true));
+            let message = crate::tr::tr("{reason} (konum {column})")
+                .replace("{reason}", crate::tr::tr(reason)).replace("{column}", "2");
+            assert_eq!(plan, vec![Err(RenameError::BadRegex(message)); 2]);
+        }
+    }
+
+    #[test]
+    fn only_a_today_token_reads_the_current_date() {
+        let clock = std::cell::OnceCell::new();
+        let item = RenameItem::new("source.txt", false, 0);
+        let expand = |pattern| expand_pattern(pattern, 4, "source", ".txt", &item, &clock);
+        assert_eq!(expand("{name}_{n:02}.{ext}"), "source_04.txt");
+        assert!(clock.get().is_none());
+        clock.set("2026-01-31".to_owned()).unwrap();
+        assert_eq!(expand("{today}_{today}"), "2026-01-31_2026-01-31");
     }
 
     #[test]

@@ -9,6 +9,21 @@ use rf_core::rename;
 use crate::fileops::rename_no_replace;
 use crate::replace_history::{file_id, read_information};
 
+// Render errors at the OS boundary, before attaching source and destination names.
+fn rename_io_error(error: io::Error) -> anyhow::Error {
+    use rf_core::tr::tr;
+    let Some(code) = error.raw_os_error() else { return error.into() };
+    let description = match code {
+        2 | 3 => tr("Dosya veya klasör bulunamadı.").to_owned(),
+        5 => tr("Erişim reddedildi.").to_owned(),
+        32 | 33 => tr("Dosya başka bir programda açık. Kapatıp tekrar deneyin.").to_owned(),
+        80 | 183 => tr("Klasörde bu ada sahip başka bir öğe var").to_owned(),
+        _ => windows::core::HRESULT::from_win32(code as u32).message(),
+    };
+    anyhow::anyhow!("{}", tr("{message} (Windows kodu: {code})")
+        .replace("{code}", &code.to_string()).replace("{message}", description.trim()))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Identity {
     FileId((u32, u32, u32)),
@@ -30,8 +45,8 @@ impl Identity {
 
     fn rename(self, dir: &Path, from: &str, to: &str) -> Result<()> {
         let source = dir.join(from);
-        ensure!(Self::read(&source)? == self, "{}", rf_core::tr::tr("Bu ad artık başka bir öğeye ait."));
-        Ok(rename_no_replace(&source, &dir.join(to))?)
+        ensure!(Self::read(&source).map_err(rename_io_error)? == self, "{}", rf_core::tr::tr("Bu ad artık başka bir öğeye ait."));
+        rename_no_replace(&source, &dir.join(to)).map_err(rename_io_error)
     }
 }
 
@@ -51,7 +66,7 @@ impl RenameBatch {
             rename::validate(new).map_err(|error| anyhow::anyhow!("{new}: {error}"))?;
             ensure!(sources.insert(old.to_lowercase()) && destinations.insert(new.to_lowercase()), "{new}: {}", rename::RenameError::Duplicate);
             if old != new {
-                let identity = Identity::read(&dir.join(old)).with_context(|| old.clone())?;
+                let identity = Identity::read(&dir.join(old)).map_err(rename_io_error).with_context(|| old.clone())?;
                 entries.push((old.clone(), new.clone(), identity));
             }
         }

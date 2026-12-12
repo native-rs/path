@@ -477,7 +477,10 @@ impl Render for BulkRename {
                         let old = this.names[i].clone();
                         let (new_text, err, changed) = match &this.results[i] {
                             Ok(nn) => (nn.clone(), None, *nn != old),
-                            Err(e) => (String::new(), Some(crate::i18n::td(&e.to_string())), false),
+                            // A malformed search pattern affects the entire preview. Its diagnostic
+                            // appears once in the footer, and no row has a proposed new name.
+                            Err(RenameError::BadRegex(_)) => (old.clone(), None, false),
+                            Err(e) => (String::new(), Some(e.to_string()), false),
                         };
                         let bad = err.is_some();
                         h_flex()
@@ -531,11 +534,13 @@ impl Render for BulkRename {
         .p_1p5();
 
         let status = if has_errors {
-            format!("{} {}", crate::i18n::items(self.errors.len()), t!("yeniden adlandırılamadı"))
+            t!("Toplu yeniden adlandırma tamamlanamadı.").to_owned()
         } else if self.applying {
             t!("Uygulanıyor…").to_string()
+        } else if let Some(Err(RenameError::BadRegex(reason))) = self.results.first() {
+            reason.clone()
         } else if conflicts > 0 {
-            format!("{conflicts} {}", t!("çakışma var, düzeltmeden uygulanamaz"))
+            t!("Adları düzeltin. Sorunlu öğe sayısı: {count}").replace("{count}", &conflicts.to_string())
         } else {
             let count = crate::i18n::items(changed);
             let label = t!("değişecek");
@@ -573,7 +578,7 @@ impl Render for BulkRename {
                 .bg(p.danger.opacity(0.10))
                 .text_xs()
                 .text_color(p.danger)
-                .children(self.errors.iter().take(6).map(|e| div().child(crate::i18n::td(e))))
+                .children(self.errors.iter().take(6).map(|e| div().child(e.clone())))
         });
 
         v_flex()

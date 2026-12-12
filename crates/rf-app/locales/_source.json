@@ -1,5 +1,101 @@
 [
  {
+  "id": "944c00e8",
+  "key": "Dosya veya klasör bulunamadı.",
+  "tr": "Dosya veya klasör bulunamadı.",
+  "en": "File or folder not found."
+ },
+ {
+  "id": "dbf97123",
+  "key": "Erişim reddedildi.",
+  "tr": "Erişim reddedildi.",
+  "en": "Access denied."
+ },
+ {
+  "id": "4c6b72fe",
+  "key": "Dosya başka bir programda açık. Kapatıp tekrar deneyin.",
+  "tr": "Dosya başka bir programda açık. Kapatıp tekrar deneyin.",
+  "en": "The file is open in another program. Close it and try again."
+ },
+ {
+  "id": "4ea775a2",
+  "key": "{message} (Windows kodu: {code})",
+  "tr": "{message} (Windows kodu: {code})",
+  "en": "{message} (Windows code: {code})"
+ },
+ {
+  "id": "518e8847",
+  "key": "Toplu yeniden adlandırma tamamlanamadı.",
+  "tr": "Toplu yeniden adlandırma tamamlanamadı.",
+  "en": "Could not finish the batch rename."
+ },
+ {
+  "id": "927c1131",
+  "key": "Adları düzeltin. Sorunlu öğe sayısı: {count}",
+  "tr": "Adları düzeltin. Sorunlu öğe sayısı: {count}",
+  "en": "Check the names. Items with errors: {count}"
+ },
+ {
+  "id": "8088d1eb",
+  "key": "İfade çok karmaşık. Daha kısa bir desen deneyin.",
+  "tr": "İfade çok karmaşık. Daha kısa bir desen deneyin.",
+  "en": "The expression is too complex. Try a shorter pattern."
+ },
+ {
+  "id": "3e129174",
+  "key": "Kapanış parantezi eksik",
+  "tr": "Kapanış parantezi eksik",
+  "en": "Missing closing parenthesis"
+ },
+ {
+  "id": "2496609e",
+  "key": "Fazladan kapanış parantezi",
+  "tr": "Fazladan kapanış parantezi",
+  "en": "Unexpected closing parenthesis"
+ },
+ {
+  "id": "b39c232e",
+  "key": "Kapanış köşeli parantezi eksik",
+  "tr": "Kapanış köşeli parantezi eksik",
+  "en": "Missing closing square bracket"
+ },
+ {
+  "id": "8d85cb32",
+  "key": "Geçersiz karakter aralığı",
+  "tr": "Geçersiz karakter aralığı",
+  "en": "Invalid character range"
+ },
+ {
+  "id": "cd0582bb",
+  "key": "Geçersiz kaçış dizisi",
+  "tr": "Geçersiz kaçış dizisi",
+  "en": "Invalid escape sequence"
+ },
+ {
+  "id": "191e1971",
+  "key": "İleri ve geri bakış desteklenmiyor",
+  "tr": "İleri ve geri bakış desteklenmiyor",
+  "en": "Look-around is unsupported"
+ },
+ {
+  "id": "83685687",
+  "key": "Arama deseninde geri başvuru desteklenmiyor",
+  "tr": "Arama deseninde geri başvuru desteklenmiyor",
+  "en": "Backreferences in the search pattern are unsupported"
+ },
+ {
+  "id": "6e3eeca0",
+  "key": "Deseni kontrol edin",
+  "tr": "Deseni kontrol edin",
+  "en": "Check the pattern"
+ },
+ {
+  "id": "7985eb74",
+  "key": "{reason} (konum {column})",
+  "tr": "{reason} (konum {column})",
+  "en": "{reason} (position {column})"
+ },
+ {
   "id": "d04443e4",
   "key": "Yayımlanmış bir Path sürümü bulunamadı.",
   "tr": "Yayımlanmış bir Path sürümü bulunamadı.",

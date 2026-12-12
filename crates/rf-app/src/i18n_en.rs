@@ -1,6 +1,22 @@
 //! English translations: (Turkish source string, English). Generated table; keep keys unique.
 
 pub const EN: &[(&str, &str)] = &[
+    ("Dosya veya klasör bulunamadı.", "File or folder not found."),
+    ("Erişim reddedildi.", "Access denied."),
+    ("Dosya başka bir programda açık. Kapatıp tekrar deneyin.", "The file is open in another program. Close it and try again."),
+    ("{message} (Windows kodu: {code})", "{message} (Windows code: {code})"),
+    ("Toplu yeniden adlandırma tamamlanamadı.", "Could not finish the batch rename."),
+    ("Adları düzeltin. Sorunlu öğe sayısı: {count}", "Check the names. Items with errors: {count}"),
+    ("İfade çok karmaşık. Daha kısa bir desen deneyin.", "The expression is too complex. Try a shorter pattern."),
+    ("Kapanış parantezi eksik", "Missing closing parenthesis"),
+    ("Fazladan kapanış parantezi", "Unexpected closing parenthesis"),
+    ("Kapanış köşeli parantezi eksik", "Missing closing square bracket"),
+    ("Geçersiz karakter aralığı", "Invalid character range"),
+    ("Geçersiz kaçış dizisi", "Invalid escape sequence"),
+    ("İleri ve geri bakış desteklenmiyor", "Look-around is unsupported"),
+    ("Arama deseninde geri başvuru desteklenmiyor", "Backreferences in the search pattern are unsupported"),
+    ("Deseni kontrol edin", "Check the pattern"),
+    ("{reason} (konum {column})", "{reason} (position {column})"),
     ("Çıkış kodu: {code}", "Exit code: {code}"),
     ("Rar.exe izlenemedi", "Could not read the status of Rar.exe"),
     ("Eklenemedi: {path}", "Could not add {path} to the archive"),
