@@ -3,16 +3,15 @@ use std::io;
 use std::os::windows::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use super::preview_release::{Package, allowed_delivery, copy_verified, select};
+use super::preview_release::{self, Feed, Package, allowed_delivery, copy_verified};
 use super::{State, set};
 
 const API: &str = "https://api.github.com/repos/native-rs/path";
 const INSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\native.Path.Rebuilt.Preview_is1";
 const VERSION: &str = env!("NATIVE_PATH_VERSION");
 
-pub(super) const FEED_ERROR: &str = "Path release feed unavailable";
 pub(super) const DOWNLOAD_ERROR: &str = "Path setup could not be downloaded or verified";
 pub(super) const JOBS_ERROR: &str = "Path has unfinished file operations";
 pub(super) const LAUNCH_ERROR: &str = "Path setup could not be started";
@@ -55,20 +54,37 @@ fn token() -> Option<String> {
     std::env::var("PATH_RELEASE_TOKEN").ok().filter(|value| !value.is_empty())
 }
 
-fn release() -> Result<Option<Package>, ()> {
-    let client = agent(Duration::from_secs(20));
-    let mut request = client.get(format!("{API}/releases?per_page=30"))
-        .header("User-Agent", format!("native-path/{VERSION}"))
-        .header("Accept", "application/vnd.github+json");
-    if let Some(token) = token() {
-        request = request.header("Authorization", format!("Bearer {token}"));
+fn release() -> Result<Option<Package>, &'static str> {
+    let budget = Duration::from_secs(20);
+    let deadline = Instant::now() + budget;
+    let client = agent(budget);
+    let token = token();
+    let mut feed = Feed::new(VERSION)?;
+    for page in 1u32.. {
+        let remaining = deadline.checked_duration_since(Instant::now()).ok_or(preview_release::FEED_ERROR)?;
+        let mut request = client.get(format!("{API}/releases?per_page=30&page={page}"))
+            .config().timeout_global(Some(remaining)).build()
+            .header("User-Agent", format!("native-path/{VERSION}"))
+            .header("Accept", "application/vnd.github+json");
+        if let Some(token) = &token {
+            request = request.header("Authorization", format!("Bearer {token}"));
+        }
+        let mut response = request.call().map_err(|_| preview_release::FEED_ERROR)?;
+        let headers = response.headers();
+        let quota = headers.get("x-ratelimit-remaining").and_then(|v| v.to_str().ok());
+        if let Some(error) = preview_release::response_error(response.status().as_u16(), quota, headers.contains_key("retry-after")) {
+            return Err(error);
+        }
+        // Only use Link as a continuation flag. All authenticated requests go to the same API.
+        let more = headers.get_all("link").iter().filter_map(|v| v.to_str().ok())
+            .any(preview_release::has_next_page);
+        let json = response.body_mut().with_config().limit(2 * 1024 * 1024).read_to_string().map_err(|_| preview_release::FEED_ERROR)?;
+        feed.read_page(&json)?;
+        if !more {
+            return feed.finish();
+        }
     }
-    let mut response = request.call().map_err(|_| ())?;
-    if response.status() != 200 {
-        return Err(());
-    }
-    let json = response.body_mut().with_config().limit(2 * 1024 * 1024).read_to_string().map_err(|_| ())?;
-    select(&json, VERSION)
+    Err(preview_release::FEED_ERROR)
 }
 
 fn fetch(package: Package) -> Result<Prepared, ()> {
@@ -113,14 +129,23 @@ pub(super) fn check(download: bool, quiet: bool) {
     }
     let package = match release() {
         Ok(Some(package)) => package,
-        Ok(None) => return set(waiting.unwrap_or(State::UpToDate)),
-        Err(()) => return set(waiting.unwrap_or_else(|| State::Failed(FEED_ERROR.into()))),
+        Ok(None) => {
+            *pending = None;
+            return set(State::UpToDate);
+        }
+        Err(reason @ (preview_release::EMPTY_FEED | preview_release::NO_PACKAGE)) => {
+            *pending = None;
+            return set(State::Failed(reason.into()));
+        }
+        Err(reason) => return set(waiting.unwrap_or_else(|| State::Failed(reason.into()))),
     };
     if pending.as_ref().is_some_and(|old| old.package.id == package.id && old.package.sha256 == package.sha256) {
         set(State::Ready(package.version));
     } else if !download {
+        *pending = None;
         set(State::Available(package.version));
     } else {
+        *pending = None;
         set(State::Downloading(package.version.clone(), 0));
         match fetch(package) {
             Ok(prepared) => {
@@ -128,7 +153,7 @@ pub(super) fn check(download: bool, quiet: bool) {
                 *pending = Some(prepared);
                 set(State::Ready(version));
             }
-            Err(()) => set(waiting.unwrap_or_else(|| State::Failed(DOWNLOAD_ERROR.into()))),
+            Err(()) => set(State::Failed(DOWNLOAD_ERROR.into())),
         }
     }
 }

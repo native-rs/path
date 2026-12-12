@@ -1,5 +1,29 @@
 [
  {
+  "id": "d04443e4",
+  "key": "Yayımlanmış bir Path sürümü bulunamadı.",
+  "tr": "Yayımlanmış bir Path sürümü bulunamadı.",
+  "en": "No published Path releases were found."
+ },
+ {
+  "id": "7e76547f",
+  "key": "Daha yeni bir Path sürümü var, ancak doğrulanabilir bir kurulum paketi bulunamadı.",
+  "tr": "Daha yeni bir Path sürümü var, ancak doğrulanabilir bir kurulum paketi bulunamadı.",
+  "en": "A newer Path release exists, but no verifiable installer was found."
+ },
+ {
+  "id": "bffe9045",
+  "key": "native-rs/path sürümlerine erişilemiyor. GitHub depo erişimini denetleyin.",
+  "tr": "native-rs/path sürümlerine erişilemiyor. GitHub depo erişimini denetleyin.",
+  "en": "The native-rs/path releases are unavailable. Check your access to the repository on GitHub."
+ },
+ {
+  "id": "8214d9a3",
+  "key": "GitHub istek sınırına ulaşıldı. Daha sonra tekrar deneyin.",
+  "tr": "GitHub istek sınırına ulaşıldı. Daha sonra tekrar deneyin.",
+  "en": "GitHub's request limit was reached. Try again later."
+ },
+ {
   "id": "1edd958e",
   "key": "Çıkış kodu: {code}",
   "tr": "Çıkış kodu: {code}",

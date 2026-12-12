@@ -583,6 +583,10 @@ pub fn apply_description() -> &'static str {
 
 pub fn preview_error(message: &str) -> &'static str {
     match message {
+        preview_release::EMPTY_FEED => crate::t!("Yayımlanmış bir Path sürümü bulunamadı."),
+        preview_release::NO_PACKAGE => crate::t!("Daha yeni bir Path sürümü var, ancak doğrulanabilir bir kurulum paketi bulunamadı."),
+        preview_release::ACCESS_ERROR => crate::t!("native-rs/path sürümlerine erişilemiyor. GitHub depo erişimini denetleyin."),
+        preview_release::LIMIT_ERROR => crate::t!("GitHub istek sınırına ulaşıldı. Daha sonra tekrar deneyin."),
         preview_update::DOWNLOAD_ERROR => crate::t!("Path kurulum paketi indirilemedi veya doğrulanamadı."),
         preview_update::JOBS_ERROR => crate::t!("Güncellemeden önce dosya işlemlerini tamamlayın."),
         preview_update::LAUNCH_ERROR => crate::t!("Path kurulum programı açılamadı."),
