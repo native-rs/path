@@ -512,7 +512,11 @@ fn watch_orphan(view: Entity<MenuView>, mut drop_source: Option<isize>, cx: &mut
     cx.spawn(async move |cx| {
         let mut was_down = geo::any_button_down();
         loop {
-            cx.background_executor().timer(ORPHAN_LOOK).await;
+            // An external drag source can keep focus. The popup receives no dismissal event
+            // when the user clicks back into that source, and a short click can fit between
+            // the normal orphan checks. Only use the shorter interval while that source owns focus.
+            let interval = if drop_source.is_some() { Duration::from_millis(12) } else { ORPHAN_LOOK };
+            cx.background_executor().timer(interval).await;
             let go_on = cx.update(|cx| {
                 let Some(h) = host(cx).filter(|h| h.view == view && h.popup) else { return false };
                 let down = geo::any_button_down();

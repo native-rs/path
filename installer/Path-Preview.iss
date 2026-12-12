@@ -62,6 +62,7 @@ Source: "{#PreviewRoot}\licenses\*"; DestDir: "{app}\licenses"; Flags: ignorever
 Source: "{#PreviewRoot}\data\settings.toml"; DestDir: "{app}\data"; Flags: onlyifdoesntexist uninsneveruninstall
 
 [InstallDelete]
+Type: files; Name: "{autoprograms}\native.\Path Preview.lnk"
 Type: files; Name: "{autoprograms}\native.\Path Preview 0.3.2.lnk"
 Type: files; Name: "{autoprograms}\native.\Path Rebuilt Preview.lnk"
 
