@@ -4040,17 +4040,19 @@ impl Workspace {
     fn sidebar_namespace_menu(&mut self, location: Location, window: &mut Window, cx: &mut Context<Self>) {
         use crate::fluent_menu::{Item, Menu, MenuIcon};
         let mut items = Self::sidebar_open_items(location.clone(), cx);
-        let images = self.images.clone();
-        items.push(Item::Separator);
-        items.push(Item::action(t!("Özellikler"), MenuIcon::Lucide(L::Wrench), move |_, cx| {
-            match &location {
-                Location::Shell { parsing, name } => {
-                    crate::properties_view::open_shell(Vec::new(), parsing.clone(), name.clone(), images.clone(), cx);
+        if cx.global::<crate::settings::Settings>().menu.properties {
+            let images = self.images.clone();
+            items.push(Item::Separator);
+            items.push(Item::action(t!("Özellikler"), MenuIcon::Lucide(L::Wrench), move |_, cx| {
+                match &location {
+                    Location::Shell { parsing, name } => {
+                        crate::properties_view::open_shell(Vec::new(), parsing.clone(), name.clone(), images.clone(), cx);
+                    }
+                    Location::Library { file, name } => crate::properties_view::open_library(file.clone(), name.clone(), cx),
+                    _ => {}
                 }
-                Location::Library { file, name } => crate::properties_view::open_library(file.clone(), name.clone(), cx),
-                _ => {}
-            }
-        }));
+            }));
+        }
         crate::ctx_menu::own_access_keys(&mut items);
         crate::fluent_menu::show_context(Menu { quick: Vec::new(), items }, window.mouse_position(), window, cx);
     }
@@ -4188,11 +4190,6 @@ impl Workspace {
             }));
         }
         items.extend([
-            // our Properties window (a drive gets its own page there)
-            Item::action(t!("Özellikler"), MenuIcon::Lucide(L::Wrench), with(|ws, p, _, cx| {
-                crate::properties_view::open(vec![p], ws.images.clone(), cx);
-            }))
-            .hint(crate::keymap_editor::menu_keys("Alt+Enter", cx)),
             Item::Separator,
             Item::Sub { hint: None, mnemonic: None, label: t!("Diğer seçenekleri göster").into(), icon: MenuIcon::Lucide(L::Ellipsis), items: Sub::Pending { key: "more", fallback: None }, click: None },
         ]);
@@ -4266,17 +4263,14 @@ impl Workspace {
                 Quick::new(L::Trash, t!("Sil  (Del)"), !root, with(|ws, p, w, cx| {
                     ws.active_tab().clone().update(cx, |v, cx| v.delete_paths(vec![p], false, w, cx))
                 })),
-                Quick::new(
-                    L::Wrench,
-                    t!("Özellikler  (Alt+Enter)"),
-                    true,
-                    with(|ws, p, _, cx| {
-                        crate::properties_view::open(vec![p], ws.images.clone(), cx)
-                    }),
-                ),
             ]
         };
         // Explorer's access keys, as the file list's menu has them (issue 1456: R for Properties did nothing on a drive)
+        if cx.global::<crate::settings::Settings>().menu.properties {
+            items.push(Item::action(t!("Özellikler"), MenuIcon::Lucide(L::Wrench), with(|ws, p, _, cx| {
+                crate::properties_view::open(vec![p], ws.images.clone(), cx);
+            })).hint(crate::keymap_editor::menu_keys("Alt+Enter", cx)));
+        }
         crate::ctx_menu::own_access_keys(&mut items);
         let menu = if cx.global::<crate::settings::Settings>().windows_file_explorer_theme {
             crate::fluent_menu::show_context_original_icons(Menu { quick, items }, at, window, cx)

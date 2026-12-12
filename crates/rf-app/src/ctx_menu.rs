@@ -133,6 +133,7 @@ impl FolderView {
             && (background || self.selected.is_empty()) && self.current_dir().is_none()
         {
             // A library with no save folder still has its own Properties.
+            if !menu.properties { return; }
             let me = cx.entity().downgrade();
             let properties = Item::action(t!("Özellikler"), icon(L::Wrench), act(&me, |v, _, cx| v.folder_properties(cx)));
             fluent_menu::show_pointer_context(Menu { quick: Vec::new(), items: vec![properties] }, window.mouse_position(), None, window, cx);
@@ -310,14 +311,8 @@ impl FolderView {
         self.prepared_menu = Some(PreparedMenu { key: items, at: std::time::Instant::now(), job });
     }
 
-    fn quick_clipboard(&self, me: &Me, with_items: bool) -> Vec<Quick> {
+    fn quick_clipboard(&self, me: &Me) -> Vec<Quick> {
         let paste_ok = rf_win::clipboard::can_paste();
-        if !with_items {
-            return vec![
-                Quick::new(L::ClipboardPaste, t!("Yapıştır  (Ctrl+V)"), paste_ok, act(me, |v, w, cx| v.paste(w, cx))).key('p'),
-                Quick::new(L::Wrench, t!("Özellikler  (Alt+Enter)"), true, act(me, |v, _, cx| v.folder_properties(cx))).key('r'),
-            ];
-        }
         vec![
             Quick::new(L::Scissors, t!("Kes  (Ctrl+X)"), true, act(me, |v, w, cx| v.copy_to_clipboard(Transfer::Move, w, cx))).key('t'),
             Quick::new(L::Copy, t!("Kopyala  (Ctrl+C)"), true, act(me, |v, w, cx| v.copy_to_clipboard(Transfer::Copy, w, cx))).key('c'),
@@ -331,7 +326,6 @@ impl FolderView {
             Quick::new(L::TextCursorInput, t!("Yeniden adlandır  (F2)"), true, act(me, |v, w, cx| v.rename_selection(w, cx))).key('m'),
             Quick::new(L::Share2, t!("Paylaş"), true, act(me, |v, w, cx| v.share(w, cx))),
             Quick::new(L::Trash, t!("Sil  (Del)"), true, act(me, |v, w, cx| v.delete_selected(false, w, cx))).key('d'),
-            Quick::new(L::Wrench, t!("Özellikler  (Alt+Enter)"), true, act(me, |v, _, cx| v.properties(cx))).key('r'),
         ]
     }
 
@@ -755,12 +749,12 @@ impl FolderView {
             items: Sub::Pending { key: "more", fallback: None },
             click: None,
         });
-        if explorer_theme && mp.properties {
+        if mp.properties {
             v.push(Item::action(t!("Özellikler"), icon(L::Wrench), act(me, |v, _, cx| v.properties(cx))).hint(crate::keymap_editor::menu_keys("Alt+Enter", cx)));
         }
-        let mut quick = self.quick_clipboard(me, true);
+        let mut quick = self.quick_clipboard(me);
         if explorer_theme {
-            quick.retain(|q| !matches!(q.icon, L::ClipboardPaste | L::Wrench));
+            quick.retain(|q| q.icon != L::ClipboardPaste);
         }
         if in_archive {
             // (Windows' share sheet needs real files)
@@ -818,7 +812,9 @@ impl FolderView {
         let fallback = Rc::new(own_new_items(me));
         v.push(Item::Sub { hint: None, mnemonic: None, label: t!("Yeni").into(), icon: icon(L::CirclePlus), items: Sub::Pending { key: "new", fallback: Some(fallback) }, click: None });
         // (the archive's top level is the archive FILE, which exists: only a real folder is not inside one, issue 447)
-        let in_archive = crate::archive_view::split(dir).is_some() && !dir.is_dir();
+        let in_archive = crate::archive_view::split(dir).is_some();
+        v.push(Item::action(t!("Yapıştır"), icon(L::ClipboardPaste), act(me, |v, w, cx| v.paste(w, cx)))
+            .hint(crate::keymap_editor::menu_keys("Ctrl+V", cx)).mnemonic(Some('p')).enabled(rf_win::clipboard::can_paste()));
         if !in_archive {
             v.push(Item::action(t!("Kısayol yapıştır"), icon(L::ClipboardPaste), act(me, |v, w, cx| v.paste_shortcuts(w, cx))).enabled(rf_win::clipboard::has_files()));
         }
@@ -868,8 +864,12 @@ impl FolderView {
         }
         v.push(Item::Separator);
         v.push(Item::Sub { hint: None, mnemonic: None, label: t!("Diğer seçenekleri göster").into(), icon: icon(L::Ellipsis), items: Sub::Pending { key: "more", fallback: None }, click: None });
+        if mp.properties {
+            v.push(Item::action(t!("Özellikler"), icon(L::Wrench), act(me, |v, _, cx| v.folder_properties(cx)))
+                .hint(crate::keymap_editor::menu_keys("Alt+Enter", cx)));
+        }
         own_access_keys(&mut v);
-        Menu { quick: self.quick_clipboard(me, false), items: v }
+        Menu { quick: Vec::new(), items: v }
     }
 
     /// Rename through the list, a toolbar button, or the context menu.
