@@ -108,8 +108,69 @@ fn last_err(what: &str) -> std::io::Error {
     std::io::Error::new(e.kind(), format!("{what}: {}", describe(e)))
 }
 
+struct Connection {
+    handle: Handle,
+    utf8: bool,
+}
+
+// WinINet converts the W API's FTP names through the Windows ANSI code page.
+// For a UTF-8 session the bytes on the control connection must instead spell the
+// UTF-8 name. Require a lossless conversion before addressing a remote object.
+fn ansi_bytes(value: &[u16]) -> std::io::Result<Vec<u8>> {
+    use windows::Win32::Globalization::{CP_ACP, WideCharToMultiByte};
+    if value.is_empty() { return Ok(Vec::new()); }
+    let size = unsafe { WideCharToMultiByte(CP_ACP, 0, value, None, None, None) };
+    if size == 0 { return Err(std::io::Error::last_os_error()); }
+    let mut bytes = vec![0; size as usize];
+    if unsafe { WideCharToMultiByte(CP_ACP, 0, value, Some(&mut bytes), None, None) } != size {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(bytes)
+}
+
+fn ansi_units(bytes: &[u8]) -> std::io::Result<Vec<u16>> {
+    use windows::Win32::Globalization::{CP_ACP, MB_ERR_INVALID_CHARS, MultiByteToWideChar};
+    let mut name = vec![0; bytes.len()];
+    let length = unsafe { MultiByteToWideChar(CP_ACP, MB_ERR_INVALID_CHARS, bytes, Some(&mut name)) };
+    if length == 0 { return Err(std::io::Error::last_os_error()); }
+    name.truncate(length as usize);
+    Ok(name)
+}
+
+impl Connection {
+    fn path(&self, path: &str) -> std::io::Result<Vec<u16>> {
+        if path.contains('\0') { return Err(std::io::ErrorKind::InvalidInput.into()); }
+        if path.is_ascii() { return Ok(wide(path)); }
+        let mut name = if self.utf8 {
+            let bytes = path.as_bytes();
+            let name = ansi_units(bytes)?;
+            if ansi_bytes(&name)? != bytes { return Err(std::io::ErrorKind::InvalidData.into()); }
+            name
+        } else {
+            // WinINet may substitute an unsupported character or map it to a similar one.
+            // Never rename or remove a different object as a result of that substitution.
+            let name: Vec<_> = path.encode_utf16().collect();
+            if ansi_units(&ansi_bytes(&name)?)? != name { return Err(std::io::ErrorKind::InvalidInput.into()); }
+            name
+        };
+        name.push(0);
+        Ok(name)
+    }
+
+    fn decode_listing(&self, name: &mut [u16]) -> std::io::Result<()> {
+        let end = name.iter().position(|&c| c == 0).ok_or(std::io::ErrorKind::InvalidData)?;
+        if !self.utf8 || name[..end].iter().all(|&c| c < 128) { return Ok(()); }
+        let bytes = ansi_bytes(&name[..end])?;
+        let decoded = std::str::from_utf8(&bytes).map_err(|_| std::io::ErrorKind::InvalidData)?;
+        if self.path(decoded)?[..] != name[..=end] { return Err(std::io::ErrorKind::InvalidData.into()); }
+        let decoded = wide(decoded);
+        name.get_mut(..decoded.len()).ok_or(std::io::ErrorKind::InvalidData)?.copy_from_slice(&decoded);
+        Ok(())
+    }
+}
+
 /// (session, connection) — the session must outlive the connection; keep both.
-fn connect(u: &FtpUrl) -> std::io::Result<(Handle, Handle)> {
+fn connect(u: &FtpUrl) -> std::io::Result<(Handle, Connection)> {
     let agent = wide("native. Path");
     let session = Handle(unsafe { InternetOpenW(PCWSTR(agent.as_ptr()), INTERNET_OPEN_TYPE_PRECONFIG.0, PCWSTR::null(), PCWSTR::null(), 0) });
     if session.0.is_null() {
@@ -125,7 +186,9 @@ fn connect(u: &FtpUrl) -> std::io::Result<(Handle, Handle)> {
     if conn.0.is_null() {
         return Err(last_err(crate::tr::tr("FTP bağlantısı")));
     }
-    Ok((session, conn))
+    use windows::Win32::Networking::WinInet::{FtpCommandW, FTP_FLAGS};
+    let utf8 = unsafe { FtpCommandW(conn.0, false, FTP_FLAGS(0), windows::core::w!("OPTS UTF8 ON"), None, None) }.is_ok();
+    Ok((session, Connection { handle: conn, utf8 }))
 }
 
 /// Lists a remote directory.
@@ -164,10 +227,10 @@ pub fn delete(url: &str, is_dir: bool) -> std::io::Result<()> {
     delete_on(&conn, &u.path, is_dir, 0)
 }
 
-fn delete_on(conn: &Handle, path: &str, is_dir: bool, depth: u32) -> std::io::Result<()> {
-    let w = wide(path);
+fn delete_on(conn: &Connection, path: &str, is_dir: bool, depth: u32) -> std::io::Result<()> {
+    let w = conn.path(path)?;
     if !is_dir {
-        return unsafe { FtpDeleteFileW(conn.0, PCWSTR(w.as_ptr())) }.map_err(|e| failed(crate::tr::tr("FTP silme"), e));
+        return unsafe { FtpDeleteFileW(conn.handle.0, PCWSTR(w.as_ptr())) }.map_err(|e| failed(crate::tr::tr("FTP silme"), e));
     }
     // emptied first (the listing is read whole before anything is deleted: one search at a time on a connection)
     if depth > 64 {
@@ -176,7 +239,7 @@ fn delete_on(conn: &Handle, path: &str, is_dir: bool, depth: u32) -> std::io::Re
     for e in list_on(conn, path)? {
         delete_on(conn, &join(path, &e.name), e.is_dir(), depth + 1)?;
     }
-    unsafe { FtpRemoveDirectoryW(conn.0, PCWSTR(w.as_ptr())) }.map_err(|e| failed(crate::tr::tr("FTP silme"), e))
+    unsafe { FtpRemoveDirectoryW(conn.handle.0, PCWSTR(w.as_ptr())) }.map_err(|e| failed(crate::tr::tr("FTP silme"), e))
 }
 
 /// Renames `url` to `new_name` in the same directory.
@@ -184,16 +247,16 @@ pub fn rename(url: &str, new_name: &str) -> std::io::Result<()> {
     let u = parsed(url)?;
     let (_s, conn) = connect(&u)?;
     let parent = u.path.rsplit_once('/').map_or("/", |(p, _)| if p.is_empty() { "/" } else { p }).to_string();
-    let (from, to) = (wide(&u.path), wide(join(&parent, new_name)));
-    unsafe { FtpRenameFileW(conn.0, PCWSTR(from.as_ptr()), PCWSTR(to.as_ptr())) }.map_err(|e| failed(crate::tr::tr("FTP yeniden adlandırma"), e))
+    let (from, to) = (conn.path(&u.path)?, conn.path(&join(&parent, new_name))?);
+    unsafe { FtpRenameFileW(conn.handle.0, PCWSTR(from.as_ptr()), PCWSTR(to.as_ptr())) }.map_err(|e| failed(crate::tr::tr("FTP yeniden adlandırma"), e))
 }
 
 /// Makes the directory `name` inside `dir_url`.
 pub fn make_dir(dir_url: &str, name: &str) -> std::io::Result<()> {
     let u = parsed(dir_url)?;
     let (_s, conn) = connect(&u)?;
-    let w = wide(join(&u.path, name));
-    unsafe { FtpCreateDirectoryW(conn.0, PCWSTR(w.as_ptr())) }.map_err(|e| failed(crate::tr::tr("FTP klasör oluşturma"), e))
+    let w = conn.path(&join(&u.path, name))?;
+    unsafe { FtpCreateDirectoryW(conn.handle.0, PCWSTR(w.as_ptr())) }.map_err(|e| failed(crate::tr::tr("FTP klasör oluşturma"), e))
 }
 
 fn safe_leaf_name(name: &str) -> std::io::Result<&str> {
@@ -233,7 +296,7 @@ pub fn download_into_cancellable(url: &str, is_dir: bool, dest_dir: &Path, cance
     Ok(local)
 }
 
-fn fetch(conn: &Handle, path: &str, is_dir: bool, local: &Path, depth: u32, cancel: &AtomicBool) -> std::io::Result<()> {
+fn fetch(conn: &Connection, path: &str, is_dir: bool, local: &Path, depth: u32, cancel: &AtomicBool) -> std::io::Result<()> {
     check_cancel(cancel)?;
     if !is_dir {
         return download_file(conn, path, local, false, cancel);
@@ -285,7 +348,7 @@ impl StagedCut {
         Ok(cut)
     }
 
-    fn fetch(&mut self, conn: &Handle, path: &str, folder: bool, local: &Path, depth: u32, cancel: &AtomicBool) -> std::io::Result<()> {
+    fn fetch(&mut self, conn: &Connection, path: &str, folder: bool, local: &Path, depth: u32, cancel: &AtomicBool) -> std::io::Result<()> {
         check_cancel(cancel)?;
         if folder {
             if depth > 64 {
@@ -338,10 +401,10 @@ impl StagedCut {
         let (_session, conn) = connect(&self.origin)?;
         for (dest, path, folder) in landed_entries {
             if cancel.load(Ordering::Acquire) { return Ok(false); }
-            let name = wide(path);
+            let name = conn.path(path)?;
             if folder {
                 // A server-side RMD refuses a nonempty directory. Never traverse new children.
-                unsafe { FtpRemoveDirectoryW(conn.0, PCWSTR(name.as_ptr())) }.map_err(|e| failed(crate::tr::tr("FTP silme"), e))?;
+                unsafe { FtpRemoveDirectoryW(conn.handle.0, PCWSTR(name.as_ptr())) }.map_err(|e| failed(crate::tr::tr("FTP silme"), e))?;
             } else {
                 use std::os::windows::fs::OpenOptionsExt;
                 use windows::Win32::Storage::FileSystem::FILE_SHARE_READ;
@@ -349,7 +412,7 @@ impl StagedCut {
                 if !matches_remote(&conn, path, &mut file, cancel)? || cancel.load(Ordering::Acquire) {
                     return Ok(false);
                 }
-                unsafe { FtpDeleteFileW(conn.0, PCWSTR(name.as_ptr())) }.map_err(|e| failed(crate::tr::tr("FTP silme"), e))?;
+                unsafe { FtpDeleteFileW(conn.handle.0, PCWSTR(name.as_ptr())) }.map_err(|e| failed(crate::tr::tr("FTP silme"), e))?;
             }
         }
         Ok(true)
@@ -364,10 +427,10 @@ fn check_cancel(cancel: &AtomicBool) -> std::io::Result<()> {
 struct RemoteFile(Handle);
 
 impl RemoteFile {
-    fn open(conn: &Handle, path: &str) -> std::io::Result<Self> {
+    fn open(conn: &Connection, path: &str) -> std::io::Result<Self> {
         use windows::Win32::Foundation::GENERIC_READ;
         use windows::Win32::Networking::WinInet::{FTP_FLAGS, FtpOpenFileW};
-        let remote = Handle(unsafe { FtpOpenFileW(conn.0, PCWSTR(wide(path).as_ptr()), GENERIC_READ.0,
+        let remote = Handle(unsafe { FtpOpenFileW(conn.handle.0, PCWSTR(conn.path(path)?.as_ptr()), GENERIC_READ.0,
             FTP_FLAGS(FTP_TRANSFER_TYPE_BINARY.0 | INTERNET_FLAG_RELOAD | INTERNET_FLAG_NO_CACHE_WRITE), None) });
         if remote.0.is_null() { return Err(last_err(crate::tr::tr("FTP indirme"))); }
         Ok(Self(remote))
@@ -382,7 +445,7 @@ impl RemoteFile {
     }
 }
 
-fn download_file(conn: &Handle, path: &str, local: &Path, exclusive: bool, cancel: &AtomicBool) -> std::io::Result<()> {
+fn download_file(conn: &Connection, path: &str, local: &Path, exclusive: bool, cancel: &AtomicBool) -> std::io::Result<()> {
     let remote = RemoteFile::open(conn, path)?;
     let mut file = std::fs::OpenOptions::new().write(true).create(true).create_new(exclusive).truncate(true).open(local)?;
     let mut buf = vec![0; 65536];
@@ -394,7 +457,7 @@ fn download_file(conn: &Handle, path: &str, local: &Path, exclusive: bool, cance
     }
 }
 
-fn matches_remote(conn: &Handle, path: &str, local: &mut std::fs::File, cancel: &AtomicBool) -> std::io::Result<bool> {
+fn matches_remote(conn: &Connection, path: &str, local: &mut std::fs::File, cancel: &AtomicBool) -> std::io::Result<bool> {
     let remote = RemoteFile::open(conn, path)?;
     let mut a = vec![0u8; 65536];
     let mut b = vec![0u8; a.len()];
@@ -429,11 +492,11 @@ pub fn upload_tree(local: &Path, dir_url: &str) -> std::io::Result<()> {
     Ok(())
 }
 
-fn list_on(conn: &Handle, path: &str) -> std::io::Result<Vec<Entry>> {
-    let pattern = wide(if path == "/" { "/*".to_string() } else { format!("{path}/*") });
+fn list_on(conn: &Connection, path: &str) -> std::io::Result<Vec<Entry>> {
+    let pattern = conn.path(&join(path, "*"))?;
     let mut data = WIN32_FIND_DATAW::default();
     let find = Handle(unsafe {
-        FtpFindFirstFileW(conn.0, PCWSTR(pattern.as_ptr()), Some(&mut data), INTERNET_FLAG_RELOAD | INTERNET_FLAG_NO_CACHE_WRITE, None)
+        FtpFindFirstFileW(conn.handle.0, PCWSTR(pattern.as_ptr()), Some(&mut data), INTERNET_FLAG_RELOAD | INTERNET_FLAG_NO_CACHE_WRITE, None)
     });
     let mut out = Vec::new();
     if find.0.is_null() {
@@ -445,6 +508,7 @@ fn list_on(conn: &Handle, path: &str) -> std::io::Result<Vec<Entry>> {
         return Err(std::io::Error::new(e.kind(), crate::tr::tr("FTP listeleme: {error}").replace("{error}", &describe(e))));
     }
     loop {
+        conn.decode_listing(&mut data.cFileName)?;
         if let Some(e) = crate::listing::to_entry(&data) {
             out.push(e);
         }
@@ -462,11 +526,11 @@ fn list_on(conn: &Handle, path: &str) -> std::io::Result<Vec<Entry>> {
 pub fn download(url: &str, dest: &Path) -> std::io::Result<()> {
     let u = FtpUrl::parse(url).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, crate::tr::tr("geçersiz FTP adresi")))?;
     let (_s, conn) = connect(&u)?;
-    let remote = wide(&u.path);
+    let remote = conn.path(&u.path)?;
     let local = wide(dest);
     unsafe {
         FtpGetFileW(
-            conn.0,
+            conn.handle.0,
             PCWSTR(remote.as_ptr()),
             PCWSTR(local.as_ptr()),
             false,
@@ -475,7 +539,7 @@ pub fn download(url: &str, dest: &Path) -> std::io::Result<()> {
             None,
         )
     }
-    .map_err(|e| std::io::Error::other(format!("FTP indirme: {}", describe(std::io::Error::from_raw_os_error(e.code().0 & 0xFFFF)))))
+    .map_err(|e| failed(crate::tr::tr("FTP indirme"), e))
 }
 
 /// Uploads a local file into the remote directory `dir_url`.
@@ -484,9 +548,9 @@ pub fn upload(local: &Path, dir_url: &str) -> std::io::Result<()> {
     let name = local.file_name().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, crate::tr::tr("dosya adı yok")))?;
     let (_s, conn) = connect(&u)?;
     let remote_path = if u.path == "/" { format!("/{}", name.to_string_lossy()) } else { format!("{}/{}", u.path, name.to_string_lossy()) };
-    let remote = wide(&remote_path);
+    let remote = conn.path(&remote_path)?;
     let l = wide(local);
-    unsafe { FtpPutFileW(conn.0, PCWSTR(l.as_ptr()), PCWSTR(remote.as_ptr()), FTP_TRANSFER_TYPE_BINARY, None) }
+    unsafe { FtpPutFileW(conn.handle.0, PCWSTR(l.as_ptr()), PCWSTR(remote.as_ptr()), FTP_TRANSFER_TYPE_BINARY, None) }
         .map_err(|e| std::io::Error::other(crate::tr::tr("FTP yükleme: {error}").replace("{error}", &describe(std::io::Error::from_raw_os_error(e.code().0 & 0xFFFF)))))
 }
 

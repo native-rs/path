@@ -16,6 +16,35 @@ fn verified_cut() {
     let server = fixture.join("server").join("verified-cut");
     fs::create_dir(&server).unwrap();
     let base = format!("ftp://127.0.0.1:{port}/verified-cut");
+    // Listing, addressing and local paths must agree on one name in both directions.
+    let folder = "Папка FTP";
+    let name = "Проверка.txt";
+    let original = fixture.join(name);
+    fs::write(&original, b"round trip").unwrap();
+    rf_win::ftp::make_dir(&base, folder).unwrap();
+    let dir = rf_win::ftp::child_url(&base, folder);
+    rf_win::ftp::upload(&original, &dir).unwrap();
+    assert_eq!(rf_win::ftp::list(&dir).unwrap()[0].name.to_string(), name);
+    let src = rf_win::ftp::child_url(&dir, name);
+    let dest = fixture.join("Результат.txt");
+    rf_win::ftp::download(&src, &dest).unwrap();
+    assert_eq!(fs::read(&dest).unwrap(), b"round trip");
+    rf_win::ftp::rename(&src, "Новое имя.txt").unwrap();
+    assert!(server.join(folder).join("Новое имя.txt").is_file());
+    let stage = fixture.join("Подготовка");
+    let target = fixture.join("Назначение");
+    fs::create_dir(&stage).unwrap();
+    fs::create_dir(&target).unwrap();
+    let renamed = "Новое имя.txt";
+    let cut = StagedCut::download(&[(rf_win::ftp::child_url(&dir, renamed), false)], &stage).unwrap();
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let tracker = Arc::new(Tracker::new(Box::new(|_,_,_| {}), cancelled.clone()));
+    assert!(rf_win::fastcopy::transfer(Transfer::Move, &cut.paths, &target, tracker.clone()).unwrap());
+    assert!(cut.finish(&tracker.results.lock().unwrap(), &cancelled).unwrap());
+    assert_eq!(fs::read(target.join(renamed)).unwrap(), b"round trip");
+    assert!(!server.join(folder).join(renamed).exists());
+    rf_win::ftp::delete(&dir, true).unwrap();
+    assert!(!server.join(folder).exists());
     let cancel = AtomicBool::new(false);
     let bytes: Vec<u8> = (0..196613).map(|i| (i % 251) as u8).collect();
     for case in ["success", "keep-both", "copy", "stage-cleanup", "retry", "zero", "truncated", "corrupt", "remote-change", "missing-receipt", "cancel", "empty"] {
