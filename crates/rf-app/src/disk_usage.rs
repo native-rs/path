@@ -34,7 +34,9 @@ pub fn title(root: &std::path::Path) -> String {
     format!("{} — {}", t!("Disk kullanımı"), rf_core::history::display_name(root))
 }
 
+#[derive(Clone)]
 pub enum DiskEvent {
+    Properties(PathBuf),
     /// Open this path's folder in a normal view with the item selected.
     ShowInFolder(PathBuf),
     /// Open this folder in a new tab, and leave this tab on the analysis (issue 35: "investigating a large subfolder ruins your
@@ -119,11 +121,12 @@ impl DiskUsageView {
     /// looked stuck next to the copy cards, a Discord report), the finished tree when it arrives.
     fn poll(&mut self, cx: &mut Context<Self>) {
         self._poll = Some(cx.spawn(async move |this, cx| {
+            let mut last_second = 0;
             loop {
                 cx.background_executor().timer(std::time::Duration::from_millis(50)).await;
                 let Ok(done) = this.update(cx, |v, cx| {
                     let Some(scan) = &v.scan else { return true };
-                    v.progress = scan.progress();
+                    let progress = scan.progress();
                     if let Some(t) = scan.take() {
                         v.tree = Some(Arc::new(t));
                         v.scan = None;
@@ -132,7 +135,12 @@ impl DiskUsageView {
                         cx.notify();
                         return true;
                     }
-                    cx.notify();
+                    let second = v.started.elapsed().as_secs();
+                    if progress != v.progress || second != last_second {
+                        v.progress = progress;
+                        last_second = second;
+                        cx.notify();
+                    }
                     false
                 }) else {
                     return;
@@ -150,14 +158,19 @@ impl DiskUsageView {
         Some((t.clone(), self.cur, t.path(self.cur)))
     }
 
+    pub(crate) fn properties_paths(&self, cx: &App) -> Vec<PathBuf> {
+        if self.tab == Tab::Duplicates {
+            return self.dupes.as_ref().map(|view| view.read(cx).checked_paths().collect()).unwrap_or_default();
+        }
+        let path = self.tree.as_ref().map(|tree| tree.path(self.selected.unwrap_or(self.cur)));
+        vec![path.unwrap_or_else(|| self.root.clone())]
+    }
+
     fn set_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
         if tab == Tab::Duplicates && self.dupes.is_none() {
             let me = cx.entity().downgrade();
             let view = cx.new(|_| crate::disk_dupes::DupesView::new(me));
-            self._dupes_sub = Some(cx.subscribe(&view, |_, _, ev: &DiskEvent, cx| match ev {
-                DiskEvent::ShowInFolder(p) => cx.emit(DiskEvent::ShowInFolder(p.clone())),
-                DiskEvent::OpenInNewTab(p) => cx.emit(DiskEvent::OpenInNewTab(p.clone())),
-            }));
+            self._dupes_sub = Some(cx.subscribe(&view, |_, _, ev: &DiskEvent, cx| cx.emit(ev.clone())));
             self.dupes = Some(view);
         }
         self.tab = tab;
@@ -251,6 +264,7 @@ impl DiskUsageView {
     fn context_menu(&mut self, id: u32, window: &mut Window, cx: &mut Context<Self>) {
         let Some(t) = &self.tree else { return };
         let is_dir = t.is_dir(id);
+        let path = t.path(id);
         self.selected = Some(id);
         cx.notify();
         let me = cx.entity().downgrade();
@@ -268,9 +282,13 @@ impl DiskUsageView {
                 let _ = me.update(cx, |v, cx| v.open_in_new_tab(id, cx));
             }));
         }
+        let target = me.clone();
         items.push(Item::action(t!("Klasörde göster"), MenuIcon::Lucide(L::FolderSearch), move |_, cx| {
             let _ = me.update(cx, |v, cx| v.show_in_folder(id, cx));
         }));
+        items.push(Item::action(t!("Özellikler"), MenuIcon::Lucide(L::Info), move |_, cx| {
+            let _ = target.update(cx, |_, cx| cx.emit(DiskEvent::Properties(path.clone())));
+        }).hint(crate::keymap_editor::menu_keys("Alt+Enter", cx)));
         fluent_menu::show(Menu { quick: Vec::new(), items }, window.mouse_position(), window, cx);
     }
 
@@ -420,9 +438,11 @@ impl Render for DiskUsageView {
         let summary = format!(
             "{} · {}",
             format::size(t.weight(cur, metric)),
-            format!("{} {}", count(t.files(cur) as u64), t!("dosya"))
+            crate::i18n::file_count(t.files(cur) as usize)
         );
         let header = h_flex()
+            .flex_wrap()
+            .flex_shrink_0()
             .px_3()
             .py_2()
             .gap_2()
@@ -431,7 +451,7 @@ impl Render for DiskUsageView {
             .border_color(p.divider)
             .child(tabs)
             .child(up_btn)
-            .child(div().flex_1().min_w_0().child(path_row))
+            .child(div().flex_1().min_w(px(85.)).child(path_row))
             .child(div().text_xs().text_color(p.text_secondary).whitespace_nowrap().child(summary))
             .when(tab == Tab::Usage, |d| d.child(
                 h_flex()
@@ -490,10 +510,10 @@ impl Render for DiskUsageView {
                     .on_mouse_down(MouseButton::Middle, cx.listener(move |v, _, _, cx| v.open_in_new_tab(id, cx)))
                     .child(Icon::new(icons::icon_for(cat)).size(px(16.)).text_color(theme::kind_color(cat, p.dark)))
                     .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(t.name(id).to_string()))
-                    .child(div().w(px(76.)).flex_shrink_0().text_right().text_color(p.text_secondary).child(format::size(w)))
+                    .child(div().w(relative(0.24)).max_w(px(76.)).flex_shrink_0().whitespace_nowrap().text_right().text_color(p.text_secondary).child(format::size(w)))
                     .child(
                         div()
-                            .w(px(64.))
+                            .w(relative(0.20)).max_w(px(64.))
                             .flex_shrink_0()
                             .flex()
                             .items_center()
@@ -501,7 +521,7 @@ impl Render for DiskUsageView {
                             .child(div().h(px(4.)).flex_1().rounded_full().bg(p.pressed).child(div().h_full().rounded_full().bg(p.accent).w(relative(frac.clamp(0.0, 1.0)))))
                             .child(div().w(px(34.)).text_xs().text_right().text_color(p.text_tertiary).child(crate::i18n::pct(frac * 100.))),
                     )
-                    .child(div().w(px(54.)).flex_shrink_0().text_xs().text_right().text_color(p.text_tertiary).when(is_dir, |d| d.child(count(t.files(id) as u64)))),
+                    .child(div().w(relative(0.08)).max_w(px(54.)).flex_shrink_0().text_xs().text_right().text_color(p.text_tertiary).when(is_dir, |d| d.child(count(t.files(id) as u64)))),
             );
         }
         let hidden = self.kids.len().saturating_sub(LIST_MAX);
@@ -644,7 +664,8 @@ impl Render for DiskUsageView {
             let path = t.path(focus);
             let mut s = format!("{}  ·  {}", path.to_string_lossy(), format::size(t.weight(focus, metric)));
             if t.is_dir(focus) {
-                s.push_str(&format!("  ·  {}", format!("{} {}", count(t.files(focus) as u64), t!("dosya"))));
+                s.push_str("  ·  ");
+                s.push_str(&crate::i18n::file_count(t.files(focus) as usize));
             }
             if t.skipped() > 0 && focus == 0 {
                 s.push_str(&format!("  ·  {} {}", t.skipped(), t!("klasör okunamadı")));
@@ -661,7 +682,7 @@ impl Render for DiskUsageView {
                 h_flex()
                     .flex_1()
                     .min_h_0()
-                    .child(v_flex().w(px(430.)).flex_shrink_0().h_full().border_r_1().border_color(p.divider).child(list))
+                    .child(v_flex().w(relative(0.55)).max_w(px(430.)).min_w_0().flex_shrink_0().h_full().border_r_1().border_color(p.divider).child(list))
                     .child(div().relative().flex_1().min_w_0().h_full().p_2().child(div().relative().size_full().child(probe).child(map))),
             )
             .child(
@@ -692,7 +713,7 @@ impl DiskUsageView {
             .gap_2()
             .child(Icon::new(L::ChartPie).size(px(40.)).text_color(p.accent))
             .child(div().text_color(p.text).child(t!("Disk kullanımı hesaplanıyor…")))
-            .child(div().text_sm().text_color(p.text_secondary).child(format!("{} {} · {} · {} s", count(entries), t!("öğe"), format::size(bytes), secs)))
+            .child(div().text_sm().text_color(p.text_secondary).child(format!("{} · {} · {}", crate::i18n::items(entries as usize), format::size(bytes), format::duration(secs))))
             .child(div().text_xs().text_color(p.text_tertiary).child(t!("Sekmeyi kapatmak taramayı durdurur")))
     }
 }

@@ -157,24 +157,25 @@ impl DupesView {
         }
     }
 
-    /// The ticked files: (path, size, when it was read as modified, what putting it away frees: nothing for a copy with other
-    /// names, as they keep its content).
-    fn ticked(&self) -> Vec<(PathBuf, u64, u64, u64)> {
-        let Some(out) = self.outcome() else { return Vec::new() };
-        out.groups
-            .iter()
-            .zip(&self.ticks)
-            .flat_map(|(g, t)| {
-                g.files.iter().zip(t).filter(|(_, on)| **on).map(move |(d, _)| (d.path.clone(), g.size, d.modified, if d.links.is_empty() { g.size } else { 0 }))
-            })
-            .collect()
+    fn checked_files(&self) -> impl Iterator<Item = (&Dup, u64)> {
+        self.outcome().into_iter().flat_map(|out| out.groups.iter().zip(&self.ticks))
+            .flat_map(|(group, ticks)| group.files.iter().zip(ticks).filter(|(_, on)| **on).map(move |(file, _)| (file, group.size)))
+    }
+
+    pub(crate) fn checked_paths(&self) -> impl Iterator<Item = PathBuf> {
+        self.checked_files().map(|(file, _)| file.path.clone())
     }
 
     /// The ticked copies to the Recycle Bin: checked again off the interface thread, then asked, then sent the usual way (the
     /// Status Center's card, Ctrl+Z puts them back).
     fn recycle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let ticked = self.ticked();
-        if ticked.is_empty() || self.checking {
+        if self.checking {
+            return;
+        }
+        let ticked: Vec<_> = self.checked_files().map(|(file, size)| {
+            (file.path.clone(), size, file.modified, if file.links.is_empty() { size } else { 0 })
+        }).collect();
+        if ticked.is_empty() {
             return;
         }
         self.checking = true;
@@ -274,6 +275,12 @@ impl DupesView {
                 let _ = me.update(cx, |_, cx| cx.emit(DiskEvent::ShowInFolder(path.clone())));
             }));
         }
+        {
+            let me = me.clone();
+            items.push(Item::action(t!("Özellikler"), MenuIcon::Lucide(L::Info), move |_, cx| {
+                let _ = me.update(cx, |_, cx| cx.emit(DiskEvent::Properties(path.clone())));
+            }));
+        }
         if let Some(folder) = folder {
             items.push(Item::action(t!("Keep the copies in this folder"), MenuIcon::Lucide(L::Check), move |_, cx| {
                 let _ = me.update(cx, |v, cx| v.keep_in_folder(&folder, cx));
@@ -316,6 +323,7 @@ pub(crate) fn may_tick(ticks: &[bool], i: usize) -> bool {
 fn btn(id: &'static str, p: &Palette, label: impl Into<SharedString>, primary: bool, enabled: bool) -> Stateful<Div> {
     div()
         .id(id)
+        .flex_shrink_0()
         .h(px(30.))
         .px_3()
         .flex()
@@ -323,9 +331,9 @@ fn btn(id: &'static str, p: &Palette, label: impl Into<SharedString>, primary: b
         .rounded(theme::RADIUS_SM)
         .text_sm()
         .whitespace_nowrap()
-        .when(primary, |d| d.bg(p.accent).text_color(p.accent_text))
+        .when(primary, |d| d.bg(p.selection).text_color(p.text).font_weight(FontWeight::SEMIBOLD))
         .when(!primary, |d| d.bg(p.hover).border_1().border_color(p.border).text_color(p.text))
-        .when(enabled, |d| d.cursor_pointer().tab_index(0).active(|s| s.opacity(0.8)).when(!primary, |d| d.hover(|s| s.bg(p.pressed))))
+        .when(enabled, |d| d.cursor_pointer().tab_index(0).active(|s| s.opacity(0.8)).hover(|s| s.bg(p.pressed)))
         .when(!enabled, |d| d.opacity(0.5))
         .child(label.into())
 }
@@ -345,7 +353,7 @@ impl Render for DupesView {
                     Phase::Whole | Phase::Done => t!("Reading {n} files whole…").replace("{n}", &files_total.to_string()),
                 };
                 let frac = if bytes_total > 0 { (bytes as f32 / bytes_total as f32).clamp(0., 1.) } else { 0. };
-                let detail = format!("{files} / {files_total} · {} / {} · {} s", format::size(bytes), format::size(bytes_total), started.elapsed().as_secs());
+                let detail = format!("{files} / {files_total} · {} / {} · {}", format::size(bytes), format::size(bytes_total), format::duration(started.elapsed().as_secs()));
                 v_flex()
                     .size_full()
                     .items_center()
@@ -391,8 +399,9 @@ impl DupesView {
     fn render_done(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let State::Done { out, folder } = &self.state else { unreachable!() };
         let wasted: u64 = out.groups.iter().map(|g| g.wasted()).sum();
-        let ticked = self.ticked();
-        let ticked_bytes: u64 = ticked.iter().map(|(.., frees)| frees).sum();
+        let (checked_count, ticked_bytes) = self.checked_files().fold((0usize, 0u64), |(count, bytes), (file, size)| {
+            (count + 1, bytes + if file.links.is_empty() { size } else { 0 })
+        });
         let mut summary = if out.groups.is_empty() && self.moved {
             t!("The copies were moved to the Recycle Bin.").to_string()
         } else if out.groups.is_empty() {
@@ -411,21 +420,23 @@ impl DupesView {
             };
             summary.push_str(&format!("  ·  {skipped}"));
         }
-        let can_recycle = !ticked.is_empty() && !self.checking;
-        let recycle_label = if ticked.is_empty() {
+        let can_recycle = checked_count > 0 && !self.checking;
+        let recycle_label = if checked_count == 0 {
             t!("Move to the Recycle Bin").to_string()
         } else {
-            t!("Move {n} to the Recycle Bin ({size})").replace("{n}", &ticked.len().to_string()).replace("{size}", &format::size(ticked_bytes))
+            t!("Move {n} to the Recycle Bin ({size})").replace("{n}", &checked_count.to_string()).replace("{size}", &format::size(ticked_bytes))
         };
         let has = !out.groups.is_empty();
         let bar = h_flex()
+            .flex_wrap()
+            .flex_shrink_0()
             .px_3()
             .py_2()
             .gap_2()
             .items_center()
             .border_b_1()
             .border_color(p.divider)
-            .child(v_flex().flex_1().min_w_0().child(div().text_sm().text_color(p.text).child(summary)).child(
+            .child(v_flex().flex_grow(1.).min_w(px(190.)).max_w_full().child(div().text_sm().text_color(p.text).child(summary)).child(
                 div().text_xs().text_color(p.text_tertiary).overflow_hidden().text_ellipsis().whitespace_nowrap().child(folder.to_string_lossy().into_owned()),
             ))
             .when(has, |d| {

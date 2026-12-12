@@ -1619,19 +1619,6 @@ impl FolderView {
         .detach();
     }
 
-    /// Our Properties window for the selection (or the current folder when nothing is selected).
-    pub fn properties(&self, cx: &mut App) {
-        if matches!(self.location(), rf_core::Location::Shell { .. }) {
-            self.shell_properties(cx);
-            return;
-        }
-        let mut paths = self.selection_paths();
-        if paths.is_empty() {
-            paths.extend(self.current_dir());
-        }
-        crate::properties_view::open(paths, self.images.clone(), cx);
-    }
-
     /// Opens the selected files with one of the user's own programs for their type (a row of "Open with"; Settings > File types).
     /// A program that cannot be started is told to the user: this was asked for by name.
     pub fn open_selection_in(&mut self, program: String, window: &mut Window, cx: &mut Context<Self>) {

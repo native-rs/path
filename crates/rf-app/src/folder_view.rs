@@ -1375,6 +1375,25 @@ impl FolderView {
         crate::hyperdownload::ask_link(dir, window, cx);
     }
 
+    /// Our Properties window for the selection (or the current folder when nothing is selected).
+    pub fn properties(&self, cx: &mut App) {
+        if matches!(self.location(), rf_core::Location::Shell { .. }) {
+            self.shell_properties(cx);
+            return;
+        }
+        if let rf_core::Location::DiskUsage(root) = self.location() {
+            let paths = self.disk_usage.as_ref().filter(|view| view.read(cx).root() == root)
+                .map_or_else(|| vec![root.clone()], |view| view.read(cx).properties_paths(cx));
+            crate::properties_view::open(paths, self.images.clone(), cx);
+            return;
+        }
+        let mut paths = self.selection_paths();
+        if paths.is_empty() {
+            paths.extend(self.current_dir());
+        }
+        crate::properties_view::open(paths, self.images.clone(), cx);
+    }
+
     pub fn location(&self) -> &Location {
         self.history.current()
     }
@@ -9988,6 +10007,7 @@ impl Render for FolderView {
                     _ => {
                         let dv = cx.new(|cx| crate::disk_usage::DiskUsageView::new(root, cx));
                         cx.subscribe(&dv, |this, _, ev: &crate::disk_usage::DiskEvent, cx| match ev {
+                            crate::disk_usage::DiskEvent::Properties(path) => crate::properties_view::open(vec![path.clone()], this.images.clone(), cx),
                             crate::disk_usage::DiskEvent::ShowInFolder(path) => {
                                 if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
                                     this.set_reselect(name.to_string_lossy().into_owned());
