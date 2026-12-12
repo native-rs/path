@@ -195,6 +195,7 @@ impl Preview {
         h_flex()
             .id("preview-wide")
             .size_full()
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::target_menu))
             .p_3()
             .gap_4()
             .items_start()

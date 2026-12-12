@@ -23,6 +23,7 @@ pub(super) struct Package {
 #[derive(Deserialize)]
 struct Entry {
     tag_name: String,
+    name: Option<String>,
     draft: bool,
     assets: Vec<Asset>,
 }
@@ -85,11 +86,18 @@ impl Feed {
         for entry in releases.into_iter().filter(|entry| !entry.draft) {
             let label = entry.tag_name.strip_prefix('v').unwrap_or(&entry.tag_name);
             let Some(target) = version(label) else { continue };
+            let setup = format!("Path-Rebuilt-Preview-Setup-{label}.exe");
+            // Hub's lightweight Path shares this repository and its numeric version tags.
+            if !entry.name.as_deref().is_some_and(|name| name.starts_with("Path Rebuilt "))
+                && !entry.assets.iter().any(|asset| asset.name == setup)
+            {
+                continue;
+            }
             self.newest = self.newest.max(Some(target));
             if target <= self.installed || self.candidate.as_ref().is_some_and(|(best, _)| target <= *best) {
                 continue;
             }
-            if let Some(package) = entry.package() {
+            if let Some(package) = entry.package(setup) {
                 self.candidate = Some((target, package));
             }
         }
@@ -108,10 +116,9 @@ impl Feed {
 }
 
 impl Entry {
-    fn package(self) -> Option<Package> {
+    fn package(self, name: String) -> Option<Package> {
         let tag = self.tag_name;
         let label = tag.strip_prefix('v').unwrap_or(&tag);
-        let name = format!("Path-Rebuilt-Preview-Setup-{label}.exe");
         let mut matched = self.assets.into_iter().filter(|asset| asset.name == name);
         let asset = matched.next()?;
         if matched.next().is_some() || asset.state != "uploaded" || asset.id == 0 || !(1..=MAX_SETUP_SIZE).contains(&asset.size) {
@@ -227,7 +234,25 @@ mod tests {
     }
 
     fn release(version: &str, draft: bool, assets: Vec<serde_json::Value>) -> serde_json::Value {
-        json!({"tag_name": format!("v{version}"), "draft": draft, "assets": assets})
+        json!({"tag_name": format!("v{version}"), "name": format!("Path Rebuilt {version} Preview"), "draft": draft, "assets": assets})
+    }
+
+    #[test]
+    fn lightweight_releases_do_not_determine_rebuilt_update_status() {
+        let mut light = release("0.3.15", false, vec![asset("0.3.15", 1)]);
+        light["name"] = json!("Path 0.3.15 Preview");
+        light["assets"][0]["name"] = json!("Path-Preview-Setup-0.3.15-x64.exe");
+        let only_light = json!([light]).to_string();
+        for installed in ["0.3.1", "0.3.15", "0.3.60"] {
+            assert_eq!(select(&only_light, installed).unwrap_err(), EMPTY_FEED);
+        }
+        let mut rebuilt = release("0.3.10", false, vec![asset("0.3.10", 2)]);
+        rebuilt["name"] = serde_json::Value::Null;
+        let both = json!([light, rebuilt]).to_string();
+        assert_eq!(select(&both, "0.3.8").unwrap().unwrap().id, 2);
+        assert!(select(&both, "0.3.10").unwrap().is_none());
+        let incomplete = json!([light, release("0.3.12", false, vec![])]).to_string();
+        assert_eq!(select(&incomplete, "0.3.10").unwrap_err(), NO_PACKAGE);
     }
 
     #[test]
