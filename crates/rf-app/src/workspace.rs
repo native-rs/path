@@ -4058,10 +4058,9 @@ impl Workspace {
     /// Right-click on a sidebar folder/drive: the Explorer menu (eject, properties, format…)
     /// plus open in new tab/window and pin/unpin.
     fn sidebar_menu(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let shift = unsafe {
-            windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(windows::Win32::UI::Input::KeyboardAndMouse::VK_SHIFT.0 as i32) < 0
-        };
-        self.sidebar_menu_at(path, shift, window.mouse_position(), window, cx);
+        let menu = &cx.global::<crate::settings::Settings>().menu;
+        let classic = menu.always_classic || (menu.shift_classic && crate::ctx_menu::shift_down());
+        self.sidebar_menu_at(path, classic, window.mouse_position(), window, cx);
     }
 
     /// The sidebar's folder menu at `at`; `classic`: Windows' own menu (extended verbs) instead of ours.
@@ -4832,6 +4831,7 @@ impl Workspace {
             && tab.selection_paths().iter().all(|p| rf_archive::is_supported(p));
         // a phone's folder takes a cut, a delete and a paste through Windows' engine (issue 221); its items are not renamed here
         let in_shell = matches!(tab.location(), Location::Shell { .. });
+        let can_show_properties = has_sel || in_folder || in_shell || matches!(tab.location(), Location::Library { .. });
         let can_organize = can_sort_or_filter(tab.location());
         let writable_sel = has_sel;
         let renamable_sel = has_sel && !in_shell;
@@ -5033,7 +5033,7 @@ impl Workspace {
                     cmd("cb-delete", L::Trash, "Sil  (Del)", writable_sel, look("delete"), cx, |this, w, cx| this.with_tab(cx, |v, cx| v.delete_selected(false, w, cx))).into_any_element()
                 }),
                 "props" => on("props").then(|| {
-                    cmd("cb-props", L::Wrench, "Özellikler  (Alt+Enter)", in_folder || in_shell, look("props"), cx, |this, _, cx| {
+                    cmd("cb-props", L::Wrench, "Özellikler  (Alt+Enter)", can_show_properties, look("props"), cx, |this, _, cx| {
                         this.with_tab(cx, |v, cx| v.properties(cx))
                     })
                     .into_any_element()

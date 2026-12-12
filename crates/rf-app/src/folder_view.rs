@@ -10341,6 +10341,13 @@ impl Render for FolderView {
                     this.bin_view(cx).update(cx, |bin, cx| bin.keyboard_context_menu(window, cx));
                     return;
                 }
+                if matches!(this.location(), Location::Home)
+                    && let Some(home) = &this.home_selected
+                    && home.section != HomeSection::Recent
+                {
+                    cx.emit(FolderEvent::SidebarMenu(home.target.0.clone()));
+                    return;
+                }
                 let bg = if matches!(this.location(), Location::Shell { .. }) {
                     this.selected.is_empty()
                 } else {
