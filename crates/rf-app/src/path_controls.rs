@@ -73,7 +73,7 @@ pub(crate) fn drive_percent(space: rf_win::volume::VolumeSpace) -> Option<String
 
 #[cfg(test)]
 mod drive_capacity_tests {
-    use super::*;
+    use super::drive_percent;
     #[test]
     fn percentages_only_reach_endpoints_when_the_corresponding_byte_count_is_exact() {
         let pct = |total, available| drive_percent(rf_win::volume::VolumeSpace {
