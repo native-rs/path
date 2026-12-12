@@ -316,7 +316,7 @@ pub fn english_of(shown: &str) -> Option<&'static str> {
                 None => tr,
                 Some(i) => table(i).and_then(|t| t.get(&key_id(tr)).copied()).unwrap_or(en),
             };
-            m.entry(local).or_insert(en);
+            m.entry(path_label(local)).or_insert_with(|| path_label(en));
         }
         Box::leak(Box::new(m))
     });
@@ -523,6 +523,14 @@ mod tests {
             assert!(!en.is_empty(), "empty English for {tr:?}");
         }
         assert_eq!(EN.len(), crate::i18n_en::EN.len());
+    }
+
+    #[test]
+    fn settings_search_uses_the_displayed_product_name() {
+        set(Lang::from_code("ru-RU"));
+        let title = t("Windows başladığında rustyfiles'ı aç");
+        assert_eq!(title, "Открывать Path при запуске Windows");
+        assert_eq!(english_of(title), Some("Open Path when Windows starts"));
     }
 
     #[test]
