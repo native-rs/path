@@ -593,12 +593,15 @@ mod tests {
     }
 
     #[test]
-    fn turkish_is_identity_and_english_translates() {
+    fn turkish_keeps_source_wording_with_path_branding_and_english_translates() {
         // One test mutates the global language; keep everything in it.
         set(Lang::Tr);
-        for (tr, _) in crate::i18n_en::EN {
-            assert_eq!(t(tr), *tr);
+        for &(tr, _) in crate::i18n_en::EN {
+            if !tr.to_ascii_lowercase().contains("rustyfiles") {
+                assert_eq!(t(tr), tr);
+            }
         }
+        assert_eq!(t("rustyfiles motorları ve Windows"), "Path motorları ve Windows");
         assert_eq!(items(1), "1 öğe");
         assert_eq!(pct(53.), "%53");
         set(Lang::En);
