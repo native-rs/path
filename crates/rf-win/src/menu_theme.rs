@@ -31,11 +31,11 @@ pub fn set_wanted(dark: Option<bool>) {
 }
 
 /// The mode for a wish (see [`set_wanted`]) and the system's app theme.
-fn mode_for(wanted: u8, system_dark: bool) -> u8 {
+fn mode_for(wanted: u8, system_dark: impl FnOnce() -> bool) -> u8 {
     let dark = match wanted {
         1 => false,
         2 => true,
-        _ => system_dark,
+        _ => system_dark(),
     };
     if dark { FORCE_DARK } else { FORCE_LIGHT }
 }
@@ -43,7 +43,7 @@ fn mode_for(wanted: u8, system_dark: bool) -> u8 {
 /// Call right before a menu of Windows' is opened: the process's menus are given the app's theme (nothing when it is the one given
 /// last time).
 pub fn apply() {
-    let mode = mode_for(WANTED.load(Ordering::Relaxed), crate::accent::apps_use_dark());
+    let mode = mode_for(WANTED.load(Ordering::Relaxed), crate::accent::apps_use_dark);
     if GIVEN.swap(mode, Ordering::Relaxed) == mode || crate::osver::build() < 18362 {
         return;
     }
@@ -69,9 +69,9 @@ mod tests {
 
     #[test]
     fn the_menus_follow_the_apps_theme_and_the_system_only_when_asked() {
-        assert_eq!(mode_for(2, false), FORCE_DARK);
-        assert_eq!(mode_for(1, true), FORCE_LIGHT);
-        assert_eq!(mode_for(0, true), FORCE_DARK);
-        assert_eq!(mode_for(0, false), FORCE_LIGHT);
+        assert_eq!(mode_for(2, || panic!("forced theme read registry")), FORCE_DARK);
+        assert_eq!(mode_for(1, || panic!("forced theme read registry")), FORCE_LIGHT);
+        assert_eq!(mode_for(0, || true), FORCE_DARK);
+        assert_eq!(mode_for(0, || false), FORCE_LIGHT);
     }
 }

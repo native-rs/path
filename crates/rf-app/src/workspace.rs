@@ -159,7 +159,7 @@ pub struct Workspace {
     /// (dark, system appearance) last pushed to the window frame (see render).
     frame_dark: Option<(bool, WindowAppearance)>,
     /// Background material last applied to the window.
-    applied_backdrop: Option<crate::settings::BackdropPref>,
+    applied_backdrop: Option<(crate::settings::BackdropPref, bool)>,
     /// The backdrop setting last seen: a change of it lets Glass try again after a failure.
     backdrop_pref_seen: Option<crate::settings::BackdropPref>,
     /// This window's Glass: the HWND the engine was given (0: none), the tint it was given, and whether it failed (the window is on Mica).
@@ -7909,9 +7909,7 @@ impl Render for Workspace {
         // (the Open / Save window is matte, see `Palette::matte`, unless the material is Mica: Mica shows the wallpaper's colour, never
         // the program the window opens over, and a user missed it there, issue 226)
         // (or when the user wants the window's own material there too, HyperGlass included: Settings › Advanced)
-        let picker_matte = self.picker.is_some()
-            && !cx.global::<crate::settings::Settings>().picker_see_through
-            && !matches!(cx.global::<crate::settings::Settings>().backdrop_in_use(), crate::settings::BackdropPref::Mica | crate::settings::BackdropPref::MicaAlt);
+        let picker_matte = theme::picker_uses_matte(cx.global::<crate::settings::Settings>(), self.picker.is_some());
         let p = if picker_matte { p.matte() } else { p };
         // Mica / frame follow the app's theme, not only the system one (re-applied when either
         // changes: GPUI resets it on a system theme switch)
@@ -7945,28 +7943,16 @@ impl Render for Workspace {
         let backdrop = if backdrop == BackdropPref::Glass && self.glass_failed { BackdropPref::Mica } else { backdrop };
         // (and it asks for no glass, Acrylic or tinted Mica of its own: the palette paints it; so does the pure black theme, whose
         // black must not let anything through)
-        let black = crate::settings::theme_override() == crate::settings::ThemePref::Black;
-        let backdrop = if picker_matte || black { BackdropPref::Solid } else { backdrop };
-        if self.applied_backdrop != Some(backdrop) {
-            let was_glass = self.applied_backdrop == Some(BackdropPref::Glass);
-            self.applied_backdrop = Some(backdrop);
+        let backdrop = theme::workspace_backdrop(backdrop, picker_matte, prefs.theme);
+        let cleartype = backdrop == BackdropPref::Solid && prefs.solid_cleartype;
+        let material_changed = self.applied_backdrop != Some((backdrop, cleartype));
+        if material_changed {
+            let was_glass = matches!(self.applied_backdrop, Some((BackdropPref::Glass, _)));
+            self.applied_backdrop = Some((backdrop, cleartype));
             if was_glass {
                 self.stop_glass(window);
             }
-            window.set_background_appearance(theme::main_window_material(match backdrop {
-                BackdropPref::Mica => WindowBackgroundAppearance::MicaBackdrop,
-                BackdropPref::MicaAlt => WindowBackgroundAppearance::MicaAltBackdrop,
-                BackdropPref::Acrylic => WindowBackgroundAppearance::Blurred,
-                // with "ClearType text" an opaque window, which is what lets GPUI draw ClearType text (from the next time it opens)
-                BackdropPref::Solid if crate::settings::solid_cleartype() => WindowBackgroundAppearance::Opaque,
-                // opaque surface painted by the palette; keep Mica under it so a switch back is instant
-                BackdropPref::Solid => WindowBackgroundAppearance::MicaBackdrop,
-                // The glass is a second DirectComposition target behind the scene, so the scene must become see-through, but only once the
-                // engine has drawn (`check_glass` does that): until then, and for good if the engine gives up, the window has Mica.
-                BackdropPref::Glass => WindowBackgroundAppearance::MicaBackdrop,
-            }));
-            // (a main window keeps the system's corners whatever the material: Acrylic asks for a popup's small ones, issue 385)
-            rf_win::window::set_system_corners(crate::look::window::hwnd_of(window));
+            window.set_background_appearance(theme::workspace_material(backdrop, cleartype).0);
             if backdrop == BackdropPref::Glass {
                 self.start_glass(p.dark, window, cx);
             }
@@ -7995,14 +7981,12 @@ impl Render for Workspace {
             );
         }
         let frame_key = (p.dark, window.appearance());
-        if self.frame_dark != Some(frame_key) {
+        if material_changed || self.frame_dark != Some(frame_key) {
             self.frame_dark = Some(frame_key);
             self.rail_peek_bg = None;
-            use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-            if let Ok(h) = window.window_handle() {
-                if let RawWindowHandle::Win32(w) = h.as_raw() {
-                    rf_win::window::set_dark_mode(w.hwnd.get(), p.dark);
-                }
+            let hwnd = crate::look::window::hwnd_of(window);
+            if hwnd != 0 {
+                rf_win::window::apply_workspace_frame(hwnd, theme::workspace_material(backdrop, cleartype).1, p.dark);
             }
         }
         self.viewport_w = f32::from(window.viewport_size().width);

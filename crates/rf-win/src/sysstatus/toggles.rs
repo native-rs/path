@@ -34,7 +34,7 @@ pub fn theme_values(dark: bool) -> [(&'static str, u32); 2] {
 
 /// Whether programs are in dark mode now (no value: Windows' default, light).
 pub fn is_dark() -> bool {
-    windows_registry::CURRENT_USER.open(PERSONALIZE).ok().and_then(|k| k.get_u32("AppsUseLightTheme").ok()) == Some(0)
+    crate::accent::apps_use_dark()
 }
 
 /// The user pressed the button: switches Windows to dark or to light, on a thread of its own (telling every program takes a

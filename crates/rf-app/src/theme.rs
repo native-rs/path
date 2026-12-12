@@ -381,6 +381,33 @@ pub fn main_window_material(wanted: WindowBackgroundAppearance) -> WindowBackgro
     }
 }
 
+pub fn picker_uses_matte(settings: &crate::settings::Settings, picker: bool) -> bool {
+    use crate::settings::BackdropPref;
+    picker && !settings.picker_see_through && !matches!(settings.backdrop_in_use(), BackdropPref::Mica | BackdropPref::MicaAlt)
+}
+
+pub fn workspace_backdrop(backdrop: crate::settings::BackdropPref, matte: bool, theme: crate::settings::ThemePref) -> crate::settings::BackdropPref {
+    if matte || theme == crate::settings::ThemePref::Black { crate::settings::BackdropPref::Solid } else { backdrop }
+}
+
+pub fn workspace_material(backdrop: crate::settings::BackdropPref, cleartype: bool) -> (WindowBackgroundAppearance, rf_win::window::Backdrop) {
+    use crate::settings::BackdropPref;
+    use rf_win::window::Backdrop;
+    let (surface, frame) = match backdrop {
+        BackdropPref::Solid if cleartype => (WindowBackgroundAppearance::Opaque, Backdrop::None),
+        BackdropPref::Solid => (WindowBackgroundAppearance::Transparent, Backdrop::None),
+        BackdropPref::Mica | BackdropPref::Glass => (WindowBackgroundAppearance::MicaBackdrop, Backdrop::Mica),
+        BackdropPref::MicaAlt => (WindowBackgroundAppearance::MicaAltBackdrop, Backdrop::MicaAlt),
+        BackdropPref::Acrylic => (WindowBackgroundAppearance::Blurred, Backdrop::Acrylic),
+    };
+    (main_window_material(surface), frame)
+}
+
+pub fn initial_workspace_material(settings: &crate::settings::Settings, picker: bool) -> WindowBackgroundAppearance {
+    let backdrop = workspace_backdrop(settings.backdrop_in_use(), picker_uses_matte(settings, picker), settings.theme);
+    workspace_material(backdrop, settings.solid_cleartype).0
+}
+
 /// The material of a popup (a menu, a flyout, a drop-down list): real glass when it was opened from a window that shows glass,
 /// else Windows' Acrylic, else none (and then [`popup_fill`] is its surface).
 pub fn popup_material(liquid: bool) -> WindowBackgroundAppearance {

@@ -6,6 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+native-bridge = { path = "../../vendor/native-bridge" }
 native-fs = { path = "../../vendor/native-sdk/crates/native-fs" }
 # (the portable copy takes the installed copy's settings without its tabs: portable.rs)
 toml.workspace = true

@@ -6,6 +6,24 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_TOPMOST,
 };
 
+pub use native_bridge::window::Backdrop;
+
+/// GPUI owns the rendering surface. Apply the corresponding Windows frame once
+/// the surface has been configured, including an explicit reset for Solid.
+pub fn apply_workspace_frame(hwnd: isize, backdrop: Backdrop, dark: bool) {
+    use native_bridge::window::{CornerStyle, WindowChrome, apply_chrome};
+    if crate::osver::system_backdrops() {
+        let chrome = WindowChrome { backdrop, corners: CornerStyle::Default, dark_mode: dark };
+        if let Err(error) = apply_chrome(hwnd, chrome) {
+            log::debug!("Path window frame: {error}");
+        }
+    } else {
+        // Legacy Acrylic is provided by GPUI on Windows 10.
+        set_dark_mode(hwnd, dark);
+        set_system_corners(hwnd);
+    }
+}
+
 /// Keeps the window above all non-topmost windows ("compact overlay" / always on top).
 pub fn set_topmost(hwnd: isize, on: bool) -> windows::core::Result<()> {
     let after = if on { HWND_TOPMOST } else { HWND_NOTOPMOST };

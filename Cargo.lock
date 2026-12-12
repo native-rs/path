@@ -5151,6 +5151,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "native-bridge"
+version = "0.1.0"
+dependencies = [
+ "thiserror 2.0.21",
+ "windows-sys 0.59.0",
+]
+
+[[package]]
 name = "native-fs"
 version = "0.1.0"
 dependencies = [
@@ -7021,6 +7029,7 @@ dependencies = [
  "kamadak-exif",
  "log",
  "md-5",
+ "native-bridge",
  "native-fs",
  "notify",
  "parking_lot",

@@ -490,7 +490,7 @@ fn open_main_window_handle(
         window_bounds: Some(bounds),
         display_id,
         window_min_size: Some(size(px(720.), px(420.))),
-        window_background: crate::theme::window_material(WindowBackgroundAppearance::MicaBackdrop),
+        window_background: crate::theme::initial_workspace_material(cx.global::<crate::settings::Settings>(), false),
         ..TitleBar::window_options()
     };
     match gpui_kit::open_window(options, cx, move |window, cx| cx.new(|cx| Workspace::new(start, ipc, window, cx))) {

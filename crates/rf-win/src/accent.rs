@@ -131,7 +131,7 @@ pub fn system_is_dark() -> bool {
 
 /// Whether apps are asked to use the dark theme (the other of the two settings; rustyfiles' own windows use it by default).
 pub fn apps_use_dark() -> bool {
-    dark_from_value(theme_value("AppsUseLightTheme"))
+    native_bridge::theme::detect_system_theme() == native_bridge::theme::SystemTheme::Dark
 }
 
 #[cfg(test)]
