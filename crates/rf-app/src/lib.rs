@@ -645,6 +645,16 @@ fn select_arg(args: &[String]) -> Option<String> {
     (lower.starts_with("/select,") || lower.starts_with("-select,")).then(|| clean(&all[8..])).flatten()
 }
 
+// The receiving window may have started in a different working directory.
+// Resolve filesystem arguments in the caller, without opening files or following links.
+fn launch_path(path: String) -> String {
+    let p = std::path::Path::new(&path);
+    if p.is_absolute() {
+        return path;
+    }
+    std::path::absolute(p).ok().and_then(|p| p.into_os_string().into_string().ok()).unwrap_or(path)
+}
+
 /// The window layer the program is built with is our fork of gpui-pre-windows, and only it.
 ///
 /// WHY. The fork takes the place of the registry's crate through `[patch.crates-io]`, and a patch only applies while its version is
@@ -729,6 +739,19 @@ pub fn main() {
     wait_for_the_old_one();
     // Not in the installation folder: the updater renames it, and Windows refuses while it is a working directory of this process
     // or of anything this process starts (`rf_win::ownfolder`). Before everything else, so that every child inherits the way out.
+    let raw_args: Vec<_> = std::env::args().skip(1).collect();
+    let requested_file = select_arg(&raw_args).map(launch_path);
+    // Keep commands and shell locations verbatim. Ordinary paths must be resolved
+    // before leave() changes the process directory or another instance receives them.
+    let folder_args: Vec<_> = raw_args.iter().map(|arg| {
+        let arg = arg.trim().trim_matches('"');
+        let scheme = arg.find(':').is_some_and(|i| i != 1);
+        if arg.is_empty() || scheme || arg.starts_with('-') || arg.to_ascii_lowercase().starts_with("/select,") {
+            arg.to_owned()
+        } else {
+            launch_path(arg.to_owned())
+        }
+    }).collect();
     rf_win::ownfolder::leave();
     // `--open-with-folder <file> <property> <1|0>`: a file opened in a packaged app with its folder, from a process that ends at once
     // (see rf_win::neighbours::launch)
@@ -872,7 +895,7 @@ pub fn main() {
         // which mode it runs in: found by looking at the shell window (read-only); only logged for now
         shell::note_host_start(&std::env::args().skip(1).collect::<Vec<_>>());
     }
-    let arg = std::env::args().nth(1).map(|a| a.trim().trim_matches('"').to_string()).filter(|a| !a.is_empty());
+    let arg = folder_args.first().cloned().filter(|a| !a.is_empty());
     let arg = arg.filter(|_| !open_look_settings && pick.is_none() && !bar_preview && !quick_search && !dock && !no_window && !background_start && !snip_only);
     // jump list task "New window"
     let new_window = arg.as_deref() == Some(rf_win::jumplist::NEW_WINDOW_ARG);
@@ -887,16 +910,13 @@ pub fn main() {
     // with its error, and the first one that is there opens instead; `first_taken` is how many arguments that used up
     let mut first_taken = 1;
     let arg = match arg {
-        Some(a) if std::env::args().nth(2).is_some() && !a.starts_with("::") && !a.to_ascii_lowercase().starts_with("shell:") && !a.starts_with("/") && !a.starts_with('-') && !std::path::Path::new(&a).exists() => {
-            let later = std::env::args()
-                .enumerate()
-                .skip(2)
-                .map(|(i, x)| (i, x.trim().trim_matches('"').to_string()))
-                .find(|(_, x)| !x.is_empty() && !x.starts_with("--") && is_dir_bounded(PathBuf::from(x), std::time::Duration::from_secs(2)) == Some(true));
+        Some(a) if folder_args.len() > 1 && !a.starts_with("::") && !a.to_ascii_lowercase().starts_with("shell:") && !a.starts_with("/") && !a.starts_with('-') && !std::path::Path::new(&a).exists() => {
+            let later = folder_args.iter().enumerate().skip(1)
+                .find(|(_, x)| !x.is_empty() && !x.starts_with("--") && is_dir_bounded(PathBuf::from(x.as_str()), std::time::Duration::from_secs(2)) == Some(true));
             match later {
                 Some((i, x)) => {
-                    first_taken = i;
-                    Some(x)
+                    first_taken = i + 1;
+                    Some(x.clone())
                 }
                 None => Some(a),
             }
@@ -907,10 +927,9 @@ pub fn main() {
     // Explorer's `/select,<file>`: its folder, with the file selected
     // (callers also write `/select, <file>`: the path then comes as the next argument)
     // (and `--select <file>`, issue 848: the same for scripts and agents that do not know Explorer's form)
-    let all_args = std::env::args().skip(1).collect::<Vec<_>>();
-    let dashed_select = all_args.first().is_some_and(|a| a.eq_ignore_ascii_case("--select") || a.to_ascii_lowercase().starts_with("--select="));
+    let dashed_select = raw_args.first().is_some_and(|a| a.eq_ignore_ascii_case("--select") || a.to_ascii_lowercase().starts_with("--select="));
     let mut select = {
-        select_arg(&all_args)
+        requested_file
             // bounded like the folder check below: an offline share must not hold the window
             .filter(|file| {
                 PathBuf::from(file)
@@ -920,7 +939,7 @@ pub fn main() {
     };
     if dashed_select && select.is_none() {
         // (not handed to Explorer, which knows no `--select`: the caller is told by the exit code)
-        log::warn!("--select: no such folder: {:?}", all_args.get(1..));
+        log::warn!("--select: no such folder: {:?}", raw_args.get(1..));
         std::process::exit(2);
     }
     let arg = if select.is_some() { None } else { arg };
@@ -1030,9 +1049,7 @@ pub fn main() {
     // first (issue 125). Only plain folders that are there (one that is gone is passed over without a word), after a first argument that
     // was one too.
     let more_folders: Vec<String> = if matches!(start, Some(Location::Path(_))) && select.is_none() {
-        std::env::args()
-            .skip(first_taken + 1)
-            .map(|a| a.trim().trim_matches('"').to_string())
+        folder_args.into_iter().skip(first_taken)
             .filter(|a| !a.is_empty() && !a.starts_with("--") && is_dir_bounded(PathBuf::from(a), std::time::Duration::from_secs(2)) == Some(true))
             .collect()
     } else {
