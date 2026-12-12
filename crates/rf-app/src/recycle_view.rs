@@ -83,6 +83,7 @@ struct Band {
 
 pub struct RecycleView {
     items: Vec<RecycleItem>,
+    total_bytes: u64,
     /// The rows shown: indices into `items`, filtered and in sort order.
     order: Vec<usize>,
     /// Indices into `items`.
@@ -153,6 +154,7 @@ impl RecycleView {
         let _images_sub = cx.observe(&images, |_, _, cx| cx.notify());
         let mut this = Self {
             items: Vec::new(),
+            total_bytes: 0,
             order: Vec::new(),
             selected: HashSet::new(),
             anchor: None,
@@ -190,14 +192,18 @@ impl RecycleView {
         self.loading = true;
         let work = cx.background_spawn(async move {
             rf_win::shell::ensure_com();
-            rf_win::recycle::list().unwrap_or_default()
+            let items = rf_win::recycle::list().unwrap_or_default();
+            let total = items.iter().map(|item| item.size).sum();
+            (items, total)
         });
         self._task = Some(cx.spawn(async move |this, cx| {
-            let items = work.await;
+            let (items, total) = work.await;
             let _ = this.update(cx, |v, cx| {
+                v.total_bytes = total;
                 v.items = items;
                 v.rearrange(cx);
                 v.selected.clear();
+                v.anchor = None;
                 v.loading = false;
                 v.busy = false;
                 cx.notify();
@@ -207,6 +213,9 @@ impl RecycleView {
     }
 
     fn rearrange(&mut self, cx: &App) {
+        self.band = None;
+        self.sweep = None;
+        self.drag_from = None;
         let query = self.search.as_ref().map(|s| s.read(cx).value().to_string()).unwrap_or_default();
         self.order = arrange(&self.items, &query, self.sort.0, self.sort.1);
         // an item filtered away is not acted on
@@ -237,12 +246,12 @@ impl RecycleView {
     /// commands, its search box, its count and the last command's answer).
     pub(crate) fn bar(&self) -> BinBar {
         BinBar {
-            has_sel: !rf_core::recycle_bin::command_targets(&self.order, &self.selected).is_empty(),
+            has_sel: !self.selected.is_empty(),
             busy: self.busy,
             empty: self.items.is_empty(),
             count: self.items.len(),
             shown: self.order.len(),
-            total: self.items.iter().map(|i| i.size).sum(),
+            total: self.total_bytes,
             status: self.status.clone(),
         }
     }
@@ -475,7 +484,7 @@ impl RecycleView {
                     Item::action(t!("Kes"), MenuIcon::Lucide(L::Scissors), move |_, cx| {
                         let _ = me.update(cx, |v, cx| v.cut_selected(cx));
                     })
-                    .hint("Ctrl+X")
+                    .hint(crate::keymap_editor::menu_keys("Ctrl+X", cx))
                     .enabled(!self.busy),
                 );
             }
@@ -485,22 +494,27 @@ impl RecycleView {
                     Item::action(t!("Kalıcı olarak sil"), MenuIcon::Lucide(L::TrashOff), move |window, cx| {
                         let _ = me.update(cx, |v, cx| v.delete_selected(window, cx));
                     })
-                    .hint("Shift+Del")
+                    .hint(crate::keymap_editor::menu_keys("Shift+Del", cx))
                     .enabled(!self.busy),
                 );
             }
             items.push(Item::Separator);
         }
-        let props = me.clone();
-        items.push(Item::action(t!("Özellikler"), MenuIcon::Lucide(L::Info), move |_, cx| {
-            if row.is_some() {
-                let _ = props.update(cx, |v, cx| v.properties(cx));
-            } else {
-                crate::recycle_settings_view::open_properties(false, cx);
+        let show_properties = cx.global::<crate::settings::Settings>().menu.properties;
+        if show_properties {
+            let props = me.clone();
+            items.push(Item::action(t!("Özellikler"), MenuIcon::Lucide(L::Info), move |_, cx| {
+                if row.is_some() {
+                    let _ = props.update(cx, |v, cx| v.properties(cx));
+                } else {
+                    crate::recycle_settings_view::open_properties(false, cx);
+                }
+            }).hint(crate::keymap_editor::menu_keys("Alt+Enter", cx)));
+        }
+        if row.is_some() || !show_properties {
+            if row.is_some() && show_properties {
+                items.push(Item::Separator);
             }
-        }).hint(crate::keymap_editor::menu_keys("Alt+Enter", cx)));
-        if row.is_some() {
-            items.push(Item::Separator);
             items.push(Item::action(t!("Geri Dönüşüm Kutusu ayarları…"), MenuIcon::Lucide(L::Settings), move |window, cx| {
                 let _ = me.update(cx, |v, cx| v.open_settings(window, cx));
             }));
@@ -717,7 +731,7 @@ impl Render for RecycleView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.row_hit = false;
         let p = Palette::for_window(window);
-        let total: u64 = self.items.iter().map(|i| i.size).sum();
+        let total = self.total_bytes;
         let has_sel = !self.selected.is_empty();
         let search = self.search_box(window, cx);
         let filtered = self.order.len() != self.items.len();
