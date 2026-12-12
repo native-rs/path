@@ -1132,9 +1132,7 @@ fn valid_file_name(value: &str) -> bool {
 }
 
 fn open_with_native(path: &Path) -> bool {
-    if path
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+    if path.to_str().is_some_and(native_contracts::archive_name)
         && open_archive(path).is_ok()
     {
         return true;
