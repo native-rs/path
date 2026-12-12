@@ -38,16 +38,14 @@ if ((Get-PeMachine $dialogs.FullName) -ne 0x8664 -or (Get-PeMachine $dialogsX86.
 }
 if ($program.VersionInfo.OriginalFilename -ne 'Path.exe' -or
     $program.VersionInfo.ProductName -ne 'native. Path' -or
-    $program.VersionInfo.ProductVersion -ne $version) {
+    $program.VersionInfo.ProductVersion -ne $version -or
+    $directLook.VersionInfo.OriginalFilename -ne 'directlook.exe' -or
+    $directLook.VersionInfo.ProductName -ne 'native. Path') {
     throw 'Build the adapted Path and DirectLook binaries before packaging.'
 }
-foreach ($directory in @('current','current/dialog-x86','assets','licenses','data')) {
+foreach ($directory in @('current','assets','licenses','data')) {
     New-Item -ItemType Directory -Path (Join-Path $stage $directory) -Force | Out-Null
 }
-Copy-Item -LiteralPath $program.FullName -Destination (Join-Path $stage 'current/Path.exe')
-Copy-Item -LiteralPath $directLook.FullName -Destination (Join-Path $stage 'current/directlook.exe')
-Copy-Item -LiteralPath $dialogs.FullName -Destination (Join-Path $stage 'current/path_dialog.dll')
-Copy-Item -LiteralPath $dialogsX86.FullName -Destination (Join-Path $stage 'current/dialog-x86/path_dialog.dll')
 Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination (Join-Path $stage 'licenses/LICENSE-upstream.txt')
 Copy-Item -LiteralPath (Join-Path $root 'crates/rf-app/assets/gravity/LICENSE') -Destination (Join-Path $stage 'licenses/LICENSE-gravity.txt')
 Copy-Item -LiteralPath (Join-Path $root 'crates/rf-app/assets/path.ico') -Destination (Join-Path $stage 'assets/path.ico')
@@ -57,6 +55,6 @@ New-Item -ItemType File -Path (Join-Path $stage '.portable') | Out-Null
 
 $art = Join-Path $root 'installer/art'
 $recipe = Join-Path $root 'installer/Path-Preview.iss'
-& $InnoSetup "/DPreviewRoot=$stage" "/DSetupArt=$art" "/DPathVersion=$version" "/O$output" $recipe
+& $InnoSetup "/DPreviewRoot=$stage" "/DPreviewBinaries=$($program.DirectoryName)" "/DPreviewBinariesX86=$($dialogsX86.DirectoryName)" "/DSetupArt=$art" "/DPathVersion=$version" "/O$output" $recipe
 if ($LASTEXITCODE -ne 0) { throw "Inno Setup exited with $LASTEXITCODE." }
 Get-FileHash -LiteralPath (Join-Path $output "Path-Rebuilt-Preview-Setup-$version.exe")

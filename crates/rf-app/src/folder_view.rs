@@ -6804,6 +6804,10 @@ impl FolderView {
         let dir = self.current_dir();
         let r = &mut self.ring;
         r.seen = Some(Instant::now());
+        if r.open.as_ref().is_some_and(|ring| ring.mode == cr::Mode::Drag) && crate::workspace::explicit_file_drop() {
+            r.end();
+            return (false, true, None);
+        }
         if let Some(ring) = r.open.as_mut() {
             let d = at - ring.center;
             match cr::hit(f32::from(d.x), f32::from(d.y), ring.targets.len()) {
@@ -6835,7 +6839,11 @@ impl FolderView {
             r.paths = Some((std::rc::Rc::new(paths.to_vec()), here));
             r.rest = None;
         }
-        if !r.paths.as_ref().is_some_and(|(_, here)| *here) || r.rest.is_some_and(|(p, _)| cr::still(p, at)) {
+        if !r.paths.as_ref().is_some_and(|(_, here)| *here) || crate::workspace::explicit_file_drop() {
+            r.rest = None;
+            return (false, false, None);
+        }
+        if r.rest.is_some_and(|(p, _)| cr::still(p, at)) {
             return (false, false, None);
         }
         r.serial += 1;
@@ -6848,7 +6856,7 @@ impl FolderView {
         use crate::convert_ring as cr;
         let r = &mut self.ring;
         let Some((center, s)) = r.rest else { return };
-        if s != serial || r.open.is_some() || !cx.has_active_drag() || r.seen.is_none_or(|t| t.elapsed() > cr::QUIET) {
+        if s != serial || r.open.is_some() || !cx.has_active_drag() || crate::workspace::explicit_file_drop() || r.seen.is_none_or(|t| t.elapsed() > cr::QUIET) {
             return;
         }
         let Some((paths, true)) = r.paths.clone() else { return };
@@ -8626,15 +8634,15 @@ impl FolderView {
                         };
                         this.drag_near_edge(speed, window, cx);
                     }))
-                    .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                    .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                         this.drag_edge = None;
                         this.ring.end();
                         if let Some(dir) = this.current_dir() {
-                            crate::workspace::drop_files(paths, dir, cx);
+                            crate::workspace::drop_files(paths, dir, window, cx);
                         } else if let Some(dest) = this.shell_dest() {
                             // a phone's folder: Windows' engine copies onto the device, then the folder is read again (issue 221)
                             let view = cx.entity().downgrade();
-                            crate::workspace::drop_files_then(paths, dest, cx, move |cx| {
+                            crate::workspace::drop_files_then(paths, dest, window, cx, move |cx| {
                                 let _ = view.update(cx, |v, cx| v.refresh(cx));
                             });
                         }
@@ -8656,7 +8664,17 @@ impl FolderView {
                             .id("convert-ring")
                             .size(px(half * 2.))
                             .occlude()
-                            .on_drop(cx.listener(|this, _: &ExternalPaths, window, cx| this.ring_drop(window, cx)))
+                            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                                if crate::workspace::explicit_file_drop() {
+                                    this.ring.end();
+                                    cx.notify();
+                                    if let Some(dir) = this.current_dir() {
+                                        crate::workspace::drop_files(paths, dir, window, cx);
+                                    }
+                                } else {
+                                    this.ring_drop(window, cx);
+                                }
+                            }))
                             .when(click, |d| {
                                 d.on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
                                     let origin = this.content_origin;
@@ -11237,7 +11255,7 @@ fn file_drop_target(row: Stateful<Div>, target: PathBuf, is_dir: bool, p: &Palet
             return;
         }
         if is_dir {
-            crate::workspace::drop_files(paths, target.clone(), cx);
+            crate::workspace::drop_files(paths, target.clone(), window, cx);
         } else if program {
             crate::ops::drop_on_program(target.clone(), paths.paths().to_vec(), window, cx);
         } else {

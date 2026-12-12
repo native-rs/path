@@ -65,7 +65,12 @@ pub fn transfer(cx: &mut App, kind: Transfer, paths: Vec<PathBuf>, dest: PathBuf
     }
     let work = cx.background_spawn(async move {
         let mode = match kind { Transfer::Copy => TransferMode::Copy, Transfer::Move => TransferMode::Move };
-        let eligible = !crate::archive_view::is_browsable_path(&dest) && !paths.iter().any(|p| crate::archive_view::split_inside(p).is_some());
+        let eligible = dest.is_absolute()
+            && !crate::status_center::is_shell_name(&dest)
+            && crate::archive_view::split(&dest).is_none()
+            && paths.iter().all(|p| p.is_absolute()
+                && !crate::status_center::is_shell_name(p)
+                && crate::archive_view::split_inside(p).is_none());
         let result = path_integrations::submit_to_flow(eligible, mode, &paths, &dest);
         let mut folders = Vec::new();
         if matches!(result, Ok(Some(_))) {

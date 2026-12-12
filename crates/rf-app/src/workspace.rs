@@ -3640,7 +3640,7 @@ impl Workspace {
                     .when_some(tab_dir, |d, dir| {
                         d.drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(drop_bg))
                             .on_drag_move::<ExternalPaths>(crate::folder_view::drop_effect_over(dir.clone()))
-                            .on_drop(move |paths: &ExternalPaths, _, cx| drop_files(paths, dir.clone(), cx))
+                            .on_drop(move |paths: &ExternalPaths, window, cx| drop_files(paths, dir.clone(), window, cx))
                     });
             let item: AnyElement = match anim {
                 // grows from a compact width to its full size, contents fading in
@@ -5554,7 +5554,7 @@ impl Workspace {
                     .when_some(target.path().map(Path::to_path_buf), |d, dir| {
                         d.drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(drop_bg))
                             .on_drag_move::<ExternalPaths>(crate::folder_view::drop_effect_over(dir.clone()))
-                            .on_drop(move |paths: &ExternalPaths, _, cx| drop_files(paths, dir.clone(), cx))
+                            .on_drop(move |paths: &ExternalPaths, window, cx| drop_files(paths, dir.clone(), window, cx))
                     })
                     // a folder of the path is a place like the sidebar's: the middle button opens it in a tab of its own and the
                     // right one shows the same menu (issue 331)
@@ -5995,9 +5995,9 @@ impl Workspace {
                     .when(pin_row, |d| {
                         d.on_drag_move::<ExternalPaths>(cx.listener(move |this, ev: &DragMoveEvent<ExternalPaths>, _, cx| this.pin_insert_over(&row, ev, cx)))
                     })
-                    .on_drop(cx.listener(move |this, paths: &ExternalPaths, _, cx| match this.pin_insert.take() {
+                    .on_drop(cx.listener(move |this, paths: &ExternalPaths, window, cx| match this.pin_insert.take() {
                         Some((at, after)) if at == dir => this.pin_dropped_at(paths, &at, after, cx),
-                        _ => drop_files(paths, dir.clone(), cx),
+                        _ => drop_files(paths, dir.clone(), window, cx),
                     }))
             })
             .when_some(insert_here, |d, after| {
@@ -7315,12 +7315,12 @@ pub fn open_in_ide(dir: PathBuf, ide: String) {
 /// all it lights up (issue 835: the home button and the chevrons were shorter than the folders).
 const CRUMB_H: f32 = 24.0;
 
-pub(crate) fn drop_files(paths: &ExternalPaths, dest: PathBuf, cx: &mut App) {
-    drop_files_then(paths, dest, cx, |_| {});
+pub(crate) fn drop_files(paths: &ExternalPaths, dest: PathBuf, window: &mut Window, cx: &mut App) {
+    drop_files_then(paths, dest, window, cx, |_| {});
 }
 
 /// [`drop_files`], then `after` once the transfer is over (a phone's folder is read again: nothing watches it).
-pub(crate) fn drop_files_then(paths: &ExternalPaths, dest: PathBuf, cx: &mut App, after: impl FnOnce(&mut App) + 'static) {
+pub(crate) fn drop_files_then(paths: &ExternalPaths, dest: PathBuf, window: &mut Window, cx: &mut App, after: impl FnOnce(&mut App) + 'static) {
     let sources: Vec<PathBuf> = paths.paths().to_vec();
     if sources.is_empty() {
         return;
@@ -7338,70 +7338,65 @@ pub(crate) fn drop_files_then(paths: &ExternalPaths, dest: PathBuf, cx: &mut App
     }
     // dragged with the right button: asked first, as File Explorer asks (discussion 528)
     if gpui_windows::dnd_hint::right_button() {
-        ask_drop(sources, dest, Box::new(after), cx);
+        ask_drop(sources, dest, Box::new(after), window, cx);
         return;
     }
-    let (ctrl, shift, alt) = unsafe {
-        use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
-        (GetAsyncKeyState(VK_CONTROL.0 as i32) < 0, GetAsyncKeyState(VK_SHIFT.0 as i32) < 0, GetAsyncKeyState(VK_MENU.0 as i32) < 0)
-    };
-    drop_with_keys(sources, dest, ctrl, shift, alt, after, cx);
+    drop_with_keys(sources, dest, drop_keys(), gpui_windows::dnd_hint::allowed(), after, cx);
+}
+
+// GPUI's synthetic OLE mouse events carry empty modifiers.
+fn drop_keys() -> (bool, bool, bool) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
+    unsafe { (GetAsyncKeyState(VK_CONTROL.0 as i32) < 0, GetAsyncKeyState(VK_SHIFT.0 as i32) < 0, GetAsyncKeyState(VK_MENU.0 as i32) < 0) }
+}
+
+pub(crate) fn explicit_file_drop() -> bool {
+    gpui_windows::dnd_hint::right_button() || drop_keys() != (false, false, false)
 }
 
 /// What a right-button drop asks for, File Explorer's choices: Copy here, Move here, Create shortcuts here, Cancel. The menu opens
 /// where the items were let go; the source's allowed effects are kept for the choice (a copy-only source cannot be moved).
-fn ask_drop(sources: Vec<PathBuf>, dest: PathBuf, after: Box<dyn FnOnce(&mut App)>, cx: &mut App) {
+fn ask_drop(sources: Vec<PathBuf>, dest: PathBuf, after: Box<dyn FnOnce(&mut App)>, window: &mut Window, cx: &mut App) {
     use crate::fluent_menu::{self, MenuIcon};
     let allowed = gpui_windows::dnd_hint::allowed();
-    let Some((handle, at)) = window_under_cursor(cx) else { return };
+    let handle = window.window_handle();
+    let at = window.mouse_position();
     let after = std::rc::Rc::new(std::cell::RefCell::new(Some(after)));
     let item = |label: &'static str, icon: L, keys: (bool, bool, bool)| {
         let (sources, dest, after) = (sources.clone(), dest.clone(), after.clone());
         fluent_menu::Item::action(label, MenuIcon::Lucide(icon), move |_, cx| {
             let Some(after) = after.borrow_mut().take() else { return };
-            let (ctrl, shift, alt) = keys;
-            drop_with_keys(sources.clone(), dest.clone(), ctrl, shift, alt, after, cx);
+            if keys.2 && !dest.is_dir() { return; }
+            drop_with_keys(sources.clone(), dest.clone(), keys, allowed, after, cx);
         })
     };
-    let mut items = vec![item(t!("Buraya kopyala"), L::Copy, (true, false, false))];
+    let mut items = Vec::new();
+    if allowed & gpui_windows::dnd_hint::COPY != 0 {
+        items.push(item(t!("Buraya kopyala"), L::Copy, (true, false, false)));
+    }
     if allowed & gpui_windows::dnd_hint::MOVE != 0 {
         items.push(item(t!("Buraya taşı"), L::Scissors, (false, true, false)));
     }
-    if allowed & gpui_windows::dnd_hint::LINK != 0 && !rf_win::ftp::is_ftp(&dest) {
+    if allowed & gpui_windows::dnd_hint::LINK != 0 && !crate::status_center::is_shell_name(&dest) && dest.is_dir() {
         items.push(item(t!("Kısayolları burada oluştur"), L::Link, (false, false, true)));
     }
-    items.push(fluent_menu::Item::Separator);
+    if !items.is_empty() { items.push(fluent_menu::Item::Separator); }
     items.push(fluent_menu::Item::action(t!("İptal"), MenuIcon::Lucide(L::X), |_, _| {}));
     // (the drop is being handled inside this window's update: the menu opens right after it)
     cx.defer(move |cx| {
         let _ = handle.update(cx, |_, window, cx| {
-            fluent_menu::show(fluent_menu::Menu { quick: Vec::new(), items }, at, window, cx);
+            fluent_menu::show_drop(fluent_menu::Menu { quick: Vec::new(), items }, at, window, cx);
         });
     });
 }
 
-/// The window under the pointer and the pointer's place in it (window coordinates).
-fn window_under_cursor(cx: &mut App) -> Option<(AnyWindowHandle, Point<Pixels>)> {
-    let mut p = windows::Win32::Foundation::POINT::default();
-    unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut p) }.ok()?;
-    cx.windows().into_iter().find_map(|h| {
-        let at = h
-            .update(cx, |_, window, _| {
-                let s = window.scale_factor().max(0.01);
-                let b = window.bounds();
-                let at = point(px(p.x as f32 / s) - b.origin.x, px(p.y as f32 / s) - b.origin.y);
-                (at.x >= px(0.) && at.y >= px(0.) && at.x < b.size.width && at.y < b.size.height).then_some(at)
-            })
-            .ok()
-            .flatten()?;
-        Some((h, at))
-    })
-}
-
 /// [`drop_files_then`] with the keys decided: Ctrl copies, Shift moves, Alt (or Ctrl+Shift) makes shortcuts, none: the usual rule.
-fn drop_with_keys(sources: Vec<PathBuf>, dest: PathBuf, ctrl: bool, shift: bool, alt: bool, after: impl FnOnce(&mut App) + 'static, cx: &mut App) {
+fn drop_with_keys(sources: Vec<PathBuf>, dest: PathBuf, keys: (bool, bool, bool), allowed: u32, after: impl FnOnce(&mut App) + 'static, cx: &mut App) {
+    use gpui_windows::dnd_hint::{COPY, LINK, MOVE};
+    use rf_win::fileops::Transfer;
+    let (ctrl, shift, alt) = keys;
     // Alt or Ctrl+Shift: shortcuts to the items, made in the folder (a phone's or an FTP folder takes no shortcut: the items go as usual)
-    if crate::ops::drop_makes_links(ctrl, shift, alt, gpui_windows::dnd_hint::allowed()) && !rf_win::ftp::is_ftp(&dest) && dest.is_dir() {
+    if (crate::ops::drop_makes_links(ctrl, shift, alt, allowed) || allowed == LINK) && !crate::status_center::is_shell_name(&dest) && dest.is_dir() {
         cx.spawn(async move |cx| {
             cx.background_spawn(async move { crate::ops::make_shortcuts(&sources, &dest) }).await;
             cx.update(after);
@@ -7410,17 +7405,32 @@ fn drop_with_keys(sources: Vec<PathBuf>, dest: PathBuf, ctrl: bool, shift: bool,
         return;
     }
     // (a copy into the items' own folder is a duplicate of them, issue 219; a move there is nothing)
-    if rf_win::dnd::is_invalid_drop_as(&sources, &dest, crate::ops::drop_transfer(&sources, &dest, ctrl, shift)) {
+    let kind = match rf_win::dnd::default_transfer(&sources, &dest, ctrl, shift) {
+        Transfer::Move if allowed & MOVE != 0 => Transfer::Move,
+        _ if allowed & COPY != 0 => Transfer::Copy,
+        _ => return,
+    };
+    if rf_win::dnd::is_invalid_drop_as(&sources, &dest, kind) {
         return;
     }
-    let (sources, held) = hold_archiver_drop(sources, &std::env::temp_dir());
-    let kind = crate::ops::drop_transfer(&sources, &dest, ctrl, shift);
+    let temp = std::env::temp_dir();
+    let (sources, held) = hold_archiver_drop(sources, &temp);
+    let Some(held) = held else {
+        // Another application can discard its temporary files as soon as the drop ends.
+        if sources.iter().any(|path| path.starts_with(&temp)) {
+            crate::status_center::transfer_then(cx, kind, sources, dest, move |_, cx| after(cx));
+        } else {
+            crate::flow_transfer::transfer(cx, kind, sources, dest, move |_, cx| after(cx));
+        }
+        return;
+    };
     let count = sources.len();
     crate::status_center::transfer_then(cx, kind, sources, dest, move |arrived, cx| {
         // what was kept for the transfer goes once every item has arrived (a Discord report, 2026-12-01: 20.7 GB of a game's
         // extracted files stayed in TEMP after they had been copied to another drive). A transfer that did not finish leaves them
         // for a day (`sweep_old_drops`): the archiver's own copy is gone by then.
-        if let Some(here) = held.filter(|_| arrived.len() >= count) {
+        if arrived.len() >= count {
+            let here = held;
             std::thread::spawn(move || match std::fs::remove_dir_all(&here) {
                 Ok(()) => log::info!("drop from an archiver: {} cleaned up", here.display()),
                 Err(e) => log::warn!("drop from an archiver: could not clean up {}: {e}", here.display()),

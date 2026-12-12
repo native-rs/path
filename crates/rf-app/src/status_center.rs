@@ -1862,7 +1862,7 @@ pub fn convert_tables(cx: &mut App, sources: Vec<std::path::PathBuf>, format: rf
 }
 
 /// A place only Windows' own engine reaches: an item of a shell folder (a phone's, `::{...}`) or of an FTP server.
-fn is_shell_name(p: &std::path::Path) -> bool {
+pub(crate) fn is_shell_name(p: &std::path::Path) -> bool {
     p.to_string_lossy().starts_with("::") || rf_win::ftp::is_ftp(p)
 }
 

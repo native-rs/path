@@ -3914,7 +3914,7 @@ fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         sw("addr-real", p, s.address_real_names, |s, v| s.address_real_names = v),
     ));
     v.push(card(p, L::ArrowUpDown, "Передавать файлы через Flow",
-        Some("При вставке Flow ведёт очередь копирования и перемещения. Если Flow недоступен, передачу выполняет Path."),
+        Some("Flow показывает ход копирования и перемещения при вставке, перетаскивании и передаче между панелями. Без Flow файлы передаёт Path."),
         sw("native-flow", p, s.use_native_flow, |s, enabled| s.use_native_flow = enabled),
     ));
     part_at(v.len(), Sub::FilesArchives);

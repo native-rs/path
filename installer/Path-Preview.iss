@@ -1,13 +1,19 @@
 #ifndef PreviewRoot
   #error PreviewRoot must contain the rebuilt Path preview
 #endif
+#ifndef PreviewBinaries
+  #define PreviewBinaries PreviewRoot + "\current"
+#endif
+#ifndef PreviewBinariesX86
+  #define PreviewBinariesX86 PreviewBinaries + "\dialog-x86"
+#endif
 #ifndef SetupArt
   #error SetupArt must contain the native. installer assets
 #endif
 #ifndef PathVersion
   #error PathVersion must match Path.exe
 #endif
-#if GetVersionNumbersString(PreviewRoot + "\current\Path.exe") != PathVersion + ".0"
+#if GetVersionNumbersString(PreviewBinaries + "\Path.exe") != PathVersion + ".0"
   #error PathVersion does not match Path.exe
 #endif
 
@@ -47,10 +53,10 @@ Name: "pathdialogs"; Description: "Использовать Path в систем
 
 [Files]
 Source: "{#PreviewRoot}\current\installed.path"; DestDir: "{app}\current"; Flags: ignoreversion
-Source: "{#PreviewRoot}\current\Path.exe"; DestDir: "{app}\current"; Flags: ignoreversion
-Source: "{#PreviewRoot}\current\directlook.exe"; DestDir: "{app}\current"; Flags: ignoreversion
-Source: "{#PreviewRoot}\current\path_dialog.dll"; DestDir: "{app}\current"; Flags: ignoreversion
-Source: "{#PreviewRoot}\current\dialog-x86\path_dialog.dll"; DestDir: "{app}\current\dialog-x86"; Flags: ignoreversion
+Source: "{#PreviewBinaries}\Path.exe"; DestDir: "{app}\current"; Flags: ignoreversion
+Source: "{#PreviewBinaries}\directlook.exe"; DestDir: "{app}\current"; Flags: ignoreversion
+Source: "{#PreviewBinaries}\path_dialog.dll"; DestDir: "{app}\current"; Flags: ignoreversion
+Source: "{#PreviewBinariesX86}\path_dialog.dll"; DestDir: "{app}\current\dialog-x86"; Flags: ignoreversion
 Source: "{#PreviewRoot}\.portable"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PreviewRoot}\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "{#PreviewRoot}\data\settings.toml"; DestDir: "{app}\data"; Flags: onlyifdoesntexist uninsneveruninstall

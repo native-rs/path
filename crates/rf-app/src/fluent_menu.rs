@@ -308,36 +308,43 @@ fn host(cx: &App) -> Option<HostState> {
 
 /// Opens `menu` at `pos` (window coordinates), replacing any open menu.
 pub fn show(menu: Menu, pos: Point<Pixels>, window: &mut Window, cx: &mut App) -> Entity<MenuView> {
-    show_ex(menu, pos, None, false, false, false, None, 0., window, cx)
+    show_ex(menu, pos, None, false, false, false, None, 0., None, window, cx)
+}
+
+/// A drag source can retain the foreground while the user chooses the drop operation.
+pub fn show_drop(menu: Menu, pos: Point<Pixels>, window: &mut Window, cx: &mut App) {
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    let source = unsafe { GetForegroundWindow() }.0 as isize;
+    show_ex(menu, pos, None, false, false, false, None, 0., (source != 0).then_some(source), window, cx);
 }
 
 /// Opens a file-list context menu with Explorer-style icons when its theme is enabled.
 pub fn show_context(menu: Menu, pos: Point<Pixels>, window: &mut Window, cx: &mut App) -> Entity<MenuView> {
     let explorer_context = cx.global::<crate::settings::Settings>().windows_file_explorer_theme;
-    show_ex(menu, pos, None, explorer_context, false, false, None, 0., window, cx)
+    show_ex(menu, pos, None, explorer_context, false, false, None, 0., None, window, cx)
 }
 
 /// The file or background menu opened at the pointer; a lazy row may be held back until it has content.
 pub fn show_pointer_context(menu: Menu, pos: Point<Pixels>, hold: Option<&'static str>, window: &mut Window, cx: &mut App) -> Entity<MenuView> {
     let explorer_context = cx.global::<crate::settings::Settings>().windows_file_explorer_theme;
-    show_ex(menu, pos, None, explorer_context, false, crate::themes::flat_chrome(), hold, 0., window, cx)
+    show_ex(menu, pos, None, explorer_context, false, crate::themes::flat_chrome(), hold, 0., None, window, cx)
 }
 
 /// Opens a file-list context menu with the original app icons.
 pub fn show_context_original_icons(menu: Menu, pos: Point<Pixels>, window: &mut Window, cx: &mut App) -> Entity<MenuView> {
     let explorer_context = cx.global::<crate::settings::Settings>().windows_file_explorer_theme;
-    show_ex(menu, pos, None, explorer_context, true, false, None, 0., window, cx)
+    show_ex(menu, pos, None, explorer_context, true, false, None, 0., None, window, cx)
 }
 
 /// Desktop menus match the Dock's glass in Automatic mode, even when their own window has no glass.
 pub fn show_on_glass(menu: Menu, pos: Point<Pixels>, window: &mut Window, cx: &mut App) -> Entity<MenuView> {
-    show_ex(menu, pos, Some(crate::settings::glass_available()), false, false, false, None, 0., window, cx)
+    show_ex(menu, pos, Some(crate::settings::glass_available()), false, false, false, None, 0., None, window, cx)
 }
 
 /// [`show`] at least `width` wide: a menu of long names (Windows Terminal's profiles, "Developer Command Prompt for VS 18") that
 /// the usual width would cut short. Its submenus are as wide.
 pub fn show_wide(menu: Menu, pos: Point<Pixels>, width: f32, window: &mut Window, cx: &mut App) -> Entity<MenuView> {
-    show_ex(menu, pos, None, false, false, false, None, width, window, cx)
+    show_ex(menu, pos, None, false, false, false, None, width, None, window, cx)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -350,6 +357,7 @@ fn show_ex(
     path_context: bool,
     hold: Option<&'static str>,
     min_w: f32,
+    drop_source: Option<isize>,
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<MenuView> {
@@ -429,7 +437,7 @@ fn show_ex(
                 }
             })
             .detach();
-            watch_orphan(view.clone(), cx);
+            watch_orphan(view.clone(), drop_source, cx);
             return view;
         }
         log::warn!("menu: popup window failed, drawing in-window");
@@ -475,8 +483,8 @@ fn screen_rect(w: AnyWindowHandle, cx: &mut App) -> Option<rf_win::dock::layout:
     Some(rf_win::dock::layout::Rect { left: r.left, top: r.top, right: r.right, bottom: r.bottom })
 }
 
-/// Whether the window in front belongs to this process.
-fn front_is_ours() -> bool {
+/// The source of a right-button drag may stay in front until the first click in the menu.
+fn menu_has_foreground(drop_source: &mut Option<isize>) -> bool {
     use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
     // SAFETY: plain reads.
     unsafe {
@@ -487,14 +495,18 @@ fn front_is_ours() -> bool {
         }
         let mut pid = 0u32;
         GetWindowThreadProcessId(fg, Some(&mut pid));
-        pid == windows::Win32::System::Threading::GetCurrentProcessId()
+        let ours = pid == windows::Win32::System::Threading::GetCurrentProcessId();
+        if ours || *drop_source != Some(fg.0 as isize) {
+            *drop_source = None;
+        }
+        ours || drop_source.is_some()
     }
 }
 
 /// Watches an open pop-up menu from outside and puts it away when the usual way cannot (`geo::menu_orphaned`: a menu whose window
 /// never got the foreground is never told that it lost it). A look every [`ORPHAN_LOOK`] while this menu is the open one; nothing
 /// runs once it is closed.
-fn watch_orphan(view: Entity<MenuView>, cx: &mut App) {
+fn watch_orphan(view: Entity<MenuView>, mut drop_source: Option<isize>, cx: &mut App) {
     use rf_win::dock::panel as geo;
     let opened = Instant::now();
     cx.spawn(async move |cx| {
@@ -513,7 +525,7 @@ fn watch_orphan(view: Entity<MenuView>, cx: &mut App) {
                         let rects: Vec<_> = wins.iter().filter_map(|w| screen_rect(*w, cx)).collect();
                         rects.len() == wins.len() && !rects.iter().any(|r| r.contains(c.0, c.1))
                     });
-                if geo::menu_orphaned(outside, front_is_ours(), opened.elapsed().as_millis() as u64) {
+                if geo::menu_orphaned(outside, menu_has_foreground(&mut drop_source), opened.elapsed().as_millis() as u64) {
                     log::info!("menu: put away by its watch (it was not the window in front)");
                     let _ = h.main.update(cx, |_, window, cx| close_inner(false, window, cx));
                     return false;

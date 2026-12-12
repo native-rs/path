@@ -1115,7 +1115,7 @@ impl SidebarTree {
                     crate::spring_load::hover(&dir, ev, inside, window, cx, &open);
                 }
             })
-            .on_drop(move |paths: &ExternalPaths, _, cx| drop_files(paths, drop_dir.clone(), cx))
+            .on_drop(move |paths: &ExternalPaths, window, cx| drop_files(paths, drop_dir.clone(), window, cx))
             .into_any_element()
     }
 }
