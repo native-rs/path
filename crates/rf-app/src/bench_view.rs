@@ -19,8 +19,7 @@ use crate::settings::{self, Settings};
 use crate::t;
 use crate::theme::{self, Palette};
 
-const SITE: &str = "https://rustyfiles.com";
-const REPO: &str = "https://github.com/gelenmedya/rustyfiles";
+const REPO: &str = "https://github.com/native-rs/path";
 /// One dot of the race track stands for this long.
 const DOT_MS: f64 = 20.0;
 
@@ -76,7 +75,19 @@ fn state(cx: &mut App) -> &mut State {
 
 // ---------------------------------------------------------------- formatting
 
+fn russian() -> bool {
+    crate::i18n::active().code() == "ru-RU"
+}
+
 fn ms(v: f64) -> String {
+    if russian() {
+        return if v < 1000.0 {
+            format!("{v:.0} мс")
+        } else {
+            let precision = if v < 10_000.0 { 2 } else { 1 };
+            format!("{:.precision$} с", v / 1000.0).replace('.', ",")
+        };
+    }
     if v >= 10_000.0 {
         format!("{:.1} s", v / 1000.0)
     } else if v >= 1000.0 {
@@ -87,12 +98,12 @@ fn ms(v: f64) -> String {
 }
 
 fn mb(bytes: u64) -> String {
-    format!("{} MB", (bytes as f64 / 1_048_576.0).round() as u64)
+    format!("{} {}", (bytes as f64 / 1_048_576.0).round() as u64, if russian() { "МБ" } else { "MB" })
 }
 
 /// 2330750 → "2.330.750" (Turkish) / "2,330,750".
 pub(crate) fn count(n: u64) -> String {
-    let sep = if crate::i18n::t("1.000 dosya").starts_with("1.000") { '.' } else { ',' };
+    let sep = if russian() { '\u{202f}' } else if crate::i18n::t("1.000 dosya").starts_with("1.000") { '.' } else { ',' };
     let s = n.to_string();
     let mut out = String::new();
     for (i, c) in s.chars().enumerate() {
@@ -106,7 +117,8 @@ pub(crate) fn count(n: u64) -> String {
 
 fn times(slow: f64, fast: f64) -> String {
     let x = slow / fast.max(1.0);
-    if x >= 10.0 { format!("{x:.0}×") } else { format!("{x:.1}×") }
+    let value = if x >= 10.0 { format!("{x:.0}×") } else { format!("{x:.1}×") };
+    if russian() { value.replace('.', ",") } else { value }
 }
 
 fn test_label(t: OpenTest) -> &'static str {
@@ -121,7 +133,7 @@ fn test_label(t: OpenTest) -> &'static str {
 
 fn app_label(k: AppKind) -> &'static str {
     match k {
-        AppKind::Rustyfiles => "rustyfiles",
+        AppKind::Rustyfiles => "Path",
         AppKind::Explorer => t!("Dosya Gezgini"),
         AppKind::Files => "Files",
         AppKind::FilePilot => "File Pilot",
@@ -135,7 +147,7 @@ fn app_label(k: AppKind) -> &'static str {
 fn machine_line(m: &Machine) -> String {
     let mut parts = vec![m.cpu.clone()];
     if m.ram_gb > 0 {
-        parts.push(format!("{} GB RAM", m.ram_gb));
+        parts.push(format!("{} {}", m.ram_gb, if russian() { "ГБ ОЗУ" } else { "GB RAM" }));
     }
     if !m.disk.is_empty() {
         parts.push(m.disk.clone());
@@ -249,178 +261,8 @@ fn replay(test: OpenTest, cx: &mut App) {
 
 // ---------------------------------------------------------------- sharing
 
-/// base64url without padding.
-fn b64url(data: &[u8]) -> String {
-    const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
-    for c in data.chunks(3) {
-        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
-        for k in 0..c.len() + 1 {
-            out.push(A[(n >> (18 - 6 * k) & 63) as usize] as char);
-        }
-    }
-    out
-}
-
-fn app_key(k: AppKind) -> &'static str {
-    match k {
-        AppKind::Rustyfiles => "rf",
-        AppKind::Explorer => "ex",
-        AppKind::Files => "fi",
-        AppKind::FilePilot => "fp",
-        AppKind::Arke => "ar",
-        AppKind::ExplorerPlusPlus => "xp",
-        AppKind::DoubleCommander => "dc",
-        AppKind::Sigma => "sg",
-    }
-}
-
-/// The results as the site reads them (link format v1, agreed with the site): a small JSON,
-/// base64url, in the path of rustyfiles.com/r/…. Measurements and the PC model only.
-pub(crate) fn share_payload(r: &Results) -> serde_json::Value {
-    use serde_json::{Map, Value, json};
-    let mut open = Vec::new();
-    let mut shared: Vec<&str> = Vec::new();
-    for o in &r.open {
-        let mut row = Map::new();
-        let n = match o.test {
-            OpenTest::Start => 0,
-            OpenTest::Files1k => 1000,
-            OpenTest::Files10k => 10000,
-            OpenTest::Files100k => 100000,
-            OpenTest::Images => {
-                row.insert("img".into(), json!(true));
-                2000
-            }
-        };
-        row.insert("n".into(), json!(n));
-        for a in &o.apps {
-            let m = a.median();
-            row.insert(app_key(a.app).into(), m.map_or(Value::Null, |m| json!(m.settled_ms.round() as i64)));
-            if m.is_some_and(|m| m.shared) && !shared.contains(&app_key(a.app)) {
-                shared.push(app_key(a.app));
-            }
-        }
-        open.push(Value::Object(row));
-    }
-    let mut out = json!({
-        "v": 1,
-        "app": r.version,
-        "t": r.when / 1000,
-        "pc": {"cpu": r.machine.cpu, "ram": r.machine.ram_gb, "disk": r.machine.disk, "os": r.machine.windows, "cores": r.machine.cores},
-        "open": open,
-        "shared": shared,
-    });
-    let o = out.as_object_mut().expect("object");
-    // CPU and memory from the largest folder that was opened
-    let size = |t: OpenTest| match t {
-        OpenTest::Files100k => 100000,
-        OpenTest::Files10k => 10000,
-        OpenTest::Files1k => 1000,
-        _ => 0,
-    };
-    if let Some(l) = r.open.iter().filter(|x| size(x.test) > 0).max_by_key(|x| size(x.test)) {
-        let (mut cpu, mut mem) = (Map::new(), Map::new());
-        for a in &l.apps {
-            let m = a.median();
-            cpu.insert(app_key(a.app).into(), m.map_or(Value::Null, |m| json!(m.cpu_ms.round() as i64)));
-            mem.insert(app_key(a.app).into(), m.map_or(Value::Null, |m| json!(((if m.private > 0 { m.private } else { m.ram }) as f64 / 1_048_576.0).round() as i64)));
-        }
-        o.insert("of".into(), json!(size(l.test)));
-        o.insert("cpu".into(), Value::Object(cpu));
-        o.insert("mem".into(), Value::Object(mem));
-    }
-    let e = &r.engines;
-    let vs = |v: &Option<crate::bench::Versus>| v.as_ref().and_then(|v| Some((v.ours_ms?.round() as i64, v.windows_ms?.round() as i64)));
-    // CPU time (ms) and extra memory (MB) of each side, when measured (0.5.1 on)
-    let costs = |v: &crate::bench::Versus, m: &mut Map<String, Value>| {
-        for (k, x) in [("rfc", v.ours_cpu_ms), ("winc", v.windows_cpu_ms), ("rfm", v.ours_mb), ("winm", v.windows_mb)] {
-            if let Some(x) = x {
-                m.insert(k.into(), json!(x.round() as i64));
-            }
-        }
-    };
-    for (key, v, extra) in [
-        ("copy", &e.copy_small, json!({"n": 10000, "mb": 39})),
-        ("big", &e.copy_big, json!({"mb": 1024})),
-        ("zip", &e.unzip, json!({"n": 10000})),
-    ] {
-        if let (Some((a, b)), Some(full)) = (vs(v), v.as_ref()) {
-            let Value::Object(mut m) = extra else { continue };
-            m.insert("rf".into(), json!(a));
-            m.insert("win".into(), json!(b));
-            costs(full, &mut m);
-            o.insert(key.into(), Value::Object(m));
-        }
-    }
-    if let Some(ms) = e.search_ms {
-        let mut m = Map::new();
-        m.insert("n".into(), json!(e.search_entries));
-        m.insert("rf".into(), json!(ms.round() as i64));
-        if let Some(c) = e.search_cpu_ms {
-            m.insert("c".into(), json!(c.round() as i64));
-        }
-        if let Some(x) = e.search_mb {
-            m.insert("m".into(), json!(x.round() as i64));
-        }
-        o.insert("search".into(), Value::Object(m));
-    }
-    out
-}
-
-/// rustyfiles.com/r/… for these results.
-pub(crate) fn share_link(r: &Results) -> String {
-    let json = serde_json::to_vec(&share_payload(r)).unwrap_or_default();
-    format!("{SITE}/r/{}", b64url(&json))
-}
-
-/// A short link from the site (rustyfiles.com/r/<8 characters>: the result is stored there), or
-/// the long one carrying the result itself when the site can't be reached (offline, an error,
-/// no answer in 5 s). Blocking: call it off the UI thread. Asked once per result.
-pub(crate) fn short_link(r: &Results) -> String {
-    static CACHE: std::sync::Mutex<Option<(i64, String)>> = std::sync::Mutex::new(None);
-    if let Some((when, url)) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-        if *when == r.when {
-            return url.clone();
-        }
-    }
-    let body = serde_json::to_vec(&share_payload(r)).unwrap_or_default();
-    let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(std::time::Duration::from_secs(5))).http_status_as_error(false).build().into();
-    let prefix = format!("{SITE}/r/");
-    let got = agent
-        .post(format!("{SITE}/api/r"))
-        .header("User-Agent", format!("rustyfiles/{}", crate::installer::version()))
-        .content_type("application/json")
-        .send(&body[..])
-        .ok()
-        .filter(|resp| resp.status() == 200)
-        .and_then(|mut resp| resp.body_mut().read_to_string().ok())
-        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-        .and_then(|v| v["url"].as_str().map(str::to_string))
-        .filter(|url| url.starts_with(&prefix) && url.len() <= prefix.len() + 16);
-    match got {
-        Some(url) => {
-            *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((r.when, url.clone()));
-            url
-        }
-        None => share_link(r),
-    }
-}
-
-/// Runs `f` with the results and their link (short when the site gives one), the request made
-/// in the background so the window never waits on the network.
-fn with_link(cx: &mut App, f: impl FnOnce(&Results, &str, &mut App) + 'static) {
-    let Some(r) = state(cx).results.clone() else { return };
-    let r2 = r.clone();
-    cx.spawn(async move |cx| {
-        let link = cx.background_executor().spawn(async move { short_link(&r2) }).await;
-        let _ = cx.update(|cx| f(&r, &link, cx));
-    })
-    .detach();
-}
-
-fn summary_text(r: &Results, link: &str) -> String {
-    let mut lines = vec![format!("rustyfiles · {}", machine_line(&r.machine))];
+fn summary_text(r: &Results) -> String {
+    let mut lines = vec![format!("Path · {}", machine_line(&r.machine))];
     for o in &r.open {
         if !matches!(o.test, OpenTest::Files100k | OpenTest::Start) {
             continue;
@@ -439,14 +281,13 @@ fn summary_text(r: &Results, link: &str) -> String {
     let any_shared = r.open.iter().filter(|o| matches!(o.test, OpenTest::Files100k | OpenTest::Start)).any(|o| o.apps.iter().any(|a| a.median().is_some_and(|m| m.shared)));
     if let Some(v) = &r.engines.copy_small {
         if let (Some(a), Some(b)) = (v.ours_ms, v.windows_ms) {
-            lines.push(format!("{}: rustyfiles {} · Windows {}", t!("10.000 küçük dosya kopyalama"), ms(a), ms(b)));
+            lines.push(format!("{}: Path {} · Windows {}", t!("10.000 küçük dosya kopyalama"), ms(a), ms(b)));
         }
     }
     if any_shared {
         lines.push(format!("* {}", t!("uygulama zaten çalışıyordu (sıfırdan açılış değil)")));
     }
-    lines.push(format!("{} {}", t!("Sonuçlar:"), link));
-    lines.push(format!("{} {SITE}", t!("Ücretsiz ve açık kaynak:")));
+    lines.push(format!("{} {REPO}", t!("Ücretsiz ve açık kaynak:")));
     lines.join("\n")
 }
 
@@ -500,14 +341,12 @@ fn with_accent(text: &str, x: &str, accent: &str) -> String {
     }
 }
 
-/// The result card as SVG (1200 × 675, the size social sites show whole), in the look of rustyfiles' posts: the near-black
-/// background with its dot grid and ember glow, the wordmark, a headline in Bricolage Grotesque that says in words what was
-/// measured, the bars, and the big numbers in Doto, each with what it counts and both times under it.
+/// A portable Path result card for saving or copying to the clipboard.
 fn card_svg(r: &Results) -> String {
     const INK: &str = "#f2f0ec";
     const DIM: &str = "#9d9ba2";
-    const FAINT: &str = "#6c6a72";
-    const EMBER: &str = "#ff6a1a";
+    const FAINT: &str = "#a3a3a3";
+    const ACCENT: &str = "#dedede";
     // (quoted: a family name with "96pt" in it is not a CSS identifier, and an unquoted one dropped the whole list)
     const HEAD: &str = "font-family=\"'Bricolage Grotesque 96pt', 'Bricolage Grotesque 96pt SemiBold', 'Segoe UI'\" font-weight=\"600\"";
     const BODY: &str = "font-family=\"'Bricolage Grotesque', 'Segoe UI'\" font-weight=\"400\"";
@@ -535,21 +374,11 @@ fn card_svg(r: &Results) -> String {
     // the background, the wordmark, who measured it where
     let mut s = format!(
         r##"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}">
-<defs>
-<pattern id="dots" width="24" height="24" patternUnits="userSpaceOnUse"><circle cx="12" cy="12" r="1" fill="#ffffff" fill-opacity="0.055"/></pattern>
-<radialGradient id="glow" cx="0.86" cy="0.02" r="0.62"><stop offset="0" stop-color="{EMBER}" stop-opacity="0.30"/><stop offset="1" stop-color="{EMBER}" stop-opacity="0"/></radialGradient>
-<radialGradient id="glow2" cx="0.02" cy="1.0" r="0.45"><stop offset="0" stop-color="#d9480f" stop-opacity="0.13"/><stop offset="1" stop-color="#d9480f" stop-opacity="0"/></radialGradient>
-<linearGradient id="hot" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="{EMBER}"/><stop offset="1" stop-color="#ff8a45"/></linearGradient>
-</defs>
-<rect width="{w}" height="{h}" fill="#050505"/>
-<rect width="{w}" height="{h}" fill="url(#dots)"/>
-<rect width="{w}" height="{h}" fill="url(#glow)"/>
-<rect width="{w}" height="{h}" fill="url(#glow2)"/>
-{}
+<rect width="{w}" height="{h}" fill="#202020"/>
+<text x="{m}" y="91" {HEAD} font-size="39" fill="{INK}">native. / Path</text>
 <text x="{}" y="74" {BODY} font-size="21" fill="{DIM}" text-anchor="end">{}</text>
 <text x="{}" y="98" {BODY} font-size="15" fill="{FAINT}" text-anchor="end">{}</text>
 "##,
-        crate::brand::wordmark_nested(m as f32, 46.0, 50.0, INK),
         w - m,
         esc(t!("Bilgisayarımdaki hız testi")),
         w - m,
@@ -558,9 +387,9 @@ fn card_svg(r: &Results) -> String {
 
     // the headline, in words: what was opened, and how it went against File Explorer
     let second = match (ours, explorer) {
-        (Some(a), Some(b)) if b > a * 1.05 => with_accent(t!("Dosya Gezgini'nden {x} hızlı açar"), &times(b, a), EMBER),
+        (Some(a), Some(b)) if b > a * 1.05 => with_accent(t!("Dosya Gezgini'nden {x} hızlı açar"), &times(b, a), ACCENT),
         (Some(_), Some(_)) => esc(t!("Dosya Gezgini kadar hızlı açar")),
-        (Some(a), None) => with_accent(t!("{x} içinde açar"), &ms(a), EMBER),
+        (Some(a), None) => with_accent(t!("{x} içinde açar"), &ms(a), ACCENT),
         _ => String::new(),
     };
     s.push_str(&format!(
@@ -589,10 +418,10 @@ fn card_svg(r: &Results) -> String {
             esc(app_label(*app)),
             y + 4.0,
             y + 4.0,
-            if mine { "url(#hot)" } else { "#3a3940" },
+            if mine { "#d9d9d9" } else { "#3a3940" },
             w - m,
             y + 15.0,
-            if mine { EMBER } else { DIM },
+            if mine { ACCENT } else { DIM },
             esc(&ms(*v)),
             if *shared { " *" } else { "" },
         ));
@@ -610,7 +439,7 @@ fn card_svg(r: &Results) -> String {
         if let Some(v) = v
             && let (Some(a), Some(b)) = (v.ours_ms, v.windows_ms)
         {
-            cells.push(Cell { big: times(b, a), word: t!("daha hızlı"), what: what.to_string(), times: format!("rustyfiles {} · Windows {}", ms(a), ms(b)) });
+            cells.push(Cell { big: times(b, a), word: t!("daha hızlı"), what: what.to_string(), times: format!("Path {} · Windows {}", ms(a), ms(b)) });
         }
     }
     // the memory with that folder open, when it is less than File Explorer's (Task Manager's figure)
@@ -646,7 +475,7 @@ fn card_svg(r: &Results) -> String {
                 None => esc(&num),
             };
             s.push_str(&format!(
-                r##"<text x="{x}" y="{}" fill="{EMBER}"><tspan {NUM} font-size="46">{}</tspan><tspan {HEAD} font-size="30" dx="3">{sign}</tspan><tspan {BODY} font-size="19" fill="{DIM}" dx="8">{}</tspan></text><text x="{x}" y="{}" {BODY} font-size="17" fill="{INK}">{}</text><text x="{x}" y="{}" {BODY} font-size="14" fill="{FAINT}">{}</text>"##,
+                r##"<text x="{x}" y="{}" fill="{ACCENT}"><tspan {NUM} font-size="46">{}</tspan><tspan {HEAD} font-size="30" dx="3">{sign}</tspan><tspan {BODY} font-size="19" fill="{DIM}" dx="8">{}</tspan></text><text x="{x}" y="{}" {BODY} font-size="17" fill="{INK}">{}</text><text x="{x}" y="{}" {BODY} font-size="14" fill="{FAINT}">{}</text>"##,
                 cy + 50.0,
                 digits,
                 esc(c.word),
@@ -661,7 +490,7 @@ fn card_svg(r: &Results) -> String {
     // the footer
     let shared_note = if keep.iter().any(|x| x.2) { format!(" · * {}", t!("uygulama zaten çalışıyordu (sıfırdan açılış değil)")) } else { String::new() };
     s.push_str(&format!(
-        r##"<text x="{m}" y="{}" {HEAD} font-size="20" fill="{EMBER}">rustyfiles.com</text><text x="{}" y="{}" {BODY} font-size="14" fill="{FAINT}" text-anchor="end">{}{}</text></svg>"##,
+        r##"<text x="{m}" y="{}" {HEAD} font-size="20" fill="{ACCENT}">native-rs/path</text><text x="{}" y="{}" {BODY} font-size="14" fill="{FAINT}" text-anchor="end">{}{}</text></svg>"##,
         h - 34.0,
         w - m,
         h - 34.0,
@@ -698,7 +527,7 @@ fn copy_picture(window: &Window, cx: &mut App) {
         let _ = cx.update(|cx| match pic {
             Ok(pic) => {
                 // also kept as a file next to the results, for attaching
-                let path = crate::bench::bench_dir().join("rustyfiles-speed-test.png");
+                let path = crate::bench::bench_dir().join("Path-speed-test.png");
                 let _ = std::fs::write(&path, &pic.png);
                 let ok = owner.is_some_and(|h| rf_win::clipboard::set_image(windows::Win32::Foundation::HWND(h as *mut _), pic.width, pic.height, &pic.rgba, &pic.png).is_ok());
                 note(if ok { t!("Sonuç kartı panoya kopyalandı") } else { t!("Panoya kopyalanamadı") }, cx);
@@ -712,27 +541,43 @@ fn copy_picture(window: &Window, cx: &mut App) {
     .detach();
 }
 
-/// Saves the card to Downloads and opens it.
+fn save_card_png(dir: &std::path::Path, stem: &str, png: &[u8]) -> std::io::Result<std::path::PathBuf> {
+    use std::io::Write;
+    let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+    temp.write_all(png)?;
+    loop {
+        let path = rf_win::fileops::unique_name(dir, stem, ".png");
+        match temp.persist_noclobber(&path) {
+            Ok(_) => return Ok(path),
+            Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => temp = e.file,
+            Err(e) => return Err(e.error),
+        }
+    }
+}
+
+/// Saves a card to Downloads and reports the result when the write finishes.
 fn save_picture(cx: &mut App) {
     let Some(r) = state(cx).results.clone() else { return };
     let svg = card_svg(&r);
-    std::thread::spawn(move || {
-        let Ok(pic) = rf_win::bench::render_card(&svg, 1.0, crate::brand::FONTS) else { return };
-        let dir = rf_win::known::KnownFolder::Downloads.path().unwrap_or_else(std::env::temp_dir);
-        let path = rf_win::fileops::unique_name(&dir, "rustyfiles speed test", ".png");
-        if std::fs::write(&path, &pic.png).is_ok() {
+    let stem = t!("Path hız testi");
+    cx.spawn(async move |cx| {
+        let result = cx.background_executor().spawn(async move {
+            let pic = rf_win::bench::render_card(&svg, 1.0, crate::brand::FONTS)?;
+            let dir = rf_win::known::KnownFolder::Downloads.path().ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))?;
+            let path = save_card_png(&dir, stem, &pic.png)?;
             let _ = rf_win::shell::open(&path);
-        }
-    });
-    note(t!("Kart İndirilenler klasörüne kaydedildi"), cx);
+            Ok::<_, anyhow::Error>(())
+        }).await;
+        let _ = cx.update(|cx| note(if result.is_ok() { t!("Kart İndirilenler klasörüne kaydedildi") } else { t!("Dosya kaydedilemedi") }, cx));
+    }).detach();
 }
 
-fn copy_text(window: &Window, cx: &mut App) {
-    let _ = window;
-    with_link(cx, |r, link, cx| {
-        cx.write_to_clipboard(ClipboardItem::new_string(summary_text(r, link)));
+fn copy_text(cx: &mut App) {
+    if let Some(results) = &state(cx).results {
+        let text = summary_text(results);
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
         note(t!("Sonuçlar panoya kopyalandı"), cx);
-    });
+    }
 }
 
 // ---------------------------------------------------------------- page
@@ -766,7 +611,7 @@ pub fn page(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
 
     // intro: what it does, on which machine, with which apps
     let machine = st.machine.as_ref().map(machine_line).unwrap_or_default();
-    let mut chips = h_flex().gap_2().flex_wrap().child(chip(p, "bench-app-rf", "rustyfiles", true, true, |_| {}));
+    let mut chips = h_flex().gap_2().flex_wrap().child(chip(p, "bench-app-rf", app_label(AppKind::Rustyfiles), true, true, |_| {}));
     let installed: Vec<AppKind> = st.detected.iter().map(|a| a.kind).collect();
     for kind in [AppKind::Explorer, AppKind::Files, AppKind::FilePilot, AppKind::Arke, AppKind::ExplorerPlusPlus, AppKind::DoubleCommander, AppKind::Sigma] {
         let here = installed.contains(&kind);
@@ -1021,10 +866,10 @@ fn engines_card(p: &Palette, r: &Results) -> Option<AnyElement> {
     let mut rows: Vec<(String, String, String, String)> = Vec::new();
     // "işlemci süresi: rustyfiles 1.20 s · Windows 3.40 s · bellek: +12 MB · +40 MB"
     let cost = |ours: (Option<f64>, Option<f64>), theirs: Option<(Option<f64>, Option<f64>, &str)>| -> String {
-        let mb = |m: f64| format!("+{m:.0} MB");
+        let mb = |m: f64| format!("+{m:.0} {}", if russian() { "МБ" } else { "MB" });
         let mut parts = Vec::new();
         if let Some(c) = ours.0 {
-            let mut s = format!("{}: rustyfiles {}", t!("işlemci süresi"), ms(c));
+            let mut s = format!("{}: Path {}", t!("işlemci süresi"), ms(c));
             if let Some((Some(tc), _, name)) = theirs {
                 s.push_str(&format!(" · {name} {}", ms(tc)));
             }
@@ -1044,7 +889,7 @@ fn engines_card(p: &Palette, r: &Results) -> Option<AnyElement> {
         let usage = cost((v.ours_cpu_ms, v.ours_mb), Some((v.windows_cpu_ms, v.windows_mb, windows_name)));
         let (Some(a), Some(b)) = (v.ours_ms, v.windows_ms) else {
             if let Some(a) = v.ours_ms {
-                rows.push((label.to_string(), format!("rustyfiles {}", ms(a)), String::new(), usage));
+                rows.push((label.to_string(), format!("Path {}", ms(a)), String::new(), usage));
             }
             return;
         };
@@ -1056,7 +901,7 @@ fn engines_card(p: &Palette, r: &Results) -> Option<AnyElement> {
         } else {
             t!("{x} daha yavaş").replace("{x}", &times(a, b))
         };
-        rows.push((label.to_string(), format!("rustyfiles {} · {windows_name} {}", ms(a), ms(b)), verdict, usage));
+        rows.push((label.to_string(), format!("Path {} · {windows_name} {}", ms(a), ms(b)), verdict, usage));
     };
     versus(t!("Kopyalama: 10.000 küçük dosya"), &e.copy_small, "Windows");
     versus(t!("Kopyalama: 1 GB'lık tek dosya"), &e.copy_big, "Windows");
@@ -1120,7 +965,7 @@ fn star_card(p: &Palette, r: &Results) -> AnyElement {
                         .min_w_0()
                         .child(div().font_weight(FontWeight::SEMIBOLD).child(line))
                         .child(div().text_sm().text_color(p.text_secondary).child(t!(
-                            "rustyfiles ücretsiz ve tek kişinin emeği. Beğendiysen GitHub'da bir yıldız ver: başkalarının da bulmasına yardım eder."
+                            "Path geliştirmesini GitHub'da takip edebilirsiniz."
                         ))),
                 ),
         )
@@ -1140,7 +985,11 @@ fn star_card(p: &Palette, r: &Results) -> AnyElement {
 
 fn share_card(p: &Palette, note_text: Option<String>) -> AnyElement {
     let social = |id: &'static str, label: &'static str, make: fn(&Results, &str) -> String| {
-        button(id, p, L::Send, label, false, move |_, cx| with_link(cx, move |r, link, _| open_url(make(r, link))))
+        button(id, p, L::Send, label, false, move |_, cx| {
+            if let Some(results) = &state(cx).results {
+                open_url(make(results, REPO));
+            }
+        })
     };
     shell(p)
         .p_4()
@@ -1165,12 +1014,10 @@ fn share_card(p: &Palette, note_text: Option<String>) -> AnyElement {
                 .flex_wrap()
                 .child(button("bench-copy-card", p, L::Image, t!("Kartı kopyala"), true, |w, cx| copy_picture(w, cx)))
                 .child(button("bench-save-card", p, L::Download, t!("Kartı kaydet"), false, |_, cx| save_picture(cx)))
-                .child(button("bench-copy-text", p, L::Copy, t!("Metni kopyala"), false, |w, cx| copy_text(w, cx)))
-                .child(button("bench-copy-link", p, L::Link, t!("Bağlantıyı kopyala"), false, |_, cx| {
-                    with_link(cx, |_, link, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(link.to_string()));
-                        note(t!("Bağlantı kopyalandı"), cx);
-                    })
+                .child(button("bench-copy-text", p, L::Copy, t!("Metni kopyala"), false, |_, cx| copy_text(cx)))
+                .child(button("bench-copy-link", p, L::Link, t!("Proje bağlantısını kopyala"), false, |_, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(REPO.to_owned()));
+                    note(t!("Bağlantı kopyalandı"), cx);
                 }))
                 .child(social("bench-x", "X", |r, l| format!("https://twitter.com/intent/tweet?text={}&url={}", enc(&headline(r)), enc(l))))
                 .child(social("bench-wa", "WhatsApp", |r, l| format!("https://wa.me/?text={}", enc(&format!("{} {}", headline(r), l)))))
@@ -1213,28 +1060,39 @@ mod tests {
     }
 
     #[test]
-    fn base64url_matches_the_standard() {
-        // RFC 4648 test vectors, url alphabet, no padding
-        for (i, o) in [("", ""), ("f", "Zg"), ("fo", "Zm8"), ("foo", "Zm9v"), ("foob", "Zm9vYg"), ("fooba", "Zm9vYmE"), ("foobar", "Zm9vYmFy")] {
-            assert_eq!(super::b64url(i.as_bytes()), o);
-        }
-        assert_eq!(super::b64url(&[0xfb, 0xff]), "-_8");
+    fn report_identifies_path_and_uses_its_repository() {
+        let r = sample();
+        let report = super::summary_text(&r);
+        assert!(report.starts_with("Path · ") && report.contains(super::REPO));
+        assert_eq!(super::app_label(rf_win::bench::AppKind::Rustyfiles), "Path");
+        assert!(!report.contains("rustyfiles"));
+        assert!(!super::card_svg(&r).contains("rustyfiles"));
     }
 
     #[test]
-    fn payload_follows_the_site_format() {
-        let Some(r) = crate::bench::last_results() else { return };
-        let v = super::share_payload(&r);
-        assert_eq!(v["v"], 1);
-        assert!(v["pc"]["cpu"].is_string() && v["open"].is_array());
-        let link = super::share_link(&r);
-        assert!(link.starts_with("https://rustyfiles.com/r/") && link.len() < 2900, "{link}");
+    fn concurrent_card_exports_keep_each_result() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("Path.png");
+        std::fs::write(&first, b"existing").unwrap();
+        std::thread::scope(|scope| {
+            let jobs: Vec<_> = (0..8u8).map(|id| {
+                let folder = dir.path();
+                scope.spawn(move || (id, super::save_card_png(folder, "Path", &[id]).unwrap()))
+            }).collect();
+            for job in jobs {
+                let (id, file) = job.join().unwrap();
+                assert_eq!(std::fs::read(file).unwrap(), [id]);
+            }
+        });
+        assert_eq!(std::fs::read(first).unwrap(), b"existing");
+        assert_eq!(dir.path().read_dir().unwrap().count(), 9);
+        assert!(super::save_card_png(&dir.path().join("missing"), "Path", b"").is_err());
     }
 
     #[test]
     fn counts_get_separators() {
         let c = super::count(2_330_750);
-        assert!(c == "2.330.750" || c == "2,330,750", "{c}");
+        assert!(c == "2.330.750" || c == "2,330,750" || c == "2\u{202f}330\u{202f}750", "{c}");
         assert_eq!(super::count(999), "999");
     }
 }

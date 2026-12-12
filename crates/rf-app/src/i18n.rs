@@ -518,6 +518,15 @@ mod tests {
     }
 
     #[test]
+    fn russian_catalog_covers_every_source_label() {
+        let Lang::Other(index) = Lang::from_code("ru-RU") else { panic!("missing Russian locale") };
+        let russian = table(index).expect("Russian catalogue");
+        for &(source, _) in crate::i18n_en::EN {
+            assert!(russian.get(&key_id(source)).is_some_and(|text| !text.trim().is_empty()), "{source}");
+        }
+    }
+
+    #[test]
     fn ids_match_the_tools() {
         // python: fnv1a32("Aranacak metin") in scripts → 29b4f21c
         assert_eq!(format!("{:08x}", key_id("Aranacak metin")), "29b4f21c");
