@@ -1126,7 +1126,7 @@ pub fn main() {
             if !background_start && !no_window {
                 crate::i18n::set(settings::Settings::load().language);
                 rf_win::single_instance::notice(
-                    "rustyfiles",
+                    "Path",
                     t!("rustyfiles zaten yönetici olarak çalışıyor ve normal açılan bir rustyfiles ona ulaşamıyor. O pencereyi kullanın ya da onu kapatıp rustyfiles'ı yeniden açın."),
                 );
             }
@@ -1144,6 +1144,9 @@ pub fn main() {
                 }
                 return;
             }
+            // A cold Open/Save request owns only its dialog. Leave the primary slot available
+            // for a normal launch while the calling application waits for the user's choice.
+            rf_win::single_instance::Role::Primary(_) if pick.is_some() => None,
             rf_win::single_instance::Role::Primary(guard) => Some(guard),
         }
     };
@@ -1170,7 +1173,7 @@ pub fn main() {
             }
         });
     }
-    if !multi {
+    if !multi && pick.is_none() {
         // the dock's file search has a pipe of its own (an older main app never sees its requests as launch arguments)
         search_pipe::serve(ipc_tx.clone());
         rf_win::handover::serve(move |m, ack| {
@@ -1242,8 +1245,11 @@ pub fn main() {
             rf_win::foldersize::shared_cache().persist(d.join("foldersizes.bin"));
         }
         match pick.clone() {
-            // started only to answer a dialog: no main window
-            Some(pipe) => picker::begin(pipe, cx),
+            Some(pipe) => {
+                cx.set_quit_mode(gpui_kit::QuitMode::Explicit);
+                picker::begin(pipe, true, cx);
+                return;
+            }
             None if desktop_preview => {
                 let args: Vec<String> = std::env::args().skip(1).collect();
                 shell::desktop::open_preview(shell::desktop::args::parse(&args, std::env::var(shell::desktop::args::ENV_DIR).ok().as_deref()), cx)
