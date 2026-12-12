@@ -2,7 +2,11 @@
 Unicode true
 RequestExecutionLevel user
 ManifestDPIAware true
+!ifdef NATIVE_BUNDLE
+SetCompress off
+!else
 SetCompressor /SOLID lzma
+!endif
 !include "MUI2.nsh"
 !include "x64.nsh"
 !define ARP "Software\Microsoft\Windows\CurrentVersion\Uninstall\native.Path.Preview.Local"
