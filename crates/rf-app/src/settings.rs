@@ -1825,7 +1825,7 @@ impl Default for Settings {
             show_dot_files: true,
             show_thumbnails: true,
             list_thumbnails: true,
-            windows_placeholder_icons: PlaceholderIconsPref::Off,
+            windows_placeholder_icons: PlaceholderIconsPref::All,
             windows_preview_icons: None,
             bookmarks_bar: false,
             bookmarks_live_drag: true,

@@ -246,6 +246,19 @@ impl Preview {
         picture
     }
 
+    fn placeholder_picture(&mut self, dir: &Path, e: &Entry, logical_px: f32, scale: f32, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        if cx.global::<crate::settings::Settings>().effective_windows_preview_icons().applies(e.is_dir()) {
+            let device_px = (logical_px * scale).ceil().clamp(16., 256.) as u32;
+            match self.images.update(cx, |c, cx| c.preview_icon(dir, e, device_px, cx)) {
+                PanePicture::Ready(icon) => return img(icon).size(px(logical_px)).flex_shrink_0().object_fit(ObjectFit::Contain).into_any_element(),
+                PanePicture::Placeholder => return div().size(px(logical_px)).flex_shrink_0().into_any_element(),
+                PanePicture::Unavailable => {}
+            }
+        }
+        let cat = icons::category(e);
+        Icon::new(icons::icon_for(cat)).size(px(logical_px)).flex_shrink_0().text_color(theme::kind_color(cat, p.dark)).into_any_element()
+    }
+
     fn unavailable_image(p: &Palette) -> AnyElement {
         div().w_full().min_w_0().px_2().text_sm().whitespace_normal().text_center().text_color(p.text_secondary)
             .child(t!("Bu resim açılamadı")).into_any_element()
@@ -350,7 +363,7 @@ impl Preview {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(Icon::new(icons::icon_for(cat)).size(px(160.)).text_color(theme::kind_color(cat, p.dark)))
+                    .child(self.placeholder_picture(&dir, &e, 160., window.scale_factor(), &p, cx))
                     .into_any_element(),
             }
         };
@@ -1212,20 +1225,10 @@ impl Render for Preview {
                 pane_picture_px(logical * window.scale_factor())
             };
             let thumb = self.target_picture(&dir, &e, want, cx);
-            // Settings › "Windows' icons while pictures load" › "Preview pane": what has no picture shows Windows' own big icon for its
-            // type (a folder's, a program's own), as Explorer's preview pane does, instead of ours
-            let preview_win_icons = cx.global::<crate::settings::Settings>().effective_windows_preview_icons().applies(e.is_dir());
-            let windows_icon = if matches!(thumb, PanePicture::Placeholder) && preview_win_icons {
-                self.images.update(cx, |c, cx| c.windows_icon(&dir, &e, 256, cx))
-            } else {
-                None
-            };
-            let visual: AnyElement = match (thumb, windows_icon) {
-                (PanePicture::Unavailable, _) => Self::unavailable_image(&p),
-                (PanePicture::Ready(im), _) => img(im).w_full().map(|i| if fill { i.h_full() } else { i.h(px(220.)) }).object_fit(ObjectFit::Contain).into_any_element(),
-                (PanePicture::Placeholder, Some(icon)) => img(icon).size(px(128.)).object_fit(ObjectFit::Contain).into_any_element(),
-                (PanePicture::Placeholder, None) if preview_win_icons => div().size(px(96.)).flex_shrink_0().into_any_element(),
-                (PanePicture::Placeholder, None) => Icon::new(icons::icon_for(cat)).size(px(96.)).flex_shrink_0().text_color(theme::kind_color(cat, p.dark)).into_any_element(),
+            let visual: AnyElement = match thumb {
+                PanePicture::Unavailable => Self::unavailable_image(&p),
+                PanePicture::Ready(im) => img(im).w_full().map(|i| if fill { i.h_full() } else { i.h(px(220.)) }).object_fit(ObjectFit::Contain).into_any_element(),
+                PanePicture::Placeholder => self.placeholder_picture(&dir, &e, 128., window.scale_factor(), &p, cx),
             };
             div()
                 .w_full()

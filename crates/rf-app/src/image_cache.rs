@@ -479,6 +479,9 @@ impl ImageCache {
         if let Some(f) = crate::themes::icon_file(e.is_dir(), &e.ext, shell_own_picture(e)) {
             return self.theme_icon(f, size, cx);
         }
+        if rf_win::ftp::is_ftp(dir) {
+            return self.type_icon(e, size);
+        }
         let unique = shell_own_picture(e);
         let key = if unique && e.is_dir() {
             // (with the folder's time and attributes: an icon chosen later changes one of them, and the old picture is not kept)
@@ -866,6 +869,9 @@ impl ImageCache {
             && !rf_win::ftp::is_ftp(dir)
             && !crate::nav_touch::may_hold_archive(dir);
         let wants_thumb = crate::icons::has_sure_thumbnail(e) || folder_preview;
+        if !wants_thumb && rf_win::ftp::is_ftp(dir) {
+            return self.type_icon(e, size);
+        }
         let per_file = wants_thumb || own;
         let key = if per_file && e.is_dir() && !wants_thumb {
             let generation = FOLDER_ICON_GEN.load(std::sync::atomic::Ordering::Relaxed);
@@ -896,10 +902,39 @@ impl ImageCache {
         r
     }
 
+    /// Look up the Windows association without giving the Shell a remote URL or accessing a file.
+    fn type_icon_id(e: &Entry, size: u32) -> (u64, &str) {
+        let ext: &str = if e.is_dir() || e.ext.len() > 64 || e.ext.chars().any(|c| c.is_control() || r#"<>:"/\|?*"#.contains(c)) {
+            ""
+        } else {
+            &e.ext
+        };
+        (key_of(&[&"system-type-icon", &e.is_dir(), &ext, &size]), ext)
+    }
+
+    fn type_icon(&mut self, e: &Entry, size: u32) -> Option<Arc<RenderImage>> {
+        let (key, ext) = Self::type_icon_id(e, size);
+        self.lookup(key, || {
+            let name = if ext.is_empty() { "item".into() } else { format!("item.{ext}") };
+            Request::new(key, PathBuf::from(name), size, Kind::TypeIcon { directory: e.is_dir() })
+        }, false)
+    }
+
+    pub fn preview_icon(&mut self, dir: &Path, e: &Entry, size: u32, cx: &mut Context<Self>) -> PanePicture {
+        match self.windows_icon(dir, e, size, cx) {
+            Some(im) => PanePicture::Ready(im),
+            None if matches!(self.map.get(&Self::type_icon_id(e, size).0), Some(Slot::Failed)) => PanePicture::Unavailable,
+            None => PanePicture::Placeholder,
+        }
+    }
+
     /// Settings › "Windows' icons while pictures load". Windows' own icon for what `e` is, at `size`: a plain folder's, or a file
     /// type's, is one picture for all of them (made once, then at hand); a program's, a shortcut's or a customised folder's is its own.
     /// What a tile shows until its own picture comes, and the preview pane for what has none.
     pub fn windows_icon(&mut self, dir: &Path, e: &Entry, size: u32, cx: &mut Context<Self>) -> Option<Arc<RenderImage>> {
+        if rf_win::ftp::is_ftp(dir) {
+            return self.type_icon(e, size);
+        }
         let key_size = (size, None::<u32>);
         let own = shell_own_picture(e);
         let key = if own {
@@ -914,6 +949,9 @@ impl ImageCache {
         if own {
             self.evict_over_budget();
             self.release_evicted(cx);
+        }
+        if r.is_none() && matches!(self.map.get(&key), Some(Slot::Failed)) {
+            return self.type_icon(e, size);
         }
         r
     }

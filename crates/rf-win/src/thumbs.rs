@@ -34,6 +34,8 @@ pub enum Kind {
     Icon,
     /// An icon for a shell namespace item, without probing for file metadata or a thumbnail.
     NamespaceIcon,
+    /// A Windows association icon based solely on a representative name and attributes.
+    TypeIcon { directory: bool },
     /// Real thumbnail if the shell has one; otherwise falls back to the icon.
     Thumbnail,
     /// The file's own picture or nothing (an error): for types that may or may not have one (see `has_provider`), where the caller
@@ -153,6 +155,21 @@ pub fn set_video_thumbnail(f: fn(&Path, u32) -> Option<Bgra>) {
 }
 
 pub fn get_image(path: &Path, size: u32, kind: Kind) -> anyhow::Result<Bgra> {
+    if let Kind::TypeIcon { directory } = kind {
+        use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL};
+        use windows::Win32::UI::Shell::SHGFI_USEFILEATTRIBUTES;
+        ensure_com();
+        let name = wide(path);
+        let attrs = if directory { FILE_ATTRIBUTE_DIRECTORY } else { FILE_ATTRIBUTE_NORMAL };
+        let mut info = SHFILEINFOW::default();
+        let found = unsafe {
+            SHGetFileInfoW(PCWSTR(name.as_ptr()), attrs, Some(&mut info), std::mem::size_of::<SHFILEINFOW>() as u32,
+                SHGFI_USEFILEATTRIBUTES | SHGFI_SYSICONINDEX)
+        };
+        anyhow::ensure!(found != 0, "shell type has no icon");
+        return crate::overlays::system_image(info.iIcon, size).map(|image| fit_to(image, size))
+            .ok_or_else(|| anyhow::anyhow!("shell type icon unavailable"));
+    }
     if kind == Kind::NamespaceIcon {
         let parsing = path.to_str().ok_or_else(|| anyhow::anyhow!("invalid shell name"))?;
         let pidl = crate::dnd::Pidl(crate::shellfolder::id_list(parsing)?);
@@ -243,7 +260,7 @@ pub fn get_image(path: &Path, size: u32, kind: Kind) -> anyhow::Result<Bgra> {
             }
         },
         Kind::ThumbnailOnly => unsafe { factory.GetImage(sz, SIIGBF(SIIGBF_THUMBNAILONLY.0 | SIIGBF_RESIZETOFIT.0 | SIIGBF_BIGGERSIZEOK.0))? },
-        Kind::NamespaceIcon => unreachable!(),
+        Kind::NamespaceIcon | Kind::TypeIcon { .. } => unreachable!(),
     };
     let r = hbitmap_to_bgra(hbmp);
     unsafe {
@@ -486,7 +503,7 @@ fn make_or_read(req: &Request) -> Option<Bgra> {
     let kind = match req.kind {
         Kind::Thumbnail => 1,
         Kind::ThumbnailOnly => 2,
-        Kind::Icon | Kind::NamespaceIcon => return make(),
+        Kind::Icon | Kind::NamespaceIcon | Kind::TypeIcon { .. } => return make(),
     };
     let Some((store, key)) = crate::thumb_disk::key_for(&req.path, req.size, req.fit.unwrap_or(0), kind) else { return make() };
     if let Some(b) = crate::thumb_disk::get_safe(&store, &key) {

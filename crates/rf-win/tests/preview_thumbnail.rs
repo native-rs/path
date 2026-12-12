@@ -50,3 +50,20 @@ fn preview_returns_file_content_and_reports_decode_failure() {
     std::fs::remove_file(raster).unwrap();
     std::fs::remove_dir(dir).unwrap();
 }
+
+#[test]
+fn association_icons_work_without_a_backing_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let (send, receive) = mpsc::channel();
+    let pool = ThumbPool::new(1, move |result| { let _ = send.send(result); });
+    for (key, name, directory, size) in [(1, "folder", true, 128), (2, "item.txt", false, 32), (3, "item", false, 16)] {
+        let path = dir.path().join(name);
+        pool.request(Request::new(key, path.clone(), size, Kind::TypeIcon { directory }));
+        let response = receive.recv_timeout(Duration::from_secs(15)).expect("shell icon worker timed out");
+        assert_eq!(response.key, key);
+        let icon = response.image.expect("missing shell association icon");
+        assert!(icon.width > 0 && icon.width <= size && icon.height > 0 && icon.height <= size);
+        assert!(icon.data.chunks_exact(4).any(|p| p[3] > 0));
+        assert!(!path.exists());
+    }
+}

@@ -97,7 +97,7 @@ impl Preview {
             let inside: AnyElement = match thumb {
                 PanePicture::Unavailable => Self::unavailable_image(&p),
                 PanePicture::Ready(im) => img(im).w_full().h_full().object_fit(ObjectFit::Contain).into_any_element(),
-                PanePicture::Placeholder => Icon::new(icons::icon_for(cat)).size(px((vh * 0.5).clamp(32., 72.))).text_color(theme::kind_color(cat, p.dark)).into_any_element(),
+                PanePicture::Placeholder => self.placeholder_picture(&dir, &e, (vh * 0.5).clamp(32., 72.), window.scale_factor(), &p, cx),
             };
             div()
                 .w(px(vw))
