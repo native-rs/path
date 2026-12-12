@@ -165,7 +165,7 @@ pub fn get_image(path: &Path, size: u32, kind: Kind) -> anyhow::Result<Bgra> {
         return crate::overlays::system_image(info.iIcon, size).map(|image| fit_to(image, size))
             .ok_or_else(|| anyhow::anyhow!("shell icon unavailable"));
     }
-    if matches!(kind, Kind::Thumbnail) {
+    if matches!(kind, Kind::Thumbnail | Kind::ThumbnailOnly) {
         if let Some(b) = design_thumbnail(path, size) {
             return Ok(b);
         }
@@ -470,7 +470,7 @@ const LANE_THREADS: usize = 2;
 /// at the same moment) and WIC's 12 ms; on an idle machine 23 to 75 ms and 9 ms. Everything else, and a file WIC cannot
 /// read, is the shell's.
 fn urgent_image(path: &Path, size: u32, kind: Kind) -> Option<Bgra> {
-    if matches!(kind, Kind::Thumbnail) && crate::pane_picture::handles(path) {
+    if matches!(kind, Kind::Thumbnail | Kind::ThumbnailOnly) && crate::pane_picture::handles(path) {
         if let Ok(b) = crate::pane_picture::decode(path, size) {
             return Some(b);
         }

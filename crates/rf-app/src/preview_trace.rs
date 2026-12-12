@@ -102,13 +102,13 @@ impl PaneTrace {
     }
 
     /// The pane asked the cache for the picture (the first render that wanted one).
-    pub fn asked(&mut self, px: u32, urgent: bool, held: bool) {
+    pub fn asked(&mut self, px: u32) {
         if !on() || self.asked || self.selected_at.is_none() {
             return;
         }
         self.asked = true;
         let since = self.selected_at.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
-        mark(&format!("pane #{} asks for the picture at {px} px (urgent lane: {urgent}), {since:.1} ms after selecting; previous picture held meanwhile: {held}", self.seq));
+        mark(&format!("pane #{} asks for the picture at {px} px on the urgent lane, {since:.1} ms after selecting", self.seq));
     }
 
     /// A render had the picture (it is drawn in this frame).

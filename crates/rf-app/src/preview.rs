@@ -11,7 +11,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use rf_core::{Entry, format};
 
 use crate::icons::{self, Category};
-use crate::image_cache::ImageCache;
+use crate::image_cache::{ImageCache, PanePicture};
 use crate::theme::{self, Palette};
 
 // the same pane laid out for a wide and low box (setting preview_position = bottom)
@@ -78,9 +78,6 @@ pub struct Preview {
     player: Option<PlayerUi>,
     /// The file whose playback was last stopped part way, where (seconds) and its length: Play on it goes on from there (`left_at`).
     resume: Option<(PathBuf, f64, f64)>,
-    /// The last thumbnail shown, and when the target last changed: while the next file's
-    /// thumbnail loads, the previous one stays up briefly instead of flashing the type icon.
-    last_thumb: Option<std::sync::Arc<RenderImage>>,
     /// An item inside an archive and its extracted copy (thumbnails come from the copy).
     archive_copy: Option<(PathBuf, PathBuf)>,
     _archive_task: Option<Task<()>>,
@@ -92,17 +89,12 @@ pub struct Preview {
     fetching: bool,
     /// Play was pressed on a member that is not extracted yet: (video, owner window). It starts once the copy is there.
     play_wait: Option<(bool, isize)>,
-    changed_at: std::time::Instant,
-    _hold_task: Option<Task<()>>,
     /// The pane sits at the bottom of the window: the size of its box (width, height), set by the window every frame.
     /// None = at the right (the tall and narrow layout, which is all that was there before).
     wide: Option<(f32, f32)>,
     /// Time marks (a test copy with RUSTYFILES_PREVIEW_TRACE only).
     trace: crate::preview_trace::PaneTrace,
 }
-
-/// How long the previous thumbnail may stand in for one that is still loading.
-const HOLD: std::time::Duration = std::time::Duration::from_millis(300);
 
 struct PlayerUi {
     path: PathBuf,
@@ -223,45 +215,37 @@ impl Preview {
             _extra_task: None,
             player: None,
             resume: None,
-            last_thumb: None,
             archive_copy: None,
             _archive_task: None,
             in_archive: false,
             archive_cancel: Default::default(),
             fetching: false,
             play_wait: None,
-            changed_at: std::time::Instant::now(),
-            _hold_task: None,
             wide: None,
             trace: Default::default(),
         }
     }
 
-    /// The thumbnail to draw for `e`: its own once loaded; meanwhile, for a short while, the
-    /// previous one (arrow-keying through photos shouldn't flash an icon between them).
-    fn thumb_or_hold(&mut self, dir: &Path, e: &Entry, size: u32, cx: &mut Context<Self>) -> Option<std::sync::Arc<RenderImage>> {
+    fn target_picture(&mut self, dir: &Path, e: &Entry, size: u32, cx: &mut Context<Self>) -> PanePicture {
         // an item inside an archive: its extracted copy, once there
         let copy_dir = self
             .archive_copy
             .as_ref()
             .filter(|(p, _)| p.parent() == Some(dir) && p.file_name().is_some_and(|n| n.to_string_lossy() == *e.name))
             .and_then(|(_, real)| real.parent().map(Path::to_path_buf));
+        if !icons::has_thumbnail(e) || (self.fetching && copy_dir.is_none()) {
+            return PanePicture::Placeholder;
+        }
         let dir = copy_dir.as_deref().unwrap_or(dir);
-        let wants = icons::has_thumbnail(e);
-        if wants {
-            self.trace.asked(size, true, self.last_thumb.is_some());
-        }
-        // (the pane's picture is what the user waits for: it is not made behind the list's own tiles)
-        let thumb = if wants { self.images.update(cx, |c, cx| c.pane_picture(dir, e, size, cx)) } else { None };
-        match thumb {
-            Some(im) => {
-                self.trace.shown();
-                self.last_thumb = Some(im.clone());
-                Some(im)
-            }
-            None if wants && self.changed_at.elapsed() < HOLD => self.last_thumb.clone(),
-            None => None,
-        }
+        self.trace.asked(size);
+        let picture = self.images.update(cx, |c, cx| c.pane_picture(dir, e, size, cx));
+        if matches!(picture, PanePicture::Ready(_)) { self.trace.shown(); }
+        picture
+    }
+
+    fn unavailable_image(p: &Palette) -> AnyElement {
+        div().w_full().min_w_0().px_2().text_sm().whitespace_normal().text_center().text_color(p.text_secondary)
+            .child(t!("Bu resim açılamadı")).into_any_element()
     }
 
     fn render_large(&mut self, path: PathBuf, e: Entry, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -323,9 +307,9 @@ impl Preview {
                 .into_any_element()
         } else {
             self.hide_host();
-            let thumb = self.thumb_or_hold(&dir, &e, 1280, cx);
+            let thumb = self.target_picture(&dir, &e, 1280, cx);
             match thumb {
-                Some(im) => {
+                PanePicture::Ready(im) => {
                     // fit by hand: GPUI sizes images by their aspect ratio from the width, which
                     // overflows a wide box with a tall image
                     let s = im.size(0);
@@ -357,7 +341,8 @@ impl Preview {
                         .children((bw > 0.).then(|| img(im).w(px(iw * k)).h(px(ih * k))))
                         .into_any_element()
                 }
-                None => div()
+                PanePicture::Unavailable => Self::unavailable_image(&p),
+                PanePicture::Placeholder => div()
                     .size_full()
                     .flex()
                     .items_center()
@@ -843,15 +828,9 @@ impl Preview {
             return;
         }
         self.target = target;
-        self.changed_at = std::time::Instant::now();
         if let Some((_, e)) = &self.target {
             self.trace.selected(&e.ext, e.size);
         }
-        // redraw once the hold is over: the icon then shows if the thumbnail still isn't there
-        self._hold_task = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(HOLD).await;
-            let _ = this.update(cx, |_, cx| cx.notify());
-        }));
         self.stop_player();
         self._task = None;
         self.media = None;
@@ -861,6 +840,7 @@ impl Preview {
         // (an extraction still running for the previous target stops)
         self.archive_cancel.store(true, std::sync::atomic::Ordering::Relaxed);
         self._archive_task = None;
+        self.archive_copy = None;
         self.fetching = false;
         self.play_wait = None;
         // by the path alone (no disk access on the UI thread): a parent named like an archive
@@ -1199,20 +1179,21 @@ impl Render for Preview {
                 let logical = if st.preview_position.is_right() { st.preview_width } else { st.preview_height.max(st.preview_width) };
                 pane_picture_px(logical * window.scale_factor())
             };
-            let thumb = self.thumb_or_hold(&dir, &e, want, cx);
+            let thumb = self.target_picture(&dir, &e, want, cx);
             // Settings › "Windows' icons while pictures load" › "Preview pane": what has no picture shows Windows' own big icon for its
             // type (a folder's, a program's own), as Explorer's preview pane does, instead of ours
             let preview_win_icons = cx.global::<crate::settings::Settings>().effective_windows_preview_icons().applies(e.is_dir());
-            let windows_icon = if thumb.is_none() && preview_win_icons {
+            let windows_icon = if matches!(thumb, PanePicture::Placeholder) && preview_win_icons {
                 self.images.update(cx, |c, cx| c.windows_icon(&dir, &e, 256, cx))
             } else {
                 None
             };
             let visual: AnyElement = match (thumb, windows_icon) {
-                (Some(im), _) => img(im).w_full().map(|i| if fill { i.h_full() } else { i.h(px(220.)) }).object_fit(ObjectFit::Contain).into_any_element(),
-                (None, Some(icon)) => img(icon).size(px(128.)).object_fit(ObjectFit::Contain).into_any_element(),
-                (None, None) if preview_win_icons => div().size(px(96.)).flex_shrink_0().into_any_element(),
-                (None, None) => Icon::new(icons::icon_for(cat)).size(px(96.)).flex_shrink_0().text_color(theme::kind_color(cat, p.dark)).into_any_element(),
+                (PanePicture::Unavailable, _) => Self::unavailable_image(&p),
+                (PanePicture::Ready(im), _) => img(im).w_full().map(|i| if fill { i.h_full() } else { i.h(px(220.)) }).object_fit(ObjectFit::Contain).into_any_element(),
+                (PanePicture::Placeholder, Some(icon)) => img(icon).size(px(128.)).object_fit(ObjectFit::Contain).into_any_element(),
+                (PanePicture::Placeholder, None) if preview_win_icons => div().size(px(96.)).flex_shrink_0().into_any_element(),
+                (PanePicture::Placeholder, None) => Icon::new(icons::icon_for(cat)).size(px(96.)).flex_shrink_0().text_color(theme::kind_color(cat, p.dark)).into_any_element(),
             };
             div()
                 .w_full()

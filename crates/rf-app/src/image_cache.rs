@@ -18,6 +18,13 @@ enum Slot {
     Failed,
 }
 
+/// A preview must distinguish a finished decode failure from a picture that has not arrived yet.
+pub enum PanePicture {
+    Ready(Arc<RenderImage>),
+    Placeholder,
+    Unavailable,
+}
+
 /// Result of a freedesktop-pack lookup. `Native` hands the row back to the shell icon path;
 /// `Pending` repaints once a worker has decoded the artwork.
 #[derive(Clone)]
@@ -792,8 +799,24 @@ impl ImageCache {
 
     /// The picture the user is looking at right now (the preview pane's, Quick Look's): made by the pool's urgent lane,
     /// at normal priority and not behind the list's own tiles. The list's tiles use `thumbnail`.
-    pub fn pane_picture(&mut self, dir: &Path, e: &Entry, size: u32, cx: &mut Context<Self>) -> Option<Arc<RenderImage>> {
-        self.thumbnail_as(dir, e, size, true, None, cx)
+    pub fn pane_picture(&mut self, dir: &Path, e: &Entry, size: u32, cx: &mut Context<Self>) -> PanePicture {
+        if crate::icons::category(e) != crate::icons::Category::Image {
+            return self.thumbnail_as(dir, e, size, true, None, cx).map_or(PanePicture::Placeholder, PanePicture::Ready);
+        }
+        let key = file_picture_key(true, dir, &e.name, &e.modified_ms, ("content", size, e.size));
+        let image = self.lookup(key, || {
+            let mut req = Request::new(key, dir.join(&*e.name), size, Kind::ThumbnailOnly);
+            req.urgent = true;
+            req
+        }, true);
+        let result = match image {
+            Some(im) => PanePicture::Ready(im),
+            None if matches!(self.map.get(&key), Some(Slot::Failed)) => PanePicture::Unavailable,
+            None => PanePicture::Placeholder,
+        };
+        self.evict_over_budget();
+        self.release_evicted(cx);
+        result
     }
 
     fn thumbnail_as(&mut self, dir: &Path, e: &Entry, size: u32, urgent: bool, fit: Option<u32>, cx: &mut Context<Self>) -> Option<Arc<RenderImage>> {
