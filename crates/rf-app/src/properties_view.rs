@@ -50,6 +50,10 @@ thread_local! {
     static OPEN: std::cell::RefCell<Vec<(Vec<String>, bool, AnyWindowHandle)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+pub(crate) fn has_open_window(windows: &[AnyWindowHandle]) -> bool {
+    OPEN.with(|o| o.borrow().iter().any(|(_, _, handle)| windows.contains(handle)))
+}
+
 /// The items of a Properties window as one value that is equal for the same items in any order and any letter case.
 fn same_items(paths: &[PathBuf]) -> Vec<String> {
     let mut key: Vec<String> = paths.iter().map(|p| p.to_string_lossy().trim_end_matches('\\').to_lowercase()).collect();

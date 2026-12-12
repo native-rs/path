@@ -1005,12 +1005,13 @@ pub(crate) fn merge_with(weights: &HashMap<String, f64>, local: Vec<Item>, files
 struct Host {
     window: Option<WindowHandle<QuickSearch>>,
     images: Option<Entity<ImageCache>>,
+    standalone: bool,
 }
 impl Global for Host {}
 
 fn host(cx: &mut App) -> &mut Host {
     if !cx.has_global::<Host>() {
-        cx.set_global(Host { window: None, images: None });
+        cx.set_global(Host { window: None, images: None, standalone: false });
     }
     cx.global_mut::<Host>()
 }
@@ -1019,6 +1020,22 @@ pub fn close(cx: &mut App) {
     if let Some(w) = host(cx).window.take() {
         let _ = w.update(cx, |_, window, _| window.remove_window());
     }
+}
+
+/// When the launcher is the only window, closing its menu must leave its result visible.
+pub(crate) fn keep_standalone_open(cx: &mut App, has_browser: bool) -> bool {
+    let Some(state) = cx.try_global::<Host>() else { return false };
+    if !state.standalone { return false; }
+    if !has_browser {
+        let windows = cx.windows();
+        if state.window.is_some_and(|search| windows.iter().any(|w| w.window_id() == search.window_id()))
+            || crate::properties_view::has_open_window(&windows)
+        {
+            return true;
+        }
+    }
+    host(cx).standalone = false;
+    false
 }
 
 /// The hotkey: opens the window, or closes it when it is open.
@@ -1087,7 +1104,12 @@ pub fn toggle(cx: &mut App) {
         }
         cx.new(|cx| QuickSearch::new(images, max_h, glassy, window, cx))
     }) {
-        Ok(w) => host(cx).window = Some(w),
+        Ok(w) => {
+            let standalone = !crate::workspace::any_main_window(cx);
+            let host = host(cx);
+            host.window = Some(w);
+            host.standalone = standalone;
+        }
         Err(e) => log::warn!("quick search window: {e:#}"),
     }
 }
@@ -1256,8 +1278,20 @@ impl QuickSearch {
             return;
         }
         let Some(item) = self.items.get(self.selected).cloned() else { return };
+        let query = self.input.read(cx).value().to_string();
+        Self::activate_item(&item, how, &query, &self.images, cx);
+    }
+
+    fn activate_item(item: &Item, how: How, query: &str, images: &Entity<ImageCache>, cx: &mut App) {
         let engine = cx.global::<Settings>().web_search;
         match (&item.target, how) {
+            (Target::Path { path, .. }, How::Properties) => {
+                log::debug!("quick search: opening Path properties for a result");
+                crate::properties_view::open(vec![path.clone()], images.clone(), cx);
+                cx.defer(close);
+                return;
+            }
+            (_, How::Properties) => return,
             (Target::App { id, name }, _) => {
                 let app = rf_win::apps::App { id: id.clone(), name: name.clone() };
                 launch(move || {
@@ -1301,17 +1335,39 @@ impl QuickSearch {
         }
         // (an answer has nothing to preview: every way of choosing it copies and closes)
         if !matches!(how, How::Preview) || matches!(item.target, Target::Calc { .. }) {
-            let query = self.input.read(cx).value().to_string();
-            remember_for(&query, &item);
-            close_later(cx);
+            remember_for(query, item);
+            cx.defer(close);
         }
+    }
+
+    fn file_menu(&self, item: &Item, pos: Point<Pixels>, window: &mut Window, cx: &mut App) {
+        use crate::fluent_menu::{self, Item as MenuItem, Menu, MenuIcon};
+        let query = self.input.read(cx).value().to_string();
+        let row = |label, icon, key, how| {
+            let item = item.clone();
+            let query = query.clone();
+            let images = self.images.clone();
+            MenuItem::action(label, MenuIcon::Lucide(icon), move |_, cx| {
+                Self::activate_item(&item, how, &query, &images, cx);
+            }).hint(key)
+        };
+        let mut items = vec![row(t!("Aç"), L::FolderOpen, "Enter", How::Open)];
+        if drag_path(&item.target).is_some() {
+            items.push(row(t!("Klasörde göster"), L::FolderSearch, "Ctrl+Enter", How::ShowInFolder));
+        }
+        items.push(row(t!("Hızlı Bakış"), L::Eye, "Shift+Enter", How::Preview));
+        if cx.global::<Settings>().menu.properties {
+            items.push(MenuItem::Separator);
+            items.push(row(t!("Özellikler"), L::Wrench, "Alt+Enter", How::Properties));
+        }
+        fluent_menu::show_pointer_context(Menu { quick: Vec::new(), items }, pos, None, window, cx);
     }
 
     fn drag_down(&mut self, ev: &MouseDownEvent) {
         if self.dragging {
             return;
         }
-        if ev.button == MouseButton::Left {
+        if matches!(ev.button, MouseButton::Left | MouseButton::Right) {
             self.suppress_click = false;
         }
         self.drag_press = None;
@@ -1391,6 +1447,7 @@ enum How {
     Open,
     ShowInFolder,
     Preview,
+    Properties,
 }
 
 fn open_url(url: String) {
@@ -1619,6 +1676,17 @@ impl Render for QuickSearch {
                             }),
                         )
                     })
+                    .when(matches!(item.target, Target::Path { .. }), |d| {
+                        let target = item.clone();
+                        d.on_mouse_up(MouseButton::Right, cx.listener(move |this, ev: &MouseUpEvent, window, cx| {
+                            if !this.dragging && !this.suppress_click {
+                                this.selected = ix;
+                                this.file_menu(&target, ev.position, window, cx);
+                                cx.notify();
+                            }
+                            cx.stop_propagation();
+                        }))
+                    })
                     .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                         if this.dragging || std::mem::take(&mut this.suppress_click) {
                             return;
@@ -1645,7 +1713,10 @@ impl Render for QuickSearch {
             .size_full()
             .when_some(fill, |d, f| d.bg(f))
             .text_color(p.text)
-            .capture_key_down(cx.listener(move |this, ev: &KeyDownEvent, _, cx| {
+            .capture_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
+                if crate::fluent_menu::is_open_for(window.window_handle().window_id(), cx) {
+                    return;
+                }
                 if this.dragging {
                     cx.stop_propagation();
                     return;
@@ -1671,7 +1742,7 @@ impl Render for QuickSearch {
                     }
                     "enter" => {
                         cx.stop_propagation();
-                        this.activate(if m.control { How::ShowInFolder } else if m.shift { How::Preview } else { How::Open }, cx);
+                        this.activate(if m.alt { How::Properties } else if m.control { How::ShowInFolder } else if m.shift { How::Preview } else { How::Open }, cx);
                     }
                     "escape" => {
                         cx.stop_propagation();
@@ -1753,6 +1824,7 @@ impl Render for QuickSearch {
                     .inset_0()
                 }),
             )
+            .children(crate::fluent_menu::current(window, cx))
     }
 }
 
