@@ -38,9 +38,6 @@ jobs:
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
           ./tools/package-preview.ps1 -BuildDirectory target/x86_64-pc-windows-msvc/fast -X86BuildDirectory target/i686-pc-windows-msvc/fast -InnoSetup $iscc
-          $setup = Get-Item "dist/Path-Rebuilt-Preview-Setup-$version.exe"
-          $hash = (Get-FileHash $setup.FullName).Hash.ToLowerInvariant()
-          "$hash  $($setup.Name)" | Set-Content "$($setup.FullName).sha256" -Encoding ascii
       - uses: actions/upload-artifact@v4
         with:
           name: path-windows-x64
