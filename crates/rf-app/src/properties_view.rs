@@ -356,6 +356,7 @@ fn attrs_from(v: [Option<bool>; 7]) -> Attrs {
 #[derive(Default)]
 struct Loaded {
     info: Option<Result<Info, String>>,
+    archive_item: bool,
     blocked: bool,
     /// Named data streams (NTFS alternate data streams): (name, bytes).
     streams: Vec<(String, u64)>,
@@ -388,6 +389,8 @@ pub struct PropsView {
     /// A pending write of the window's size (see `new`).
     size_save: Option<Task<()>>,
     paths: Vec<PathBuf>,
+    /// Archive members have no Windows property sheet. Resolved once while loading the selection.
+    show_windows_properties: bool,
     parent_folder_count: usize,
     images: Entity<ImageCache>,
     page: Page,
@@ -512,6 +515,7 @@ impl PropsView {
             size_save: None,
             parent_folder_count: parent_folder_count(&paths),
             paths,
+            show_windows_properties: false,
             images,
             page: Page::General,
             info: None,
@@ -576,6 +580,7 @@ impl PropsView {
             cx.spawn_in(window, async move |this, cx| {
                 let l = task.await;
                 let _ = this.update_in(cx, |v, window, cx| {
+                    v.show_windows_properties = !l.archive_item;
                     v.blocked = l.blocked;
                     v.streams = l.streams;
                     v.caps = l.caps;
@@ -648,11 +653,17 @@ impl PropsView {
             self.totals = Some(Totals::default());
             let paths = self.paths.clone();
             if let Some(first) = paths.first().cloned() {
-                let task = cx.background_spawn(async move { rf_win::fileinfo::volume_caps(&first) });
+                let parents: std::collections::HashSet<_> = paths.iter().filter_map(|p| p.parent())
+                    .filter(|p| crate::nav_touch::may_hold_archive(p)).map(Path::to_owned).collect();
+                let task = cx.background_spawn(async move {
+                    let inside_archive = parents.iter().any(|parent| crate::archive_view::split(parent).is_some());
+                    (rf_win::fileinfo::volume_caps(&first), inside_archive)
+                });
                 cx.spawn(async move |this, cx| {
-                    let caps = task.await;
+                    let (caps, inside_archive) = task.await;
                     let _ = this.update(cx, |v, cx| {
                         v.caps = caps;
+                        v.show_windows_properties = !inside_archive;
                         cx.notify();
                     });
                 })
@@ -1043,11 +1054,6 @@ impl PropsView {
         .detach();
     }
 
-    /// Items inside an archive: Windows has no file to show (issue 1271), so its Properties link is not offered.
-    fn in_archive(&self) -> bool {
-        self.paths.iter().any(|p| crate::archive_view::split_inside(p).is_some())
-    }
-
     fn windows_properties(&self) {
         let paths = self.paths.clone();
         rf_win::sta::run(move |hwnd| {
@@ -1271,7 +1277,7 @@ impl PropsView {
         }
         out.push(
             link_button(p, "win-props", L::ExternalLink, t!("Windows özellikleri (önceki sürümler ve diğerleri)…"))
-                .when(self.in_archive(), |d| d.hidden()).on_click(cx.listener(|v, _, _, _| v.windows_properties()))
+                .when(!self.show_windows_properties, |d| d.hidden()).on_click(cx.listener(|v, _, _, _| v.windows_properties()))
                 .into_any_element(),
         );
         out
@@ -1279,7 +1285,7 @@ impl PropsView {
 
     fn render_attrs(&self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let a = self.attrs;
-        let dir = self.is_dir() || self.paths.iter().any(|p| p.is_dir());
+        let dir = self.is_dir() || self.totals.as_ref().is_some_and(|totals| totals.sel_dirs > 0);
         let flag = |id: &'static str, label: &'static str, f: Flag, pick: fn(&mut Attrs) -> &mut Flag, cx: &mut Context<Self>| {
             check_row(p, id, label, f.now, cx.listener(move |v, _, _, cx| {
                 pick(&mut v.attrs).toggle();
@@ -1404,7 +1410,7 @@ impl PropsView {
         }
         out.push(
             link_button(p, "win-props", L::ExternalLink, t!("Windows özellikleri (araçlar, donanım, kota)…"))
-                .when(self.in_archive(), |d| d.hidden()).on_click(cx.listener(|v, _, _, _| v.windows_properties()))
+                .when(!self.show_windows_properties, |d| d.hidden()).on_click(cx.listener(|v, _, _, _| v.windows_properties()))
                 .into_any_element(),
         );
         out
@@ -1736,7 +1742,7 @@ impl PropsView {
     }
 
     fn win_props_link(&self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
-        link_button(p, "win-props2", L::ExternalLink, t!("Windows özellikleri…")).when(self.in_archive(), |d| d.hidden()).on_click(cx.listener(|v, _, _, _| v.windows_properties())).into_any_element()
+        link_button(p, "win-props2", L::ExternalLink, t!("Windows özellikleri…")).when(!self.show_windows_properties, |d| d.hidden()).on_click(cx.listener(|v, _, _, _| v.windows_properties())).into_any_element()
     }
 
     fn render_details(&self, p: &Palette) -> Vec<AnyElement> {
@@ -1950,6 +1956,7 @@ fn load_one(p: &Path) -> Loaded {
     // an item inside an archive has no file of its own: what the archive says about it (size, dates), nothing read from the disk
     // (issue 1271: an error in a zip, an empty window in a 7z)
     if let Some((archive, inner)) = crate::archive_view::split_inside(p) {
+        l.archive_item = true;
         l.info = Some(archive_item_info(&archive, &inner));
         return l;
     }
