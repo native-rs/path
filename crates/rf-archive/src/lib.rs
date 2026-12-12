@@ -1380,7 +1380,7 @@ fn zstd_level(level: u32) -> i32 {
 /// Creates `dest_archive` from files / folders. `level` is 0 (store / fastest) to 9 (smallest);
 /// 5 is a good default. Folders are added recursively under their own name; symlinks and
 /// junctions are skipped. If `dest_archive` already exists a free name (`x (2).zip`) is used —
-/// see [`CompressStats::path`]. The archive is written to `<name>.part` and renamed on success,
+/// see [`CompressStats::path`]. The archive is written to a unique temporary file and published on success,
 /// so cancellation or failure never leaves a truncated archive behind.
 pub fn compress(
     sources: &[PathBuf],
@@ -1405,21 +1405,14 @@ pub fn convert(
     progress: &mut dyn FnMut(Progress),
     cancelled: &dyn Fn() -> bool,
 ) -> Result<PathBuf> {
-    struct Gone(PathBuf);
-    impl Drop for Gone {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-    let dir = archive.parent().unwrap_or(Path::new("."));
-    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-    let work = Gone(dir.join(format!(".rf-convert-{}-{stamp}", std::process::id())));
+    let dir = archive.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let work = tempfile::Builder::new().prefix(".path-convert-").tempdir_in(dir)?;
     let mut half = |p: Progress, second: bool| {
         let total = p.total_bytes.max(1);
         progress(Progress { done_bytes: if second { total + p.done_bytes } else { p.done_bytes }, total_bytes: total * 2, current: p.current });
     };
-    extract(archive, &work.0, &mut |p| half(p, false), cancelled)?;
-    let sources: Vec<PathBuf> = fs::read_dir(&work.0)?.flatten().map(|e| e.path()).collect();
+    extract(archive, work.path(), &mut |p| half(p, false), cancelled)?;
+    let sources: Vec<PathBuf> = fs::read_dir(work.path())?.map(|e| e.map(|e| e.path())).collect::<io::Result<_>>()?;
     let name = archive.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let (stem, _) = split_name(&name);
     let stem = if stem.is_empty() { "Arşiv" } else { stem };
@@ -1453,38 +1446,33 @@ pub fn compress_with(
         Some(_) => unique_split_path(dest_archive),
         None => unique_path(dest_archive, true),
     };
-    let part = {
-        let mut s = final_path.clone().into_os_string();
-        s.push(".part");
-        PathBuf::from(s)
-    };
     if let Some(parent) = final_path.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs::create_dir_all(parent)?;
     }
-    let items = collect(sources, &[final_path.clone(), part.clone()])?;
+    let items = collect(sources, std::slice::from_ref(&final_path))?;
+    let (file, part) = staged_archive(&final_path)?;
     let total: u64 = items.iter().map(|i| i.size).sum();
     let mut ctx = CompressCtx { progress, cancelled, done: 0, total, last_emit: 0, was_cancelled: false, current: String::new() };
 
     let res = match format {
-        Format::Zip => write_zip(&items, &part, level, password, &mut ctx),
-        Format::SevenZ => write_7z(&items, &part, level, password, opts.dict_size, &mut ctx),
-        Format::TarZst => write_tar_zst(&items, &part, level, &mut ctx),
-        Format::Tar => write_tar(&items, &part, &mut ctx),
-        Format::TarGz => write_tar_gz(&items, &part, level, &mut ctx),
+        Format::Zip => write_zip(&items, file, &final_path, level, password, &mut ctx),
+        Format::SevenZ => write_7z(&items, file, level, password, opts.dict_size, &mut ctx),
+        Format::TarZst => write_tar_zst(&items, file, level, &mut ctx),
+        Format::Tar => write_tar(&items, file, &mut ctx),
+        Format::TarGz => write_tar_gz(&items, file, level, &mut ctx),
     };
     match res {
         Ok(()) => {
-            let archive_bytes = fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
+            let archive_bytes = fs::metadata(&part)?.len();
             let path = match volume {
                 Some(v) if archive_bytes > v => match split_into_volumes(&part, &final_path, v, ctx.cancelled) {
                     Ok(first) => first,
                     Err(e) => {
-                        let _ = fs::remove_file(&part);
                         return if (ctx.cancelled)() { Err(Cancelled.into()) } else { Err(e) };
                     }
                 },
                 _ => {
-                    fs::rename(&part, &final_path).with_context(|| crate::tr::tr("Arşiv kaydedilemedi: {path}").replace("{path}", &final_path.display().to_string()))?;
+                    part.persist_noclobber(&final_path).with_context(|| crate::tr::tr("Arşiv kaydedilemedi: {path}").replace("{path}", &final_path.display().to_string()))?;
                     final_path.clone()
                 }
             };
@@ -1498,7 +1486,6 @@ pub fn compress_with(
             })
         }
         Err(e) => {
-            let _ = fs::remove_file(&part);
             if ctx.was_cancelled || (ctx.cancelled)() { Err(Cancelled.into()) } else { Err(e) }
         }
     }
@@ -1523,7 +1510,7 @@ fn unique_split_path(p: &Path) -> PathBuf {
 }
 
 /// Cuts the finished archive `part` into `final.001`, `final.002`, ... of `size` bytes (the
-/// last one shorter) and removes `part`. Returns the first part. On failure the parts written
+/// last one shorter) and returns the first part. On failure the parts written
 /// so far are removed.
 fn split_into_volumes(part: &Path, final_path: &Path, size: u64, cancelled: &dyn Fn() -> bool) -> Result<PathBuf> {
     let name = |n: u32| {
@@ -1546,7 +1533,7 @@ fn split_into_volumes(part: &Path, final_path: &Path, size: u64, cancelled: &dyn
             let mut left = size.min(total - done);
             while left > 0 {
                 if cancelled() {
-                    bail!("iptal");
+                    return Err(Cancelled.into());
                 }
                 let want = (buf.len() as u64).min(left) as usize;
                 src.read_exact(&mut buf[..want])?;
@@ -1560,10 +1547,7 @@ fn split_into_volumes(part: &Path, final_path: &Path, size: u64, cancelled: &dyn
         Ok(())
     };
     match run() {
-        Ok(()) => {
-            let _ = fs::remove_file(part);
-            Ok(name(1))
-        }
+        Ok(()) => Ok(name(1)),
         Err(e) => {
             for p in &written {
                 let _ = fs::remove_file(p);
@@ -1590,7 +1574,7 @@ fn zip_put<W: Write + Seek>(
     use zip::write::SimpleFileOptions;
     if (ctx.cancelled)() {
         ctx.was_cancelled = true;
-        bail!("iptal");
+        return Err(Cancelled.into());
     }
     let method = if level == 0 { zip::CompressionMethod::Stored } else { zip::CompressionMethod::Deflated };
     let mut opts = SimpleFileOptions::default().compression_method(method);
@@ -1614,17 +1598,17 @@ fn zip_put<W: Write + Seek>(
         }
         let src = feed(item, ctx)?;
         io::copy(&mut BufReader::with_capacity(CHUNK, src), zw)
-            .with_context(|| format!("Eklenemedi: {}", item.path.display()))?;
+            .with_context(|| crate::tr::tr("Eklenemedi: {path}").replace("{path}", &item.path.display().to_string()))?;
     }
     Ok(())
 }
 
-fn write_zip(items: &[Item], part: &Path, level: u32, password: Option<&str>, ctx: &mut CompressCtx) -> Result<()> {
+fn write_zip(items: &[Item], file: File, destination: &Path, level: u32, password: Option<&str>, ctx: &mut CompressCtx) -> Result<()> {
     // our parallel writer; a password needs WinZip AES from the zip crate
     if password.is_none() {
-        return zipwrite::write(items, part, level, ctx, false);
+        return zipwrite::write(items, file, destination, level, ctx, false);
     }
-    let mut zw = zip::ZipWriter::new(BufWriter::with_capacity(CHUNK, create_part(part)?));
+    let mut zw = zip::ZipWriter::new(BufWriter::with_capacity(CHUNK, file));
     for item in items {
         zip_put(&mut zw, item, level, password, ctx)?;
     }
@@ -1664,15 +1648,15 @@ fn sz_put<W: Write + Seek>(sw: &mut sevenz_rust2::ArchiveWriter<W>, item: &Item,
     use sevenz_rust2::ArchiveEntry;
     if (ctx.cancelled)() {
         ctx.was_cancelled = true;
-        bail!("iptal");
+        return Err(Cancelled.into());
     }
     let entry = ArchiveEntry::from_path(&item.path, item.name.clone());
     if item.is_dir {
-        sw.push_archive_entry::<&[u8]>(entry, None).map_err(|e| anyhow::Error::new(e).context("7z'ye eklenemedi"))?;
+        sw.push_archive_entry::<&[u8]>(entry, None).map_err(|e| anyhow::Error::new(e).context(crate::tr::tr("7z'ye eklenemedi")))?;
     } else {
         let src = feed(item, ctx)?;
         sw.push_archive_entry(entry, Some(src))
-            .map_err(|e| anyhow::Error::new(e).context(format!("7z'ye eklenemedi: {}", item.path.display())))?;
+            .map_err(|e| anyhow::Error::new(e).context(crate::tr::tr("7z'ye eklenemedi: {path}").replace("{path}", &item.path.display().to_string())))?;
     }
     Ok(())
 }
@@ -1696,7 +1680,7 @@ impl Read for LazySource<'_, '_> {
             let mut c = self.ctx.borrow_mut();
             if (c.cancelled)() {
                 c.was_cancelled = true;
-                return Err(io::Error::new(io::ErrorKind::Interrupted, "iptal"));
+                return Err(io::Error::other(Cancelled));
             }
         }
         if self.file.is_none() {
@@ -1736,29 +1720,26 @@ pub const DICT_MAX: u64 = 1 << 30;
 /// means decoding everything.
 const SOLID_BLOCK: u64 = 1 << 30;
 
-/// Opens the file an archive is written into before it is renamed into place (`<archive>.part`). Its name can be known in advance, so
-/// whoever can write to the folder could put a link there between our removal of a leftover and the open, and a plain create would
-/// follow it and write over the file it points to (a private security report: a folder shared with others). A leftover (a crashed run's, or
-/// such a link: removing a link removes the link, not what it points to) is removed, then the file is made new: an open that finds
-/// anything at the name fails instead of following it.
-pub(crate) fn create_part(part: &Path) -> std::io::Result<File> {
-    let _ = fs::remove_file(part);
-    fs::OpenOptions::new().write(true).create_new(true).open(part)
+/// Keep the staging file on the destination volume for atomic publication.
+fn staged_archive(destination: &Path) -> Result<(File, tempfile::TempPath)> {
+    let dir = destination.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let tmp = tempfile::Builder::new().prefix(".path-").suffix(".part").tempfile_in(dir)
+        .with_context(|| crate::tr::tr("Oluşturulamadı: {path}").replace("{path}", &destination.display().to_string()))?;
+    Ok(tmp.into_parts())
 }
 
-fn write_7z(items: &[Item], part: &Path, level: u32, password: Option<&str>, dict: Option<u64>, ctx: &mut CompressCtx) -> Result<()> {
+fn write_7z(items: &[Item], file: File, level: u32, password: Option<&str>, dict: Option<u64>, ctx: &mut CompressCtx) -> Result<()> {
     use sevenz_rust2::{ArchiveEntry, SourceReader};
-    let file = create_part(part).with_context(|| crate::tr::tr("7z oluşturulamadı"))?;
     let mut sw = sevenz_rust2::ArchiveWriter::new(file).map_err(|e| anyhow::Error::new(e).context(crate::tr::tr("7z oluşturulamadı")))?;
     sw.set_content_methods(sz_content_methods_mt(level, password, true, dict));
     // folders and empty files carry no data
     for item in items.iter().filter(|i| i.is_dir || i.size == 0) {
         if (ctx.cancelled)() {
             ctx.was_cancelled = true;
-            bail!("iptal");
+            return Err(Cancelled.into());
         }
         let entry = ArchiveEntry::from_path(&item.path, item.name.clone());
-        sw.push_archive_entry::<&[u8]>(entry, None).map_err(|e| anyhow::Error::new(e).context("7z'ye eklenemedi"))?;
+        sw.push_archive_entry::<&[u8]>(entry, None).map_err(|e| anyhow::Error::new(e).context(crate::tr::tr("7z'ye eklenemedi")))?;
     }
     // the rest solid (like 7-Zip), in blocks; LZMA2 compresses each block on several threads
     let files: Vec<&Item> = items.iter().filter(|i| !i.is_dir && i.size > 0).collect();
@@ -1777,9 +1758,9 @@ fn write_7z(items: &[Item], part: &Path, level: u32, password: Option<&str>, dic
             block.iter().map(|i| SourceReader::new(LazySource { path: i.path.clone(), file: None, finished: false, ctx: &cell })).collect();
         let r = sw.push_archive_entries(entries, readers);
         if cell.borrow().was_cancelled {
-            bail!("iptal");
+            return Err(Cancelled.into());
         }
-        r.map_err(|e| anyhow::Error::new(e).context("7z'ye eklenemedi"))?;
+        r.map_err(|e| anyhow::Error::new(e).context(crate::tr::tr("7z'ye eklenemedi")))?;
         start = end;
     }
     sw.finish()?.flush()?;
@@ -1789,7 +1770,7 @@ fn write_7z(items: &[Item], part: &Path, level: u32, password: Option<&str>, dic
 fn tar_put<W: Write>(tb: &mut tar::Builder<W>, item: &Item, ctx: &mut CompressCtx) -> Result<()> {
     if (ctx.cancelled)() {
         ctx.was_cancelled = true;
-        bail!("iptal");
+        return Err(Cancelled.into());
     }
     let meta = fs::metadata(&item.path).with_context(|| crate::tr::tr("Okunamadı: {path}").replace("{path}", &item.path.display().to_string()))?;
     let mut h = tar::Header::new_gnu();
@@ -1803,13 +1784,13 @@ fn tar_put<W: Write>(tb: &mut tar::Builder<W>, item: &Item, ctx: &mut CompressCt
         h.set_size(item.size);
         let src = feed(item, ctx)?;
         tb.append_data(&mut h, &item.name, BufReader::with_capacity(CHUNK, src))
-            .with_context(|| format!("Eklenemedi: {}", item.path.display()))?;
+            .with_context(|| crate::tr::tr("Eklenemedi: {path}").replace("{path}", &item.path.display().to_string()))?;
     }
     Ok(())
 }
 
-fn write_tar_zst(items: &[Item], part: &Path, level: u32, ctx: &mut CompressCtx) -> Result<()> {
-    let mut enc = zstd::Encoder::new(BufWriter::with_capacity(CHUNK, create_part(part)?), zstd_level(level))?;
+fn write_tar_zst(items: &[Item], file: File, level: u32, ctx: &mut CompressCtx) -> Result<()> {
+    let mut enc = zstd::Encoder::new(BufWriter::with_capacity(CHUNK, file), zstd_level(level))?;
     let _ = enc.long_distance_matching(level >= 7);
     // zstd's own worker threads (it compresses jobs of ~a few MB in parallel)
     let _ = enc.multithread(std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 16) as u32);
@@ -1822,8 +1803,8 @@ fn write_tar_zst(items: &[Item], part: &Path, level: u32, ctx: &mut CompressCtx)
     Ok(())
 }
 
-fn write_tar(items: &[Item], part: &Path, ctx: &mut CompressCtx) -> Result<()> {
-    let mut tb = tar::Builder::new(BufWriter::with_capacity(CHUNK, create_part(part)?));
+fn write_tar(items: &[Item], file: File, ctx: &mut CompressCtx) -> Result<()> {
+    let mut tb = tar::Builder::new(BufWriter::with_capacity(CHUNK, file));
     for item in items {
         tar_put(&mut tb, item, ctx)?;
     }
@@ -1831,8 +1812,8 @@ fn write_tar(items: &[Item], part: &Path, ctx: &mut CompressCtx) -> Result<()> {
     Ok(())
 }
 
-fn write_tar_gz(items: &[Item], part: &Path, level: u32, ctx: &mut CompressCtx) -> Result<()> {
-    let enc = flate2::write::GzEncoder::new(BufWriter::with_capacity(CHUNK, create_part(part)?), flate2::Compression::new(level.min(9)));
+fn write_tar_gz(items: &[Item], file: File, level: u32, ctx: &mut CompressCtx) -> Result<()> {
+    let enc = flate2::write::GzEncoder::new(BufWriter::with_capacity(CHUNK, file), flate2::Compression::new(level.min(9)));
     let mut tb = tar::Builder::new(enc);
     for item in items {
         tar_put(&mut tb, item, ctx)?;
@@ -1845,32 +1826,54 @@ fn write_tar_gz(items: &[Item], part: &Path, level: u32, ctx: &mut CompressCtx) 
 
 #[cfg(test)]
 mod tests {
-    /// A private security report: a link someone put at the `.part` name is never written through, and a name that is taken when the file is
-    /// made fails instead of being opened (what closes the window between the removal and the open).
     #[test]
-    fn the_part_file_never_writes_through_a_link_put_at_its_name() {
-        let dir = std::env::temp_dir().join(format!("rf-part-link-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        let victim = dir.join("victim.txt");
-        fs::write(&victim, b"keep me").unwrap();
-        let part = dir.join("a.zip.part");
+    fn link_at_the_old_staging_name_and_its_target_are_preserved() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("summary.txt");
+        fs::write(&target, b"keep me").unwrap();
+        let part = dir.path().join("a.zip.part");
         #[cfg(windows)]
-        let linked = std::os::windows::fs::symlink_file(&victim, &part).is_ok();
+        if std::os::windows::fs::symlink_file(&target, &part).is_err() { return; }
         #[cfg(unix)]
-        let linked = std::os::unix::fs::symlink(&victim, &part).is_ok();
-        // (making links needs Developer Mode on Windows: without it the first half has nothing to try)
-        if linked {
-            let mut f = create_part(&part).unwrap();
-            std::io::Write::write_all(&mut f, b"archive").unwrap();
-            drop(f);
-            assert_eq!(fs::read(&victim).unwrap(), b"keep me", "the link's target is untouched");
-            assert!(!fs::symlink_metadata(&part).unwrap().file_type().is_symlink(), "the part file is a file of its own");
-        }
-        // anything at the name when it is made: an error, never an open
-        fs::write(dir.join("taken"), b"x").unwrap();
-        assert!(fs::OpenOptions::new().write(true).create_new(true).open(dir.join("taken")).is_err());
-        let _ = fs::remove_dir_all(&dir);
+        std::os::unix::fs::symlink(&target, &part).unwrap();
+        compress(std::slice::from_ref(&target), &dir.path().join("a.zip"), Format::Zip, 0, &mut |_| {}, &|| false).unwrap();
+        assert_eq!(fs::read_link(&part).unwrap(), target);
+        assert_eq!(fs::read(&target).unwrap(), b"keep me");
+    }
+
+    #[test]
+    fn unrelated_part_survives_creation_edit_and_cancel() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("summary.zip");
+        let source = dir.path().join("summary.zip.part");
+        fs::write(&source, b"keep me").unwrap();
+        let sources = std::slice::from_ref(&source);
+        compress(sources, &archive, Format::Zip, 0, &mut |_| {}, &|| false).unwrap();
+        assert_eq!(fs::read(&source).unwrap(), b"keep me");
+        assert!(list(&archive).unwrap().iter().any(|e| e.path == "summary.zip.part"));
+        rename(&archive, "summary.zip.part", "summary.txt", &Options::default(), &mut |_| {}, &|| false).unwrap();
+        assert_eq!(fs::read(&source).unwrap(), b"keep me");
+        let original = fs::read(&archive).unwrap();
+        assert!(rename(&archive, "summary.txt", "summary.csv", &Options::default(), &mut |_| {}, &|| true).is_err());
+        assert_eq!(fs::read(&archive).unwrap(), original);
+        assert_eq!(fs::read(&source).unwrap(), b"keep me");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn publishing_a_new_archive_preserves_a_destination_created_during_compression() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("sample.txt");
+        let archive = dir.path().join("sample.zip");
+        fs::write(&source, b"sample").unwrap();
+        let mut reserve = |_: Progress| {
+            if !archive.exists() {
+                fs::write(&archive, b"another operation").unwrap();
+            }
+        };
+        assert!(compress(&[source], &archive, Format::Zip, 0, &mut reserve, &|| false).is_err());
+        assert_eq!(fs::read(&archive).unwrap(), b"another operation");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
     }
 
     fn ent(path: &str, is_dir: bool) -> ArchiveEntry {

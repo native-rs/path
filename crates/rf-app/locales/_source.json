@@ -1,5 +1,35 @@
 [
  {
+  "id": "1edd958e",
+  "key": "Çıkış kodu: {code}",
+  "tr": "Çıkış kodu: {code}",
+  "en": "Exit code: {code}"
+ },
+ {
+  "id": "03ff92f4",
+  "key": "Rar.exe izlenemedi",
+  "tr": "Rar.exe izlenemedi",
+  "en": "Could not read the status of Rar.exe"
+ },
+ {
+  "id": "004411ed",
+  "key": "Eklenemedi: {path}",
+  "tr": "Eklenemedi: {path}",
+  "en": "Could not add {path} to the archive"
+ },
+ {
+  "id": "c81792e5",
+  "key": "7z'ye eklenemedi: {path}",
+  "tr": "7z'ye eklenemedi: {path}",
+  "en": "Could not add {path} to the 7z archive"
+ },
+ {
+  "id": "effabeba",
+  "key": "7z'ye eklenemedi",
+  "tr": "7z'ye eklenemedi",
+  "en": "Could not add an item to the 7z archive"
+ },
+ {
   "id": "439e86fc",
   "key": "Kalan dosyaları FTP klasöründe yeniden kesin.",
   "tr": "Kalan dosyaları FTP klasöründe yeniden kesin.",

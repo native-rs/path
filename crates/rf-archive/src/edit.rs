@@ -1,6 +1,6 @@
 //! Editing archives: [`add`] files / folders under an inner directory and [`delete`] entries.
 //!
-//! Every edit rewrites the archive into `<archive>.part` next to it and atomically renames that
+//! Every edit rewrites the archive into a unique temporary file next to it and atomically renames that
 //! over the original on success. Errors and cancellation remove the `.part` file and leave the
 //! original untouched.
 //!
@@ -83,8 +83,7 @@ pub fn add(
     if !inner.is_empty() {
         sanitize(&inner)?;
     }
-    let part = part_path(archive);
-    let mut items = collect(sources, &[archive.to_path_buf(), part])?;
+    let mut items = collect(sources, &[archive.to_path_buf()])?;
 
     // Names that already exist in the archive (files, folders and the folders they imply).
     let mut taken: HashSet<String> = HashSet::new();
@@ -280,6 +279,7 @@ fn ensure_editable(archive: &Path) -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
 fn part_path(archive: &Path) -> PathBuf {
     let mut s = archive.to_path_buf().into_os_string();
     s.push(".part");
@@ -311,8 +311,7 @@ fn rewrite(
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Info> {
     let kind = kind_of(archive).context(crate::tr::tr("Desteklenmeyen arşiv türü"))?;
-    let part = part_path(archive);
-    let _ = fs::remove_file(&part); // stale leftover of a crashed edit
+    let (file, part) = super::staged_archive(archive)?;
     let new_total: u64 = items.iter().map(|i| i.size).sum();
     let mut ctx = CompressCtx {
         progress,
@@ -333,25 +332,20 @@ fn rewrite(
         r
     };
     let res = match kind {
-        Kind::Zip => rewrite_zip(archive, &part, opts, removed, &map, &items, &mut ctx),
-        Kind::SevenZ => rewrite_7z(archive, &part, opts, removed, &map, &items, &mut ctx),
-        _ => rewrite_tar(kind, archive, &part, removed, &map, &items, &mut ctx),
+        Kind::Zip => rewrite_zip(archive, file, opts, removed, &map, &items, &mut ctx),
+        Kind::SevenZ => rewrite_7z(archive, file, opts, removed, &map, &items, &mut ctx),
+        _ => rewrite_tar(kind, archive, file, removed, &map, &items, &mut ctx),
     };
     match res {
         Ok(n) if n == 0 && items.is_empty() && mapped.get() == 0 => {
-            let _ = fs::remove_file(&part);
             Ok(Info { removed: 0, mapped: 0, archive_bytes: fs::metadata(archive).map(|m| m.len()).unwrap_or(0) })
         }
         Ok(n) => {
-            if let Err(e) = fs::rename(&part, archive) {
-                let _ = fs::remove_file(&part);
-                return Err(anyhow::Error::new(e).context(crate::tr::tr("Arşiv güncellenemedi: {path}").replace("{path}", &archive.display().to_string())));
-            }
+            part.persist(archive).with_context(|| crate::tr::tr("Arşiv güncellenemedi: {path}").replace("{path}", &archive.display().to_string()))?;
             ctx.emit(true);
             Ok(Info { removed: n, mapped: mapped.get(), archive_bytes: fs::metadata(archive).map(|m| m.len()).unwrap_or(0) })
         }
         Err(e) => {
-            let _ = fs::remove_file(&part);
             if ctx.was_cancelled || (ctx.cancelled)() { Err(Cancelled.into()) } else { Err(e) }
         }
     }
@@ -359,7 +353,7 @@ fn rewrite(
 
 fn rewrite_zip(
     archive: &Path,
-    part: &Path,
+    file: File,
     opts: &Options,
     removed: &dyn Fn(&str) -> bool,
     map: &dyn Fn(&str) -> Option<String>,
@@ -379,7 +373,7 @@ fn rewrite_zip(
     }
     ctx.total += keep_bytes;
     let pw = if encrypted { opts.pw() } else { None };
-    let mut zw = zip::ZipWriter::new(BufWriter::with_capacity(CHUNK, crate::create_part(part)?));
+    let mut zw = zip::ZipWriter::new(BufWriter::with_capacity(CHUNK, file));
     let mut n_removed = 0u64;
     for i in 0..za.len() {
         check(ctx)?;
@@ -426,7 +420,7 @@ impl Read for Pump<'_, '_> {
 
 fn rewrite_7z(
     archive: &Path,
-    part: &Path,
+    file: File,
     opts: &Options,
     removed: &dyn Fn(&str) -> bool,
     map: &dyn Fn(&str) -> Option<String>,
@@ -453,7 +447,6 @@ fn rewrite_7z(
     }
     ctx.total += keep;
     let mut reader = sevenz_rust2::ArchiveReader::from_archive(ar, open_source(archive)?, sz_password(opts));
-    let file = crate::create_part(part).with_context(|| crate::tr::tr("7z oluşturulamadı"))?;
     let mut sw = sevenz_rust2::ArchiveWriter::new(file).map_err(|e| anyhow::Error::new(e).context(crate::tr::tr("7z oluşturulamadı")))?;
     sw.set_content_methods(sz_content_methods(5, if encrypted { opts.pw() } else { None }));
 
@@ -503,7 +496,7 @@ fn rewrite_7z(
 fn rewrite_tar(
     kind: Kind,
     archive: &Path,
-    part: &Path,
+    file: File,
     removed: &dyn Fn(&str) -> bool,
     map: &dyn Fn(&str) -> Option<String>,
     items: &[Item],
@@ -513,7 +506,7 @@ fn rewrite_tar(
     ctx.total += old_len;
     let counter = Rc::new(Cell::new(0u64));
     let mut ar = tar::Archive::new(open_stream(kind, archive, counter.clone())?);
-    let out = BufWriter::with_capacity(CHUNK, crate::create_part(part)?);
+    let out = BufWriter::with_capacity(CHUNK, file);
     let n: u64;
     let finish: Box<dyn FnOnce() -> io::Result<()>>;
     match kind {

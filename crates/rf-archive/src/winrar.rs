@@ -178,7 +178,7 @@ fn run_rar(
         bail!(crate::tr::tr("Eklenecek öğe yok"));
     }
     if dest.exists() {
-        bail!("Dosya zaten var");
+        bail!(crate::tr::tr("Dosya zaten var"));
     }
     // Used for the statistics and the progress total; also validates the sources.
     let items = collect(sources, &[dest.to_path_buf()])?;
@@ -214,7 +214,7 @@ fn run_rar(
             Err(e) => {
                 let _ = child.kill();
                 let _ = std::fs::remove_file(dest);
-                return Err(anyhow::Error::new(e).context("Rar.exe izlenemedi"));
+                return Err(anyhow::Error::new(e).context(crate::tr::tr("Rar.exe izlenemedi")));
             }
         }
     };
@@ -222,7 +222,7 @@ fn run_rar(
     // 0 = success, 1 = warning (e.g. a locked file was skipped; the archive is still valid)
     if code != 0 && code != 1 {
         let _ = std::fs::remove_file(dest);
-        bail!("{} (kod {code})", exit_message(code));
+        bail!("{} ({})", exit_message(code), crate::tr::tr("Çıkış kodu: {code}").replace("{code}", &code.to_string()));
     }
     ctx.done = total;
     ctx.emit(true);

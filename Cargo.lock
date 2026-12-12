@@ -6882,6 +6882,7 @@ dependencies = [
  "rarchive",
  "sevenz-rust2",
  "tar",
+ "tempfile",
  "windows 0.62.2",
  "zip 9.3.0",
  "zstd",

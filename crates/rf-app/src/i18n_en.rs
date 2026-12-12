@@ -1,6 +1,11 @@
 //! English translations: (Turkish source string, English). Generated table; keep keys unique.
 
 pub const EN: &[(&str, &str)] = &[
+    ("Çıkış kodu: {code}", "Exit code: {code}"),
+    ("Rar.exe izlenemedi", "Could not read the status of Rar.exe"),
+    ("Eklenemedi: {path}", "Could not add {path} to the archive"),
+    ("7z'ye eklenemedi: {path}", "Could not add {path} to the 7z archive"),
+    ("7z'ye eklenemedi", "Could not add an item to the 7z archive"),
     ("Bu ad artık başka bir öğeye ait.", "This name now belongs to a different item."),
     ("Sistem özniteliği", "System attribute"),
     ("Aranacak metin", "Text to find"),
