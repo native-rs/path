@@ -25,8 +25,30 @@ use windows::{
 actions!(
     path,
     [
-        Back, Forward, Up, Refresh, NewTab, CloseTab, EditPath, Find, Open, Previous, Next, Escape,
-        Rename, NewFolder, SelectAll, Copy, Cut, Paste, Recycle, Properties, CopyPath
+        Back,
+        Forward,
+        Up,
+        Refresh,
+        NewTab,
+        CloseTab,
+        EditPath,
+        Find,
+        Open,
+        Previous,
+        Next,
+        Escape,
+        Rename,
+        NewFolder,
+        SelectAll,
+        Copy,
+        Cut,
+        Paste,
+        Recycle,
+        Properties,
+        CopyPath,
+        QuickPreview,
+        SearchFolder,
+        AnalyzeFolder
     ]
 );
 
@@ -42,6 +64,9 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-w", CloseTab, Some("Path")),
         KeyBinding::new("ctrl-l", EditPath, Some("Path")),
         KeyBinding::new("ctrl-f", Find, Some("Path")),
+        KeyBinding::new("space", QuickPreview, Some("PathRows")),
+        KeyBinding::new("ctrl-shift-f", SearchFolder, Some("Path")),
+        KeyBinding::new("ctrl-shift-d", AnalyzeFolder, Some("Path")),
         KeyBinding::new("enter", Open, Some("PathRows")),
         KeyBinding::new("up", Previous, Some("PathRows")),
         KeyBinding::new("down", Next, Some("PathRows")),
@@ -903,6 +928,68 @@ impl PathWindow {
         cx.notify();
     }
 
+    fn tool(
+        &mut self,
+        id: &'static str,
+        intent: native_contracts::manifest::Intent,
+        cx: &mut Context<Self>,
+    ) {
+        use native_contracts::{
+            Action, AppId,
+            runtime::{Catalog, request},
+        };
+        let preview = intent == native_contracts::manifest::Intent::Preview;
+        let path = if preview {
+            let Some(item) = self.selected_entry().filter(|e| !e.is_dir()) else {
+                self.status = Some("Выбери файл для просмотра".into());
+                cx.notify();
+                return;
+            };
+            self.path().join(&item.name)
+        } else {
+            self.path().to_owned()
+        };
+        let task = cx.background_spawn(async move {
+            let catalog = Catalog::current()?;
+            let path = path
+                .to_str()
+                .ok_or(std::io::ErrorKind::InvalidInput)?
+                .to_owned();
+            let req = request(
+                "native.path",
+                Action::OpenWith {
+                    app: AppId::parse(id).unwrap(),
+                    intent,
+                    path,
+                },
+            )?;
+            catalog.dispatch(&req).map(|_| ())
+        });
+        cx.spawn(async move |entity, cx| {
+            if task.await.is_err() {
+                let _ = entity.update(cx, |this, cx| {
+                    if preview {
+                        this.preview_on = true;
+                        this.update_preview(cx);
+                        this.status =
+                            Some("Peek недоступен. Включена панель просмотра Path".into());
+                    } else {
+                        this.status = Some(
+                            if id == "native.find" {
+                                "Find недоступен. Ctrl F открывает фильтр в текущей папке."
+                            } else {
+                                "Disk недоступен. Проверь установку и связь в Hub."
+                            }
+                            .into(),
+                        );
+                    }
+                    cx.notify()
+                });
+            }
+        })
+        .detach()
+    }
+
     fn open_flow(&mut self, cx: &mut Context<Self>) {
         let task = cx.background_spawn(async { flow_link::open() });
         cx.spawn(async move |entity, cx| {
@@ -992,6 +1079,12 @@ fn apply_window_material(window: &mut Window, theme: NativeTheme, mica: bool) {
 }
 
 fn window_scheme(window: &Window) -> ColorScheme {
+    use native_contracts::core::{Theme, preferences};
+    match preferences("native.path").theme {
+        Theme::Dark => return ColorScheme::Dark,
+        Theme::Light => return ColorScheme::Light,
+        Theme::System => {}
+    }
     match window.appearance() {
         WindowAppearance::Dark | WindowAppearance::VibrantDark => ColorScheme::Dark,
         WindowAppearance::Light | WindowAppearance::VibrantLight => ColorScheme::Light,
@@ -1039,9 +1132,7 @@ fn valid_file_name(value: &str) -> bool {
 }
 
 fn open_with_native(path: &Path) -> bool {
-    if path
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+    if path.to_str().is_some_and(native_contracts::archive_name)
         && open_archive(path).is_ok()
     {
         return true;

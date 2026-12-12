@@ -190,6 +190,27 @@ impl Render for PathWindow {
             .when(!self.mica, |root| {
                 root.bg(gpui_rgb(theme.tokens.colors.canvas))
             })
+            .on_action(cx.listener(|this, _: &QuickPreview, _, cx| {
+                this.tool(
+                    "native.peek",
+                    native_contracts::manifest::Intent::Preview,
+                    cx,
+                )
+            }))
+            .on_action(cx.listener(|this, _: &SearchFolder, _, cx| {
+                this.tool(
+                    "native.find",
+                    native_contracts::manifest::Intent::Search,
+                    cx,
+                )
+            }))
+            .on_action(cx.listener(|this, _: &AnalyzeFolder, _, cx| {
+                this.tool(
+                    "native.disk",
+                    native_contracts::manifest::Intent::Analyze,
+                    cx,
+                )
+            }))
             .on_action(cx.listener(|this, _: &Back, window, cx| this.step(-1, window, cx)))
             .on_action(cx.listener(|this, _: &Forward, window, cx| this.step(1, window, cx)))
             .on_action(cx.listener(|this, _: &Up, window, cx| this.up(window, cx)))

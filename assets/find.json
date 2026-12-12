@@ -1,0 +1,13 @@
+{
+  "id": "native.find",
+  "name": "Find",
+  "group": "files",
+  "help": "Поиск файлов",
+  "about": "Ищи файлы и папки по имени внутри выбранного каталога.",
+  "tags": "найти поиск имя",
+  "schema": 1,
+  "version": "0.1.0",
+  "intents": [
+    "folder.search"
+  ]
+}
