@@ -7332,10 +7332,14 @@ impl FolderView {
             }
         });
         let room = (f32::from(self.content_width) - 20. - self.gutter()).max(0.);
-        if room == 0. || preferred.unwrap_or(auto_cols::AUTO_NAME_MIN) <= room - auto_cols::SCROLLABLE_MIN {
+        if room == 0. || preferred.unwrap_or(auto_cols::AUTO_NAME_MIN) <= room - auto_cols::METADATA_RESERVE_MAX {
             return preferred;
         }
-        auto_cols::fit_name(preferred, room, self.used_width(cx))
+        let widths = self.visible_metadata_widths(cx);
+        let first = self.col_prefs(cx).order.iter().filter_map(|s| ColKey::of_name(s)).chain(ColKey::DEFAULT)
+            .find_map(|key| widths.iter().find(|(k, on, _)| *k == key && *on).map(|&(_, _, w)| w))
+            .unwrap_or_else(|| self.props_chosen(cx).iter().next().map_or(0., |c| f32::from(c.width)));
+        auto_cols::fit_name(preferred, room, first)
     }
 
     /// The Name column's width now, after its saved and live widths are considered.
@@ -7359,25 +7363,17 @@ impl FolderView {
                 }
             }
         };
-        let w = self.col_widths(cx);
-        // Every column that is on and makes sense here is shown: what does not fit the pane is scrolled to sideways, with the Name
-        // column standing still (issues 342, 372). Columns that did not fit were left out, without a word, and widening the Name
-        // column made the ones after it go.
-        let take = |want: bool, _width: f32| -> bool { want };
-        let size = take(c.size, w[3]);
-        let modified = take(c.modified, w[0]);
-        let kind = take(c.kind, f32::from(self.type_col_w(cx)));
-        let git = take(c.git && self.git.is_some(), w[5]);
-        // (the tag column only where an item has a tag, as the Git column only inside a repository; not in shell folders, issue 1084)
-        let tags = take(tags_col_shown(c.tags, self.is_search(), self.location().path().is_some(), self.auto_cols.tags_any), w[4]);
-        let sync = take(cloud, w[6]);
-        let created = take(c.created && !self.is_search(), w[1]);
         let repo = self.git.is_some() && !self.is_search();
-        let message = take(c.git_message && repo, w[7]);
-        let date = take(c.git_date && repo, w[9]);
-        let author = take(c.git_author && repo, w[8]);
-        let hash = take(c.git_hash && repo, w[10]);
-        Cols { modified, created, kind, size, tags, git, sync, commit: [message, author, date, hash] }
+        Cols {
+            modified: c.modified,
+            created: c.created && !self.is_search(),
+            kind: c.kind,
+            size: c.size,
+            tags: tags_col_shown(c.tags, self.is_search(), self.location().path().is_some(), self.auto_cols.tags_any),
+            git: c.git && self.git.is_some(),
+            sync: cloud,
+            commit: [c.git_message && repo, c.git_author && repo, c.git_date && repo, c.git_hash && repo],
+        }
     }
 
     /// The Details columns after Name, sideways: how wide they are together, and how much of that the pane shows beside the Name
@@ -7403,26 +7399,26 @@ impl FolderView {
         }
     }
 
-    /// Width the visible Details columns after Name take together.
-    fn used_width(&self, cx: &App) -> f32 {
+    fn visible_metadata_widths(&self, cx: &App) -> [(ColKey, bool, f32); 11] {
         let vis = self.visible_cols(cx);
         let w = self.col_widths(cx);
-        let mut used = 0.;
-        for (on, width) in [(vis.modified, w[0]), (vis.created, w[1]), (vis.size, w[3]), (vis.tags, w[4]), (vis.git, w[5]), (vis.sync, w[6])] {
-            if on {
-                used += width;
-            }
-        }
-        if vis.kind {
-            used += f32::from(self.type_col_w(cx));
-        }
-        used += self.props_used_width(cx);
-        for (i, on) in vis.commit.iter().enumerate() {
-            if *on {
-                used += w[7 + i];
-            }
-        }
-        used
+        [
+            (ColKey::Size, vis.size, w[3]),
+            (ColKey::Modified, vis.modified, w[0]),
+            (ColKey::Kind, vis.kind, f32::from(self.type_col_w(cx))),
+            (ColKey::Created, vis.created, w[1]),
+            (ColKey::Tags, vis.tags, w[4]),
+            (ColKey::Git, vis.git, w[5]),
+            (ColKey::Sync, vis.sync, w[6]),
+            (ColKey::GitMessage, vis.commit[0], w[7]),
+            (ColKey::GitAuthor, vis.commit[1], w[8]),
+            (ColKey::GitDate, vis.commit[2], w[9]),
+            (ColKey::GitHash, vis.commit[3], w[10]),
+        ]
+    }
+
+    fn used_width(&self, cx: &App) -> f32 {
+        self.visible_metadata_widths(cx).iter().filter(|(_, on, _)| *on).map(|(_, _, w)| w).sum::<f32>() + self.props_used_width(cx)
     }
 
     /// The Details list's sideways scrollbar, under the columns after Name, while they do not all fit (issues 342, 372). Its thumb is
@@ -7503,23 +7499,7 @@ impl FolderView {
 
     /// Width the visible Details columns leave unused (what [`Self::visible_cols`] still had free).
     fn spare_width(&self, cx: &App) -> f32 {
-        let vis = self.visible_cols(cx);
-        let w = self.col_widths(cx);
-        let mut used = 0.;
-        for (on, width) in [(vis.modified, w[0]), (vis.created, w[1]), (vis.size, w[3]), (vis.tags, w[4]), (vis.git, w[5]), (vis.sync, w[6])] {
-            if on {
-                used += width;
-            }
-        }
-        if vis.kind {
-            used += f32::from(self.type_col_w(cx));
-        }
-        used += self.props_used_width(cx);
-        for (i, on) in vis.commit.iter().enumerate() {
-            if *on {
-                used += w[7 + i];
-            }
-        }
+        let used = self.used_width(cx);
         (f32::from(self.content_width) - self.name_fixed(cx).unwrap_or(auto_cols::AUTO_NAME_MIN) - 24. - self.gutter() - used).max(0.)
     }
 
