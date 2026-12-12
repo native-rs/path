@@ -1,0 +1,4 @@
+# Preserve the exact bytes exported from the pinned SDK commit.
+vendor/native-sdk/** -text
+vendor/native-sdk.source text eol=lf
+vendor/native-sdk/crates/native-ui/assets/fonts/OFL.txt whitespace=-blank-at-eol

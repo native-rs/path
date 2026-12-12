@@ -1,0 +1,10 @@
+archives_open_in = "pack"
+language = "ru-RU"
+theme = "system"
+backdrop = "acrylic"
+menu_material = "solid"
+windows_file_explorer_theme = true
+auto_update = false
+catch_explorer_windows = false
+dock_enabled = false
+quick_setup_closed = true
