@@ -2022,6 +2022,80 @@ impl Global for Settings {}
 /// (`LookParams::DEFAULT`, a test keeps them equal); the surface default is the wash the app shipped with over glass.
 pub const HG_DEFAULT: [u8; 5] = [52, 50, 67, 62, 50];
 
+// Core only supplies the default. Keep the user's Path theme and settings.toml intact.
+static SHARED_THEME: AtomicU8 = AtomicU8::new(0);
+
+fn core_theme() -> u8 {
+    use path_integrations::core::{self, Theme};
+    match core::preferences("native.path").theme {
+        Theme::System => 0,
+        Theme::Light => 1,
+        Theme::Dark => 2,
+    }
+}
+
+fn resolve_theme(local: ThemePref, shared: u8) -> ThemePref {
+    match (local, shared) {
+        (ThemePref::System, 1) => ThemePref::Light,
+        (ThemePref::System, 2) => ThemePref::Dark,
+        _ => local,
+    }
+}
+
+fn update_palette(local: ThemePref) {
+    let choice = resolve_theme(local, SHARED_THEME.load(Ordering::Relaxed));
+    let wanted_dark = match choice {
+        ThemePref::System => None,
+        ThemePref::Light => Some(false),
+        ThemePref::Dark | ThemePref::Black => Some(true),
+    };
+    // (Windows' own menus shown by this process: the classic context menu, issue 211)
+    rf_win::menu_theme::set_wanted(wanted_dark);
+    // every GPUI window's frame and material from its first frame: a light app on a dark Windows opened its menus black and kept
+    // them dark-tinted
+    gpui_windows::set_frame_dark(wanted_dark);
+    THEME.store(
+        match choice {
+            ThemePref::System => 0,
+            ThemePref::Light => 1,
+            ThemePref::Dark => 2,
+            ThemePref::Black => 3,
+        },
+        Ordering::Relaxed,
+    );
+    set_effective_dark(compute_effective_dark());
+}
+
+pub fn follow_core(cx: &mut App) {
+    cx.spawn(async move |cx| loop {
+        cx.background_executor().timer(std::time::Duration::from_secs(2)).await;
+        let next = cx.background_executor().spawn(async { core_theme() }).await;
+        if SHARED_THEME.swap(next, Ordering::Relaxed) != next {
+            cx.update(|cx| {
+                let local = cx.global::<Settings>().theme;
+                if local == ThemePref::System {
+                    update_palette(local);
+                    apply_component_theme(cx);
+                    cx.refresh_windows();
+                }
+            });
+        }
+    })
+    .detach();
+}
+
+#[cfg(test)]
+#[test]
+fn core_only_supplies_system_default() {
+    assert_eq!(resolve_theme(ThemePref::System, 0), ThemePref::System);
+    assert_eq!(resolve_theme(ThemePref::System, 1), ThemePref::Light);
+    assert_eq!(resolve_theme(ThemePref::System, 2), ThemePref::Dark);
+    for explicit in [ThemePref::Light, ThemePref::Dark, ThemePref::Black] {
+        assert_eq!(resolve_theme(explicit, 1), explicit);
+        assert_eq!(resolve_theme(explicit, 2), explicit);
+    }
+}
+
 static THEME: AtomicU8 = AtomicU8::new(0);
 static WINDOWS_FILE_EXPLORER_THEME: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static COMPACT_WINDOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -2318,6 +2392,7 @@ impl Settings {
         // Taken before the migration, so a migrated value counts as this process's change and is written.
         *BASELINE.lock() = toml::Table::try_from(&s).ok();
         s.migrate();
+        SHARED_THEME.store(core_theme(), Ordering::Relaxed);
         s.apply_side_effects();
         s
     }
@@ -2535,26 +2610,7 @@ impl Settings {
             PlainDrag::Copy => 2,
         });
         rf_win::embedded_thumb::set_enabled(self.own_thumbnails);
-        let wanted_dark = match self.theme {
-            ThemePref::System => None,
-            ThemePref::Light => Some(false),
-            ThemePref::Dark | ThemePref::Black => Some(true),
-        };
-        // (Windows' own menus shown by this process: the classic context menu, issue 211)
-        rf_win::menu_theme::set_wanted(wanted_dark);
-        // every GPUI window's frame and material from its first frame: a light app on a dark Windows opened its menus black and kept
-        // them dark-tinted
-        gpui_windows::set_frame_dark(wanted_dark);
-        THEME.store(
-            match self.theme {
-                ThemePref::System => 0,
-                ThemePref::Light => 1,
-                ThemePref::Dark => 2,
-                ThemePref::Black => 3,
-            },
-            Ordering::Relaxed,
-        );
-        set_effective_dark(compute_effective_dark());
+        update_palette(self.theme);
         ICON_THEME.store(match self.icon_theme {
             IconThemePref::Freedesktop => 2,
             IconThemePref::Windows | IconThemePref::Legacy => 0,
@@ -2603,7 +2659,7 @@ pub fn follow_system_appearance(cx: &mut App) {
 pub fn apply_component_theme(cx: &mut App) {
     use gpui_kit::component::theme::{Theme, ThemeMode};
     cx.set_reduce_motion(!animations());
-    match cx.global::<Settings>().theme {
+    match theme_override() {
         ThemePref::Light => Theme::change(ThemeMode::Light, None, cx),
         ThemePref::Dark | ThemePref::Black => Theme::change(ThemeMode::Dark, None, cx),
         ThemePref::System => Theme::sync_system_appearance(None, cx),
