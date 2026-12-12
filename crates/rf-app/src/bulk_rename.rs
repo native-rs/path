@@ -16,7 +16,7 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use rf_core::rename::{self, CaseKind, Mode, RenameError, RenameItem, RenameSpec};
+use rf_core::rename::{self, CaseKind, Mode, RenameError, RenameItem};
 
 use crate::theme::{self, Palette};
 
@@ -36,7 +36,7 @@ pub struct BulkRename {
     dir: PathBuf,
     names: Vec<String>,
     items: Vec<RenameItem>,
-    siblings: Vec<String>,
+    siblings: HashSet<String>,
     tab: Tab,
     find: Entity<InputState>,
     replace: Entity<InputState>,
@@ -50,6 +50,8 @@ pub struct BulkRename {
     include_ext: bool,
     case_kind: CaseKind,
     results: Vec<Result<String, RenameError>>,
+    conflicts: usize,
+    changed: usize,
     meta_ready: bool,
     applying: bool,
     errors: Vec<String>,
@@ -81,7 +83,6 @@ impl BulkRename {
         let names: Vec<String> =
             paths.iter().map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()).collect();
         let items: Vec<RenameItem> = names.iter().map(|n| RenameItem::new(n.clone(), false, 0)).collect();
-        let siblings: Vec<String> = Vec::new();
         let (paths2, dir2, names2) = (paths.clone(), dir.clone(), names.clone());
         let meta = cx.background_spawn(async move {
             let items: Vec<RenameItem> = paths2
@@ -96,11 +97,11 @@ impl BulkRename {
                 })
                 .collect();
             let batch: HashSet<String> = names2.iter().map(|n| n.to_lowercase()).collect();
-            let siblings: Vec<String> = std::fs::read_dir(&dir2)
+            let siblings: HashSet<String> = std::fs::read_dir(&dir2)
                 .map(|rd| {
                     rd.flatten()
-                        .map(|e| e.file_name().to_string_lossy().into_owned())
-                        .filter(|n| !batch.contains(&n.to_lowercase()))
+                        .map(|e| e.file_name().to_string_lossy().to_lowercase())
+                        .filter(|n| !batch.contains(n))
                         .collect()
                 })
                 .unwrap_or_default();
@@ -142,7 +143,7 @@ impl BulkRename {
             dir,
             names,
             items,
-            siblings,
+            siblings: HashSet::new(),
             tab: Tab::Find,
             find,
             replace,
@@ -156,6 +157,8 @@ impl BulkRename {
             include_ext: false,
             case_kind: CaseKind::Lower,
             results: Vec::new(),
+            conflicts: 0,
+            changed: 0,
             meta_ready: false,
             applying: false,
             errors: Vec::new(),
@@ -166,10 +169,10 @@ impl BulkRename {
         this
     }
 
-    fn spec(&self, cx: &App) -> RenameSpec {
+    fn mode(&self, cx: &App) -> Mode {
         let text = |e: &Entity<InputState>| e.read(cx).value().to_string();
         let num = |e: &Entity<InputState>| text(e).trim().parse::<i64>().unwrap_or(1);
-        let mode = match self.tab {
+        match self.tab {
             Tab::Find => Mode::FindReplace {
                 find: text(&self.find),
                 replace: text(&self.replace),
@@ -179,27 +182,26 @@ impl BulkRename {
             Tab::Pattern => Mode::Pattern { pattern: text(&self.pattern), start: num(&self.start), step: num(&self.step) },
             Tab::Case => Mode::Case(self.case_kind),
             Tab::Affix => Mode::PrefixSuffix { prefix: text(&self.prefix), suffix: text(&self.suffix) },
-        };
-        RenameSpec { mode, include_ext: self.include_ext, existing: self.siblings.clone() }
+        }
     }
 
     fn recompute(&mut self, cx: &mut Context<Self>) {
-        let spec = self.spec(cx);
         self.errors.clear();
-        self.results = rename::compute(&self.items, &spec);
+        self.results = rename::compute_with_existing(&self.items, &self.mode(cx), self.include_ext, &self.siblings);
+        self.conflicts = 0;
+        self.changed = 0;
+        for (result, old) in self.results.iter().zip(&self.names) {
+            match result {
+                Err(_) => self.conflicts += 1,
+                Ok(new) if new != old => self.changed += 1,
+                _ => {}
+            }
+        }
         cx.notify();
     }
 
-    fn conflicts(&self) -> usize {
-        self.results.iter().filter(|r| r.is_err()).count()
-    }
-
-    fn changed(&self) -> usize {
-        self.results.iter().zip(&self.names).filter(|(r, n)| matches!(r, Ok(new) if new != *n)).count()
-    }
-
     fn can_apply(&self) -> bool {
-        self.meta_ready && !self.applying && self.errors.is_empty() && self.conflicts() == 0 && self.changed() > 0
+        self.meta_ready && !self.applying && self.errors.is_empty() && self.conflicts == 0 && self.changed > 0
     }
 
     fn apply(&mut self, cx: &mut Context<Self>) {
@@ -308,8 +310,8 @@ fn field(label: &'static str, input: &Entity<InputState>, p: &Palette) -> Div {
 impl Render for BulkRename {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::for_window(window);
-        let conflicts = self.conflicts();
-        let changed = self.changed();
+        let conflicts = self.conflicts;
+        let changed = self.changed;
         let can_apply = self.can_apply();
         let has_errors = !self.errors.is_empty();
 
