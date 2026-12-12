@@ -49,7 +49,7 @@ impl ColKey {
         }
     }
 
-    fn of_name(name: &str) -> Option<ColKey> {
+    pub(crate) fn of_name(name: &str) -> Option<ColKey> {
         ColKey::DEFAULT.into_iter().find(|k| k.name() == name)
     }
 
