@@ -13,11 +13,11 @@ try {
     $p = if ($args2.Count) { Start-Process $Exe -ArgumentList $args2 -PassThru -ErrorAction Stop } else { Start-Process $Exe -PassThru -ErrorAction Stop }
 } finally { $env:RUSTYFILES_MULTI_INSTANCE = $previous }
 try {
-    while (!$p.HasExited -and !$p.MainWindowHandle -and $sw.ElapsedMilliseconds -lt 15000) {
+    while (!$p.HasExited -and $p.MainWindowHandle -eq [IntPtr]::Zero -and $sw.ElapsedMilliseconds -lt 15000) {
         Start-Sleep -Milliseconds 30
         $p.Refresh()
     }
-    if ($p.HasExited -or !$p.MainWindowHandle) { throw "Path did not open a window from $Exe." }
+    if ($p.HasExited -or $p.MainWindowHandle -eq [IntPtr]::Zero) { throw "Path did not open a window from $Exe." }
     "window after $($sw.ElapsedMilliseconds) ms"
     Start-Sleep -Milliseconds $WaitMs
     & powershell -NoProfile -ExecutionPolicy Bypass -File "$PSScriptRoot\shot.ps1" -ProcessId $p.Id -Out $Out

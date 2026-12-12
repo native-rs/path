@@ -7,6 +7,7 @@ param(
     [Parameter(Position=2)] [int]$WaitMs = 0,
     [Parameter(Mandatory,ParameterSetName='ById')] [int]$ProcessId
 )
+$ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
 Add-Type @"
 using System;
@@ -28,11 +29,12 @@ $p = if ($PSCmdlet.ParameterSetName -eq 'ById') {
     if ($windows.Count -gt 1) { throw "Several $ProcessName windows are open. Specify -ProcessId." }
     $windows | Select-Object -First 1
 }
-if (!$p -or !$p.MainWindowHandle) { throw 'The target process has no main window.' }
+if (!$p -or $p.MainWindowHandle -eq [IntPtr]::Zero) { throw 'The target process has no main window.' }
 $h = $p.MainWindowHandle
 $r = New-Object W+RECT
-[W]::GetWindowRect($h, [ref]$r) | Out-Null
+if (![W]::GetWindowRect($h, [ref]$r)) { throw "Cannot read window bounds for process $($p.Id)." }
 $w = $r.R - $r.L; $hh = $r.B - $r.T
+if ($w -le 0 -or $hh -le 0) { throw "Window of process $($p.Id) has no drawable area." }
 $bmp = New-Object System.Drawing.Bitmap $w, $hh
 $g = [System.Drawing.Graphics]::FromImage($bmp)
 $hdc = $g.GetHdc()
