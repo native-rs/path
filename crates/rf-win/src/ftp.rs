@@ -108,7 +108,7 @@ fn last_err(what: &str) -> std::io::Error {
 
 /// (session, connection) — the session must outlive the connection; keep both.
 fn connect(u: &FtpUrl) -> std::io::Result<(Handle, Handle)> {
-    let agent = wide("rustyfiles");
+    let agent = wide("native. Path");
     let session = Handle(unsafe { InternetOpenW(PCWSTR(agent.as_ptr()), INTERNET_OPEN_TYPE_PRECONFIG.0, PCWSTR::null(), PCWSTR::null(), 0) });
     if session.0.is_null() {
         return Err(last_err("InternetOpen"));
@@ -201,7 +201,7 @@ fn safe_leaf_name(name: &str) -> std::io::Result<&str> {
         || name.ends_with(['.', ' '])
         || name.chars().any(|c| matches!(c, '/' | '\\' | ':') || c.is_control())
     {
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("unsafe FTP entry name: {name:?}")));
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("{}: {name}", crate::tr::tr("Geçersiz dosya adı"))));
     }
     let stem = name.split('.').next().unwrap_or(name);
     if matches!(
@@ -210,7 +210,7 @@ fn safe_leaf_name(name: &str) -> std::io::Result<&str> {
             | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7" | "COM8" | "COM9"
             | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6" | "LPT7" | "LPT8" | "LPT9"
     ) {
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("reserved FTP entry name: {name:?}")));
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("{}: {name}", crate::tr::tr("Geçersiz dosya adı"))));
     }
     Ok(name)
 }
@@ -246,6 +246,123 @@ fn fetch(conn: &Handle, path: &str, is_dir: bool, local: &Path, depth: u32) -> s
         fetch(conn, &join(path, leaf), e.is_dir(), &local.join(leaf), depth + 1)?;
     }
     Ok(())
+}
+
+/// A cut snapshots the names actually fetched. Later cleanup may only remove these entries.
+pub struct StagedCut {
+    pub paths: Vec<std::path::PathBuf>,
+    origin: FtpUrl,
+    entries: Vec<(std::path::PathBuf, String, bool)>,
+}
+
+impl StagedCut {
+    pub fn download(items: &[(String, bool)], dest: &Path) -> std::io::Result<Self> {
+        let Some((first, _)) = items.first() else { return Err(std::io::ErrorKind::InvalidInput.into()) };
+        let origin = parsed(first)?;
+        let (_session, conn) = connect(&origin)?;
+        let mut cut = Self { paths: Vec::new(), origin, entries: Vec::new() };
+        for (url, folder) in items {
+            let u = parsed(url)?;
+            let name = safe_leaf_name(u.path.rsplit('/').next().unwrap_or(""))?;
+            let local = dest.join(name);
+            if (&u.host, u.port, &u.user, &u.pass) != (&cut.origin.host, cut.origin.port, &cut.origin.user, &cut.origin.pass) {
+                return Err(std::io::ErrorKind::InvalidInput.into());
+            }
+            cut.fetch(&conn, &u.path, *folder, &local, 0)?;
+            cut.paths.push(local);
+        }
+        Ok(cut)
+    }
+
+    fn fetch(&mut self, conn: &Handle, path: &str, folder: bool, local: &Path, depth: u32) -> std::io::Result<()> {
+        if folder {
+            if depth > 64 {
+                return Err(std::io::Error::other(crate::tr::tr("FTP indirme: klasörler çok derin")));
+            }
+            // Also rejects two different server names colliding on this volume.
+            std::fs::create_dir(local)?;
+            for e in list_on(conn, path)? {
+                let name = safe_leaf_name(&e.name)?;
+                self.fetch(conn, &join(path, name), e.is_dir(), &local.join(name), depth + 1)?;
+            }
+        } else {
+            unsafe { FtpGetFileW(conn.0, PCWSTR(wide(path).as_ptr()), PCWSTR(wide(local).as_ptr()), true, 0,
+                FTP_TRANSFER_TYPE_BINARY.0 | INTERNET_FLAG_RELOAD | INTERNET_FLAG_NO_CACHE_WRITE, None) }
+                .map_err(|e| failed(crate::tr::tr("FTP indirme"), e))?;
+        }
+        self.entries.push((local.to_owned(), path.to_owned(), folder));
+        Ok(())
+    }
+
+    /// The transfer engine supplies actual successful source/destination pairs, including renames.
+    /// Require a receipt for the whole selection, then verify each file immediately before deleting it.
+    pub fn finish(&self, pairs: &[(std::path::PathBuf, std::path::PathBuf)], cancel: &std::sync::atomic::AtomicBool) -> std::io::Result<bool> {
+        use std::sync::atomic::Ordering;
+        let moved: std::collections::HashMap<_, _> = pairs.iter().map(|(from, to)| (from.as_path(), to)).collect();
+        let mut landed_entries = Vec::with_capacity(self.entries.len());
+        for (local, path, folder) in &self.entries {
+            if cancel.load(Ordering::Acquire) { return Ok(false); }
+            if !std::fs::symlink_metadata(local).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+                return Ok(false);
+            }
+            let mut prefix = local.as_path();
+            let dest = loop {
+                if let Some(&landed) = moved.get(prefix) {
+                    break if local == prefix { landed.clone() } else { landed.join(local.strip_prefix(prefix).unwrap()) };
+                }
+                let Some(parent) = prefix.parent() else { return Ok(false) };
+                prefix = parent;
+            };
+            let metadata = std::fs::symlink_metadata(&dest)?;
+            if metadata.file_type().is_symlink() || (*folder && !metadata.is_dir()) || (!*folder && !metadata.is_file()) {
+                return Ok(false);
+            }
+            landed_entries.push((dest, path, *folder));
+        }
+        let (_session, conn) = connect(&self.origin)?;
+        for (dest, path, folder) in landed_entries {
+            if cancel.load(Ordering::Acquire) { return Ok(false); }
+            let name = wide(path);
+            if folder {
+                // A server-side RMD refuses a nonempty directory. Never traverse new children.
+                unsafe { FtpRemoveDirectoryW(conn.0, PCWSTR(name.as_ptr())) }.map_err(|e| failed(crate::tr::tr("FTP silme"), e))?;
+            } else {
+                use std::os::windows::fs::OpenOptionsExt;
+                use windows::Win32::Storage::FileSystem::FILE_SHARE_READ;
+                let mut file = std::fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ.0).open(dest)?;
+                if !matches_remote(&conn, path, &mut file, cancel)? || cancel.load(Ordering::Acquire) {
+                    return Ok(false);
+                }
+                unsafe { FtpDeleteFileW(conn.0, PCWSTR(name.as_ptr())) }.map_err(|e| failed(crate::tr::tr("FTP silme"), e))?;
+            }
+        }
+        Ok(true)
+    }
+}
+
+fn matches_remote(conn: &Handle, path: &str, local: &mut std::fs::File, cancel: &std::sync::atomic::AtomicBool) -> std::io::Result<bool> {
+    use std::io::Read;
+    use windows::Win32::Foundation::GENERIC_READ;
+    use windows::Win32::Networking::WinInet::{FTP_FLAGS, FtpOpenFileW, InternetReadFile};
+    let remote = Handle(unsafe { FtpOpenFileW(conn.0, PCWSTR(wide(path).as_ptr()), GENERIC_READ.0,
+        FTP_FLAGS(FTP_TRANSFER_TYPE_BINARY.0 | INTERNET_FLAG_RELOAD | INTERNET_FLAG_NO_CACHE_WRITE), None) });
+    if remote.0.is_null() { return Err(last_err(crate::tr::tr("FTP indirme"))); }
+    let mut a = vec![0u8; 65536];
+    let mut b = vec![0u8; a.len()];
+    while !cancel.load(std::sync::atomic::Ordering::Acquire) {
+        let mut n = 0;
+        unsafe { InternetReadFile(remote.0, a.as_mut_ptr().cast(), a.len() as u32, &mut n) }
+            .map_err(|e| failed(crate::tr::tr("FTP indirme"), e))?;
+        if n == 0 { return Ok(local.read(&mut b[..1])? == 0); }
+        let size = n as usize;
+        match local.read_exact(&mut b[..size]) {
+            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(false),
+            Err(e) => return Err(e),
+            Ok(()) if a[..size] != b[..size] => return Ok(false),
+            Ok(()) => {}
+        }
+    }
+    Ok(false)
 }
 
 /// Uploads the local file or folder `local` into the remote directory `dir_url` (a folder with all it holds; one that is already
@@ -285,7 +402,10 @@ fn list_on(conn: &Handle, path: &str) -> std::io::Result<Vec<Entry>> {
         if let Some(e) = crate::listing::to_entry(&data) {
             out.push(e);
         }
-        if unsafe { InternetFindNextFileW(find.0, &mut data as *mut _ as *mut _) }.is_err() {
+        if let Err(e) = unsafe { InternetFindNextFileW(find.0, &mut data as *mut _ as *mut _) } {
+            if e.code() != windows::Win32::Foundation::ERROR_NO_MORE_FILES.to_hresult() {
+                return Err(failed(crate::tr::tr("FTP listeleme"), e));
+            }
             break;
         }
     }

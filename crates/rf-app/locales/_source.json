@@ -1,5 +1,17 @@
 [
  {
+  "id": "b6652dac",
+  "key": "Taşımak için Path içine yapıştırın; diğer uygulamalar kopyalar.",
+  "tr": "Taşımak için Path içine yapıştırın; diğer uygulamalar kopyalar.",
+  "en": "Paste in Path to move. Other apps will copy."
+ },
+ {
+  "id": "f0dd6c8f",
+  "key": "Hedef doğrulanamadı. FTP kaynağı korundu.",
+  "tr": "Hedef doğrulanamadı. FTP kaynağı korundu.",
+  "en": "Destination could not be verified. The FTP source was kept."
+ },
+ {
   "id": "5b47411b",
   "key": "Bu ad artık başka bir öğeye ait.",
   "tr": "Bu ad artık başka bir öğeye ait.",

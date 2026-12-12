@@ -231,6 +231,7 @@ impl DesktopView {
             return self.refuse(why, cx);
         }
         let Some(dir) = self.backend.as_ref().and_then(|b| b.target_dir()) else { return };
+        if crate::shell_view::paste_remote(cx, &dir) { return; }
         // (pasted from the menu: next to where the right click was; from Ctrl+V: the first free cells)
         let at = self.take_menu_point(via);
         // GetClipboardData can block on a slow source app

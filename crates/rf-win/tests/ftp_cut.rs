@@ -1,0 +1,91 @@
+//! Run against a disposable, writable loopback FTP server. The server root and the
+//! local working directory must belong to this test, so remote changes can be simulated.
+#![cfg(windows)]
+
+use rf_win::fileops::{Tracker, Transfer};
+use rf_win::ftp::StagedCut;
+use std::fs;
+use std::sync::{Arc, atomic::AtomicBool};
+
+#[test]
+#[ignore = "requires an isolated loopback FTP fixture"]
+fn verified_cut() {
+    let port: u16 = std::env::var("PATH_TEST_FTP_PORT").unwrap().parse().unwrap();
+    let fixture = std::path::PathBuf::from(std::env::var_os("PATH_TEST_FTP_FIXTURE").unwrap());
+    // Refuse to reuse a server directory containing any pre-existing test or user files.
+    let server = fixture.join("server").join("verified-cut");
+    fs::create_dir(&server).unwrap();
+    let base = format!("ftp://127.0.0.1:{port}/verified-cut");
+    let cancel = AtomicBool::new(false);
+    let bytes: Vec<u8> = (0..196613).map(|i| (i % 251) as u8).collect();
+    for case in ["success", "keep-both", "copy", "stage-cleanup", "zero", "truncated", "corrupt", "remote-change", "missing-receipt", "cancel", "empty"] {
+        let src = server.join(format!("{case}.bin"));
+        let original = if case == "empty" { &bytes[..0] } else { &bytes };
+        fs::write(&src, original).unwrap();
+        let staging = fixture.join(format!("stage-{case}"));
+        let landed = fixture.join(format!("out-{case}"));
+        fs::create_dir(&staging).unwrap();
+        fs::create_dir(&landed).unwrap();
+        let cut = StagedCut::download(&[(format!("{base}/{case}.bin"), false)], &staging).unwrap();
+        assert_eq!(fs::read(&cut.paths[0]).unwrap(), original);
+        if case == "stage-cleanup" {
+            fs::remove_file(&cut.paths[0]).unwrap();
+            assert!(!cut.finish(&[], &cancel).unwrap());
+            assert_eq!(fs::read(src).unwrap(), original);
+            continue;
+        }
+        let target = landed.join(format!("{case}.bin"));
+        if case == "keep-both" { fs::write(&target, b"existing").unwrap(); }
+        let kind = if case == "copy" { Transfer::Copy } else { Transfer::Move };
+        let tracker = Arc::new(Tracker::new(Box::new(|_,_,_| {}), Arc::new(AtomicBool::new(false))));
+        assert!(rf_win::fastcopy::transfer(kind, &cut.paths, &landed, tracker.clone()).unwrap());
+        let mut pairs = tracker.results.lock().unwrap().clone();
+        assert_eq!(pairs.len(), 1);
+        let dest = pairs[0].1.clone();
+        let mut expected = original.to_vec();
+        match case {
+            "zero" => fs::write(&dest, []).unwrap(),
+            "truncated" => fs::write(&dest, &bytes[..65536]).unwrap(),
+            "corrupt" => fs::write(&dest, vec![7; bytes.len()]).unwrap(),
+            "remote-change" => {
+                expected[65536] ^= 1;
+                fs::write(&src, &expected).unwrap();
+            }
+            "missing-receipt" => pairs.clear(),
+            _ => {}
+        }
+        let done = cut.finish(&pairs, &AtomicBool::new(case == "cancel")).unwrap();
+        if matches!(case, "success" | "empty" | "keep-both") {
+            assert!(done && !src.exists());
+            assert_eq!(fs::read(dest).unwrap(), original);
+            if case == "keep-both" { assert_eq!(fs::read(target).unwrap(), b"existing"); }
+        } else {
+            assert!(!done, "{case}");
+            assert_eq!(fs::read(src).unwrap(), expected, "{case}");
+        }
+    }
+
+    for added in [false, true] {
+        let name = if added { "changed-tree" } else { "tree" };
+        let src = server.join(name);
+        fs::create_dir(&src).unwrap();
+        fs::create_dir(src.join("inner")).unwrap();
+        fs::write(src.join("inner/summary"), &bytes).unwrap();
+        let staging = fixture.join(format!("stage-{name}"));
+        let landed = fixture.join(format!("out-{name}"));
+        fs::create_dir(&staging).unwrap();
+        fs::create_dir(&landed).unwrap();
+        let cut = StagedCut::download(&[(format!("{base}/{name}"), true)], &staging).unwrap();
+        if added { fs::write(src.join("new.txt"), b"new").unwrap(); }
+        let tracker = Arc::new(Tracker::new(Box::new(|_,_,_| {}), Arc::new(AtomicBool::new(false))));
+        assert!(rf_win::fastcopy::transfer(Transfer::Move, &cut.paths, &landed, tracker.clone()).unwrap());
+        let result = cut.finish(&tracker.results.lock().unwrap(), &cancel);
+        if added {
+            assert!(result.is_err());
+            assert_eq!(fs::read(src.join("new.txt")).unwrap(), b"new");
+        } else {
+            assert!(result.unwrap() && !src.exists());
+        }
+        assert_eq!(fs::read(landed.join(name).join("inner/summary")).unwrap(), bytes);
+    }
+}

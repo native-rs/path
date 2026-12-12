@@ -61,6 +61,53 @@ pub fn sequence() -> u32 {
     unsafe { GetClipboardSequenceNumber() }
 }
 
+// Only the sequence published by the provider's successful Cut may be pasted as its move.
+static REMOTE_CUT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+pub fn remote_cut_sequence() -> Option<u32> {
+    let seq = REMOTE_CUT.load(std::sync::atomic::Ordering::Acquire);
+    (seq != 0 && sequence() == seq).then_some(seq)
+}
+
+pub fn cut_remote(owner: HWND, paths: Vec<PathBuf>) -> anyhow::Result<bool> {
+    use windows::Win32::UI::Shell::{IShellItemArray, SHCreateShellItemArrayFromDataObject, SICHINT_CANONICAL};
+    let expected = paths.iter().map(|p| crate::shellfolder::bind(&p.to_string_lossy())).collect::<anyhow::Result<Vec<_>>>()?;
+    clear(owner)?;
+    let before = sequence();
+    let target = crate::ctxmenu::ShellTarget::Items(paths);
+    crate::ctxmenu::invoke_verb(owner, &target, "cut", (0, 0))?;
+    let seq = sequence();
+    anyhow::ensure!(seq != before && seq != 0, "{}", crate::tr::tr("İşlem başarısız"));
+    let data = unsafe { windows::Win32::System::Ole::OleGetClipboard()? };
+    let items: IShellItemArray = unsafe { SHCreateShellItemArrayFromDataObject(&data)? };
+    if unsafe { items.GetCount()? } as usize != expected.len() {
+        return Ok(false);
+    }
+    for (index, original) in expected.iter().enumerate() {
+        let item = unsafe { items.GetItemAt(index as u32)? };
+        if unsafe { item.Compare(original, SICHINT_CANONICAL.0 as u32)? } != 0 {
+            return Ok(false);
+        }
+    }
+    if sequence() != seq {
+        return Ok(false);
+    }
+    REMOTE_CUT.store(seq, std::sync::atomic::Ordering::Release);
+    Ok(true)
+}
+
+pub fn paste_remote(owner: HWND, dest: &std::path::Path, expected: u32) -> anyhow::Result<bool> {
+    if remote_cut_sequence() != Some(expected) {
+        return Ok(false);
+    }
+    let data = unsafe { windows::Win32::System::Ole::OleGetClipboard()? };
+    if sequence() != expected {
+        return Ok(false);
+    }
+    crate::sendto::drop_data(owner, dest, &data, windows::Win32::System::Ole::DROPEFFECT_MOVE)?;
+    Ok(true)
+}
+
 /// Puts files on the clipboard for copy or cut. `owner` must be a real window (any thread).
 pub fn set_files(owner: HWND, paths: &[PathBuf], kind: Transfer) -> anyhow::Result<()> {
     let header = DROPFILES {
@@ -175,7 +222,7 @@ pub fn has_files() -> bool {
 /// Is there something Paste can bring into a folder: files with paths, or files that live only in another program (a remote
 /// desktop session, a tool that carries the clipboard between PCs: `crate::vfiles`)?
 pub fn can_paste() -> bool {
-    has_files() || crate::vfiles::clipboard_has() || has_picture_or_text()
+    remote_cut_sequence().is_some() || has_files() || crate::vfiles::clipboard_has() || has_picture_or_text()
 }
 
 /// What a clipboard without files can still give a folder: a picture or text, which Paste writes as a new file.

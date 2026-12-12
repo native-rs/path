@@ -301,7 +301,7 @@ impl FolderView {
 
     pub fn copy_to_clipboard(&mut self, kind: Transfer, _window: &mut Window, cx: &mut Context<Self>) {
         if matches!(self.location(), rf_core::Location::Shell { .. }) {
-            // items of a phone: copied out with the shell's engine; a cut deletes them from the device once they were pasted
+            // The phone's provider handles cuts. Ordinary copies are staged for other programs.
             crate::shell_view::copy_items(cx, self.selection_shell(), kind == rf_win::fileops::Transfer::Move);
             return;
         }
@@ -522,6 +522,7 @@ impl FolderView {
 
     pub fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(dest) = self.shell_dest() {
+            if crate::shell_view::paste_remote(cx, &dest) { return; }
             self.paste_into_shell(dest, cx);
             return;
         }
@@ -582,6 +583,7 @@ impl FolderView {
     }
 
     fn paste_now(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
+        if crate::shell_view::paste_remote(cx, &dir) { return; }
         // GetClipboardData can block on a slow source app (delayed rendering).
         let (tx, rx) = oneshot::channel();
         rf_win::sta::run(move |owner| {
@@ -1319,6 +1321,7 @@ impl FolderView {
             }
             let _ = this.update(cx, |v, cx| match outcome {
                 MenuOutcome::Custom(MENU_PASTE) => {
+                    if crate::shell_view::paste_remote(cx, &paste_dir_ui) { return; }
                     if let Some((paths, kind)) = clip {
                         crate::status_center::transfer(cx, kind, paths, paste_dir_ui.clone());
                     } else if rf_win::vfiles::clipboard_has() {

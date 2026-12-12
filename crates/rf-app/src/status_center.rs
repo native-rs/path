@@ -1046,11 +1046,16 @@ fn transfer_inner(
     if kind == Transfer::Move {
         cx.defer(move |cx| {
             crate::workspace::release_paths(&sources, cx);
-            transfer_now(cx, kind, sources, dest, record, after);
+            transfer_now(cx, kind, sources, dest, record, after, None);
         });
         return;
     }
-    transfer_now(cx, kind, sources, dest, record, after);
+    transfer_now(cx, kind, sources, dest, record, after, None);
+}
+
+pub(crate) fn paste_ftp_cut(cx: &mut App, cut: Arc<rf_win::ftp::StagedCut>, dest: std::path::PathBuf) {
+    // All sources here are Path's own temporary files. Undoing their local move would lose the remote original.
+    transfer_now(cx, Transfer::Move, cut.paths.clone(), dest, false, None, Some(cut));
 }
 
 fn transfer_now(
@@ -1060,6 +1065,7 @@ fn transfer_now(
     dest: std::path::PathBuf,
     record: bool,
     after: Option<Box<dyn FnOnce(Vec<std::path::PathBuf>, &mut App)>>,
+    ftp_cut: Option<Arc<rf_win::ftp::StagedCut>>,
 ) {
     // into a folder inside an archive: add to the archive (copy semantics; RAR/ISO refuse)
     if let Some((archive, inner)) = crate::archive_view::split(&dest) {
@@ -1141,6 +1147,15 @@ fn transfer_now(
             fileops::transfer_tracked(kind, &sources, &dest, t.clone())
         };
         let pairs = t.results.lock().unwrap().clone();
+        let r = if let Some(cut) = ftp_cut {
+            match r {
+                Ok(true) if !cut.finish(&pairs, &t.cancel)? && !t.cancel.load(Ordering::Acquire) => {
+                    Err(anyhow::anyhow!(t!("Hedef doğrulanamadı. FTP kaynağı korundu.")))
+                }
+                Ok(true) => Ok(!t.cancel.load(Ordering::Acquire)),
+                other => other,
+            }
+        } else { r };
         // what now sits directly in the destination: the new item, or the folder a merge went into
         let mut tops: Vec<std::path::PathBuf> = Vec::new();
         for (_, dst) in &pairs {
