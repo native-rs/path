@@ -104,8 +104,12 @@ jobs:
           cd publish
           asset="Path-Rebuilt-Preview-Setup-$version.exe"
           test -s "$asset"
-          sha256sum "$asset" > "$asset.sha256"
-          sha256sum -c "$asset.sha256"
+          expected=$(cat -- "$asset.sha256")
+          digest=$(sha256sum --binary -- "$asset" | cut -d ' ' -f 1)
+          if [[ "$digest  $asset" != "$expected" ]]; then
+            echo "Installer differs from the checksum produced on Windows." >&2
+            exit 1
+          fi
           if gh release view "$tag" --json isDraft,isPrerelease,assets > "$RUNNER_TEMP/existing.json"; then
             jq -e --arg file "$asset" '.isPrerelease and (.isDraft | not) and (.assets | map(.name) | index($file) != null and index($file + ".sha256") != null)' "$RUNNER_TEMP/existing.json"
             echo "Version already published. Existing assets kept."
