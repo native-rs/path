@@ -1,0 +1,84 @@
+name: Installed Path to Pack
+on:
+  push:
+    branches: ['audit/path-pack']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  pair:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo build --manifest-path fixture-pack/Cargo.toml --locked -p pack-desktop --config profile.dev.debug=0
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 48966285149
+          name: path-windows-x64
+          path: path-installer
+      - name: Open a ZIP with Enter in Path and verify extracted bytes
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = "$env:RUNNER_TEMP\Проверка"
+          $path = "$dir\Path"
+          $pack = "$dir\Pack"
+          $source = "$dir\Входящие"
+          New-Item -ItemType Directory -Force $pack,$source
+          Copy-Item fixture-pack/target/debug/pack-desktop.exe "$pack\Pack.exe"
+          $register = Start-Process "$pack\Pack.exe" -ArgumentList '--native-register' -PassThru -Wait
+          if ($register.ExitCode) { throw 'Pack registration failed' }
+          $exe = (Get-ChildItem path-installer/*.exe)[0]
+          $setup = Start-Process $exe.FullName -ArgumentList ('/VERYSILENT /NORESTART /DIR="{0}"' -f $path) -Wait -PassThru
+          if ($setup.ExitCode) {throw 'Path installation failed'}
+          Set-Content "$dir\Смета.txt" 'Контрольные данные'
+          Compress-Archive "$dir\Смета.txt" "$source\Проект.zip"
+          Add-Type -TypeDefinition @'
+          using System;
+          using System.Runtime.InteropServices;
+          public class DesktopProbe {
+              [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+              [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+              [DllImport("user32.dll")] public static extern void keybd_event(byte k,byte s,uint flags,UIntPtr info);
+          }
+          '@
+          function Send-CheckedKey($app,[byte]$code) {
+            if ([DesktopProbe]::GetForegroundWindow() -ne $app.MainWindowHandle) {throw 'window lost focus'}
+            [DesktopProbe]::keybd_event($code,0,0,0)
+            try { Start-Sleep -Milliseconds 80 } finally { [DesktopProbe]::keybd_event($code,0,2,0) }
+            Start-Sleep -Milliseconds 400
+          }
+          function Wait-Window($app){
+            for($i=0;$i -lt 100;$i++){
+              $app.Refresh()
+              if ($app.HasExited){throw "exit $($app.ExitCode)"}
+              if ($app.MainWindowHandle -and $app.Responding){break}
+              Start-Sleep -Milliseconds 200
+            }
+            [void][DesktopProbe]::SetForegroundWindow($app.MainWindowHandle)
+            Start-Sleep 4
+          }
+          $app=Start-Process "$path\Path.exe" -ArgumentList ('"{0}"' -f $source) -PassThru
+          try {
+            Wait-Window $app
+            Send-CheckedKey $app 40
+            Send-CheckedKey $app 13
+            for($i=0;$i -lt 80;$i++){
+              $viewer=Get-Process Pack -ErrorAction SilentlyContinue | Where-Object Path -eq "$pack\Pack.exe" | Select-Object -First 1
+              if ($viewer) {break}
+              Start-Sleep -Milliseconds 200
+            }
+            if (!$viewer) {throw 'Path did not open Pack'}
+            Wait-Window $viewer
+            if (Test-Path "$source\Проект"){throw 'unexpected extraction'}
+            Send-CheckedKey $viewer 9
+            Send-CheckedKey $viewer 9
+            Send-CheckedKey $viewer 13
+            Start-Sleep 3
+            if ((Get-FileHash "$dir\Смета.txt").Hash -ne (Get-FileHash "$source\Проект\Смета.txt").Hash){throw 'file mismatch'}
+            Write-Host "Path -> Pack: verified content after extraction"
+          } finally {
+            if ($viewer) { [void]$viewer.CloseMainWindow() }
+            if (!$app.HasExited) { [void]$app.CloseMainWindow() }
+          }
