@@ -41,7 +41,7 @@ fn render(v: &Entity<FolderView>, owner: AnyWindowHandle, dual: Rc<Cell<bool>>, 
         let r = v.read(cx);
         (r.view_mode, r.grid_style, r.layout_size(), r.filter.show_hidden, r.is_compared())
     };
-    let s = cx.global::<crate::settings::Settings>().clone();
+    let s = cx.global::<crate::settings::Settings>();
     let weak = v.downgrade();
 
     // ---- layout tiles
@@ -155,10 +155,24 @@ fn render(v: &Entity<FolderView>, owner: AnyWindowHandle, dual: Rc<Cell<bool>>, 
     let columns_first = s.list_columns_first;
     let list_shown = mode == ViewMode::Grid && style == GridStyle::List;
 
+    let layout_heading = h_flex().justify_between().pr_2().items_center()
+        .child(section(p, t!("Sayfa düzeni")))
+        .when(v.read(cx).can_make_layout_default(cx), |heading| {
+            let label = t!("Tüm klasörler için varsayılan yap");
+            let target = weak.clone();
+            let command = div().id("lt-default").role(Role::Button).aria_label(label.to_string())
+                .px_2().py_1().text_xs().text_color(p.text_secondary).child(label.to_string())
+                .on_click(move |_, _, cx| {
+                    let _ = target.update(cx, |v, cx| v.make_layout_default(cx));
+                    cx.defer(crate::flyout::close);
+                });
+            heading.child(path_controls::button(command, p, true, ButtonTone::Quiet))
+        });
+
     v_flex()
         .w_full()
         .pb_2()
-        .child(section(p, t!("Sayfa düzeni")))
+        .child(layout_heading)
         .child(tiles)
         .child(divider(p))
         .child(section(p, t!("Boyut")).when(!enabled, |d| d.text_color(p.text_tertiary)))

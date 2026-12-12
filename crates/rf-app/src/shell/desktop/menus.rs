@@ -346,18 +346,18 @@ fn split_shell_items(me: &Me, session: u64, shell: Vec<ShellItem>, background: b
             continue;
         }
         // "Open with" has its own place in the file list's menu; here the shell's version stays inside "more options"
-        if hidden(&it) || rf_win::ctxmenu::is_properties_command(&it.verb, &it.label) {
+        if hidden(&it) {
             continue;
         }
         more.push(it);
     }
-    let more = Pending::Ready(Rc::new(to_items(me, session, &tidy(more), cx)));
+    let more = Pending::Ready(Rc::new(to_items(me, session, &rf_win::ctxmenu::path_menu_items(more), cx)));
     let new = match new.filter(|_| background) {
         Some(v) => {
             // ours for Folder and Text (their rename box opens), the shell for every other template
             let rest: Vec<ShellItem> = v.into_iter().filter(|c| !c.verb.eq_ignore_ascii_case("NewFolder") && !c.verb.eq_ignore_ascii_case(".txt")).collect();
             let mut items = own_new_items(me);
-            let rest = to_items(me, session, &tidy(rest), cx);
+            let rest = to_items(me, session, &rf_win::ctxmenu::path_menu_items(rest), cx);
             if !rest.is_empty() {
                 items.push(Item::Separator);
                 items.extend(rest);
@@ -369,21 +369,6 @@ fn split_shell_items(me: &Me, session: u64, shell: Vec<ShellItem>, background: b
     (more, new)
 }
 
-/// No leading, trailing or doubled separators.
-fn tidy(items: Vec<ShellItem>) -> Vec<ShellItem> {
-    let mut out: Vec<ShellItem> = Vec::with_capacity(items.len());
-    for it in items {
-        if it.separator && out.last().is_none_or(|l| l.separator) {
-            continue;
-        }
-        out.push(it);
-    }
-    while out.last().is_some_and(|l| l.separator) {
-        out.pop();
-    }
-    out
-}
-
 fn to_items(me: &Me, session: u64, items: &[ShellItem], cx: &mut App) -> Vec<Item> {
     items
         .iter()
@@ -393,7 +378,7 @@ fn to_items(me: &Me, session: u64, items: &[ShellItem], cx: &mut App) -> Vec<Ite
             }
             let icon = it.icon.as_ref().map(|i| fluent_menu::shell_menu_icon(i, cx)).unwrap_or(MenuIcon::None);
             if !it.children.is_empty() {
-                return Item::Sub { hint: None, mnemonic: it.mnemonic, label: it.label.clone().into(), icon, items: Sub::Items(Rc::new(to_items(me, session, &tidy(it.children.clone()), cx))), click: None };
+                return Item::Sub { hint: None, mnemonic: it.mnemonic, label: it.label.clone().into(), icon, items: Sub::Items(Rc::new(to_items(me, session, &it.children, cx))), click: None };
             }
             let (id, me) = (it.id, me.clone());
             let mut item = Item::action(it.label.clone(), icon, move |_, cx| invoke_shell(&me, session, id, cx)).enabled(it.enabled).mnemonic(it.mnemonic);

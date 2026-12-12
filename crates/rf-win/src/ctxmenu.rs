@@ -1150,6 +1150,60 @@ pub fn is_properties_command(verb: &str, caption: &str) -> bool {
     classic_command(verb, caption).eq_ignore_ascii_case("properties")
 }
 
+/// Removes the shell Properties command and collapses redundant separators.
+pub fn path_menu_items(items: Vec<ShellItem>) -> Vec<ShellItem> {
+    let mut out: Vec<ShellItem> = Vec::with_capacity(items.len());
+    for mut it in items {
+        if is_properties_command(&it.verb, &it.label) {
+            continue;
+        }
+        if !it.children.is_empty() {
+            it.children = path_menu_items(it.children);
+            if it.children.is_empty() {
+                continue;
+            }
+        }
+        if it.separator && out.last().is_none_or(|l| l.separator) {
+            continue;
+        }
+        out.push(it);
+    }
+    while out.last().is_some_and(|l| l.separator) {
+        out.pop();
+    }
+    out
+}
+
+#[cfg(test)]
+#[test]
+fn shell_menu_keeps_other_actions_after_removing_properties() {
+    let item = |label: &str, verb: &str, children| ShellItem {
+        id: 1,
+        label: label.into(),
+        hint: None,
+        mnemonic: None,
+        verb: verb.into(),
+        icon: None,
+        enabled: true,
+        separator: label.is_empty(),
+        children,
+        deferred: None,
+    };
+    let separator = item("", "", vec![]);
+    let menu = path_menu_items(vec![
+        item("Details", "Properties", vec![]),
+        separator.clone(),
+        item("Provider", "", vec![item("&Свойства", "", vec![])]),
+        item("Actions", "", vec![item("Properties", "", vec![]), separator.clone(), item("Open", "open", vec![])]),
+        separator,
+        item("Properties", "vendor.inspect", vec![]),
+    ]);
+
+    assert_eq!(menu.iter().map(|row| row.label.as_str()).collect::<Vec<_>>(), ["Actions", "", "Properties"]);
+    assert_eq!(menu[0].children.len(), 1);
+    assert_eq!(menu[0].children[0].verb, "open");
+}
+
 /// The entries of `extra` that Windows' menu does not already have under the same words (`existing`, as [`plain_label`] gives
 /// them). Issue 446: with Windows Terminal installed, its own "Open in Terminal" stood above ours, "Open in terminal".
 pub fn extras_not_in(extra: &[ExtraItem], existing: &[String]) -> Vec<ExtraItem> {

@@ -243,7 +243,7 @@ impl FolderView {
                             let items = if Some(k) == open_with_later {
                                 Pending::Ready(Rc::new(open_with_items(&me, session, children, cx)))
                             } else {
-                                Pending::Ready(Rc::new(to_items(&me, session, &tidy(children), cx)))
+                                Pending::Ready(Rc::new(to_items(&me, session, &rf_win::ctxmenu::path_menu_items(children), cx)))
                             };
                             if Some(k) == open_with_later {
                                 let open_with = with_own_programs(&me, own_later.take().unwrap_or_default(), items);
@@ -1207,7 +1207,7 @@ impl FolderView {
                     Item::Separator,
                 ];
                 v.extend(order_items(&me, self.sort));
-                if !cx.global::<crate::settings::Settings>().sync_layout && matches!(self.location(), Location::Path(_) | Location::Shell { .. }) {
+                if self.can_make_layout_default(cx) {
                     v.push(Item::Separator);
                     v.push(Item::action(t!("Tüm klasörler için varsayılan yap"), icon(L::CopyCheck), act(&me, |v, _, cx| v.make_layout_default(cx))));
                 }
@@ -2687,7 +2687,7 @@ mod send_to_tests {
 /// click on a type nothing opens shows it: the verb goes through the type's registry keys, which a security suite (360 Total Security)
 /// rewrites, and its window then came up blank (issue 1147).
 fn open_with_items(me: &Me, session: u64, children: Vec<ShellItem>, cx: &mut App) -> Vec<Item> {
-    let v = tidy(children);
+    let v = rf_win::ctxmenu::path_menu_items(children);
     let at = v.iter().position(|c| c.verb.eq_ignore_ascii_case("openas"));
     let Some(at) = at else { return to_items(me, session, &v, cx) };
     let label = v[at].label.clone();
@@ -2722,7 +2722,7 @@ fn split_shell_items(me: &Me, session: u64, shell: Vec<ShellItem>, background: b
         }
         more_src.push(it);
     }
-    let more = to_items(me, session, &tidy(more_src), cx);
+    let more = to_items(me, session, &rf_win::ctxmenu::path_menu_items(more_src), cx);
 
     let open_with = match open_with {
         Some(v) => Pending::Ready(Rc::new(open_with_items(me, session, v, cx))),
@@ -2732,7 +2732,7 @@ fn split_shell_items(me: &Me, session: u64, shell: Vec<ShellItem>, background: b
         Some(v) => {
             // ours for Folder and Text (inline rename), the shell for every other template; Folder and Shortcut first, then the
             // kinds of file by name (`new_menu_order`)
-            let mut rest: Vec<ShellItem> = tidy(v)
+            let mut rest: Vec<ShellItem> = rf_win::ctxmenu::path_menu_items(v)
                 .into_iter()
                 .filter(|c| !c.separator && !c.verb.eq_ignore_ascii_case("NewFolder") && !c.verb.eq_ignore_ascii_case(".txt"))
                 .collect();
@@ -2758,60 +2758,6 @@ fn split_shell_items(me: &Me, session: u64, shell: Vec<ShellItem>, background: b
     (Pending::Ready(Rc::new(more)), open_with, new)
 }
 
-/// Removes the shell Properties command and collapses redundant separators.
-fn tidy(items: Vec<ShellItem>) -> Vec<ShellItem> {
-    let mut out: Vec<ShellItem> = Vec::with_capacity(items.len());
-    for mut it in items {
-        if rf_win::ctxmenu::is_properties_command(&it.verb, &it.label) {
-            continue;
-        }
-        if !it.children.is_empty() {
-            it.children = tidy(it.children);
-            if it.children.is_empty() {
-                continue;
-            }
-        }
-        if it.separator && out.last().is_none_or(|l| l.separator) {
-            continue;
-        }
-        out.push(it);
-    }
-    while out.last().is_some_and(|l| l.separator) {
-        out.pop();
-    }
-    out
-}
-
-#[cfg(test)]
-#[test]
-fn shell_menu_keeps_other_actions_after_removing_properties() {
-    let item = |label: &str, verb: &str, children| ShellItem {
-        id: 1,
-        label: label.into(),
-        hint: None,
-        mnemonic: None,
-        verb: verb.into(),
-        icon: None,
-        enabled: true,
-        separator: label.is_empty(),
-        children,
-        deferred: None,
-    };
-    let separator = item("", "", vec![]);
-    let menu = tidy(vec![
-        item("Details", "Properties", vec![]),
-        separator.clone(),
-        item("Provider", "", vec![item("&Свойства", "", vec![])]),
-        item("Actions", "", vec![item("Properties", "", vec![]), separator.clone(), item("Open", "open", vec![])]),
-        separator,
-        item("Properties", "vendor.inspect", vec![]),
-    ]);
-
-    assert_eq!(menu.iter().map(|row| row.label.as_str()).collect::<Vec<_>>(), ["Actions", "", "Properties"]);
-    assert_eq!(menu[0].children.len(), 1);
-    assert_eq!(menu[0].children[0].verb, "open");
-}
-
 /// Fills the "more" submenu of an open menu with the shell's items for `target` (sidebar,
 /// drives…); `me` receives "Rename" if the shell asks for it.
 pub fn load_shell_more(menu: WeakEntity<fluent_menu::MenuView>, target: ShellTarget, me: Me, cx: &mut App) {
@@ -2826,7 +2772,7 @@ pub fn load_shell_more(menu: WeakEntity<fluent_menu::MenuView>, target: ShellTar
                 Ok((session, shell)) => {
                     let is_hidden = |it: &ShellItem| !it.verb.is_empty() && HIDDEN_VERBS.contains(&it.verb.to_ascii_lowercase().as_str());
                     let keep: Vec<ShellItem> = shell.into_iter().filter(|it| !is_hidden(it)).collect();
-                    Pending::Ready(Rc::new(to_items(&me, session, &tidy(keep), cx)))
+                    Pending::Ready(Rc::new(to_items(&me, session, &rf_win::ctxmenu::path_menu_items(keep), cx)))
                 }
                 Err(e) => {
                     log::warn!("shell menu: {e}");
@@ -2991,7 +2937,7 @@ impl FolderView {
             let result = rx.await.unwrap_or_else(|_| Err("cancelled".into()));
             let _ = cx.update(|cx| {
                 let more = match result {
-                    Ok((session, shell)) => Pending::Ready(Rc::new(to_items(&me, session, &tidy(shell), cx))),
+                    Ok((session, shell)) => Pending::Ready(Rc::new(to_items(&me, session, &rf_win::ctxmenu::path_menu_items(shell), cx))),
                     Err(e) => {
                         log::info!("shell folder menu: {e}");
                         Pending::Failed
