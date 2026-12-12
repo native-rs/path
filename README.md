@@ -61,6 +61,8 @@ Path Preview для Windows x64 включает вкладки, две пане
 
 Установленный Path проверяет выпуски GitHub в фоне и по кнопке в разделе «О приложении». Автозагрузка включается в настройках. Перед запуском фирменного Setup Path сверяет размер и SHA-256 пакета. Установка начинается по кнопке пользователя. Публичные выпуски доступны без токена. Для закрытого репозитория процесс Path может получить `PATH_RELEASE_TOKEN` с правом чтения содержимого репозитория. [Выпуски Path](https://github.com/native-rs/path/releases)
 
+Можно закрыть Path и установить скачанное обновление позже. При следующей успешной проверке GitHub Path сверит сохранённый пакет с выпуском и снова покажет кнопку «Установить». После обновления следующая проверка освободит место, занятое установщиком.
+
 Версию Preview задаёт [installer/preview-version.txt](installer/preview-version.txt). Для выпуска `v<версия>` прикладывается `Path-Rebuilt-Preview-Setup-<версия>.exe` без переименования. GitHub возвращает SHA-256 опубликованного файла в метаданных выпуска. [Документация GitHub о файлах выпуска](https://docs.github.com/en/rest/releases/assets)
 
 Эта ветка адаптирует основу [RustyFiles, ревизия 0a638aa](https://github.com/gelenmedya/rustyfiles/tree/0a638aa62b340f90cfd3138972535c84c0621192). [Лицензия MIT](LICENSE) и [лицензия Gravity UI Icons](crates/rf-app/assets/gravity/LICENSE) входят в установщик. Ревизия [native SDK](https://github.com/native-rs/sdk) закреплена в `vendor/native-sdk.source`.
