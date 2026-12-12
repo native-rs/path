@@ -26,7 +26,7 @@ use windows::Win32::Media::Audio::{
 use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
 use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS};
 use windows::Win32::System::Threading::{GetCurrentProcessId, GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
-use windows::Win32::UI::WindowsAndMessaging::{SPI_GETWHEELSCROLLLINES, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW};
+use windows::Win32::UI::WindowsAndMessaging::{SPI_GETWHEELSCROLLCHARS, SPI_GETWHEELSCROLLLINES, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW};
 use windows::core::Interface;
 
 use crate::dock::winops;
@@ -82,8 +82,8 @@ pub fn take_notches(rest: &mut f32, turned: f32) -> i32 {
 
 /// The notches in a wheel event the toolkit reports in lines (it multiplies each notch by the system's "lines per notch").
 pub fn notches_of_lines(lines: f32, lines_per_notch: u32) -> f32 {
-    // (0 lines and "a page at a time", which Windows writes as the largest number, are no divisor: three, the usual value)
-    let per = if (1..=100).contains(&lines_per_notch) { lines_per_notch } else { 3 };
+    // GPUI uses the raw system multiplier, including WHEEL_PAGESCROLL (u32::MAX).
+    let per = if lines_per_notch == 0 { 3 } else { lines_per_notch };
     lines / per as f32
 }
 
@@ -146,9 +146,15 @@ fn created_at(pid: u32) -> u64 {
 
 /// The system's "lines per notch" of the wheel (what the toolkit multiplies a notch by).
 pub fn wheel_lines() -> u32 {
+    wheel_units(false)
+}
+
+/// Shift+wheel is delivered in horizontal characters, which have their own Windows preference.
+pub fn wheel_units(horizontal: bool) -> u32 {
+    let setting = if horizontal { SPI_GETWHEELSCROLLCHARS } else { SPI_GETWHEELSCROLLLINES };
     let mut lines = 3u32;
     // SAFETY: the out value is a u32, as this parameter asks.
-    let _ = unsafe { SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, Some(&mut lines as *mut u32 as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)) };
+    let _ = unsafe { SystemParametersInfoW(setting, 0, Some(&mut lines as *mut u32 as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)) };
     lines
 }
 
@@ -437,7 +443,7 @@ mod tests {
         assert_eq!(notches_of_lines(-6.0, 3), -2.0);
         assert_eq!(notches_of_lines(5.0, 5), 1.0);
         assert_eq!(notches_of_lines(3.0, 0), 1.0);
-        assert_eq!(notches_of_lines(3.0, u32::MAX), 1.0, "a page at a time");
+        assert_eq!(notches_of_lines(u32::MAX as f32, u32::MAX), 1.0, "a page at a time");
     }
 
     /// A small world: pid -> (parent, created).

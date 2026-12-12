@@ -971,6 +971,7 @@ pub struct FolderView {
     home_selected: Option<(PathBuf, Entry)>,
     /// Ctrl and the wheel turned so far toward the next size step (a touchpad turns in small pixel steps).
     zoom_acc: f32,
+    reveal_after_layout: bool,
     /// The mouse went down on an item's name (set by the name label, read by the row).
     name_hit: bool,
     /// The press was on an item's icon (set by the icon before the row hears the press).
@@ -1292,6 +1293,7 @@ impl FolderView {
             right_press: None,
             home_selected: None,
             zoom_acc: 0.0,
+            reveal_after_layout: false,
             name_hit: false,
             icon_hit: false,
             text_hit: false,
@@ -4294,6 +4296,7 @@ impl FolderView {
     }
 
     pub fn set_layout_size(&mut self, n: u8, cx: &mut Context<Self>) {
+        self.reveal_after_layout = true;
         match (self.view_mode, self.grid_style) {
             (ViewMode::Details, _) => self.row_size = n.min(ROW_SIZES.len() as u8 - 1),
             (ViewMode::Grid, GridStyle::Tiles | GridStyle::Photos) => self.grid_size = n.min(GRID_SIZES.len() as u8 - 1),
@@ -4320,9 +4323,7 @@ impl FolderView {
             // (Photos has the sizes of the Grid's tiles and stays Photos while they change)
             let n = (self.grid_size as i32 + delta).clamp(0, GRID_SIZES.len() as i32 - 1) as u8;
             if n != self.grid_size {
-                self.grid_size = n;
-                self.remember_layout(cx);
-                cx.notify();
+                self.set_layout_size(n, cx);
             }
             return;
         }
@@ -4345,9 +4346,7 @@ impl FolderView {
         }
         let n = (self.grid_size as i32 + delta).clamp(0, GRID_SIZES.len() as i32 - 1) as u8;
         if n != self.grid_size {
-            self.grid_size = n;
-            self.remember_layout(cx);
-            cx.notify();
+            self.set_layout_size(n, cx);
         }
     }
 
@@ -4408,6 +4407,7 @@ impl FolderView {
         {
             self.reveal_list_column(vi);
         }
+        self.reveal_layout_cursor();
         let total = x + LIST_PAD_LEFT;
         let off = -f32::from(base.offset().x);
         let width = if view.size.width > px(1.) { f32::from(view.size.width) } else { f32::from(self.content_width) };
@@ -4559,6 +4559,21 @@ impl FolderView {
         self.list_cols.partition_point(|&(cx0, w)| cx0 + w < x).min(self.list_cols.len().saturating_sub(1))
     }
 
+    /// Compute the selected item's row or column after the new cell geometry is available.
+    fn reveal_layout_cursor(&mut self) {
+        if !std::mem::take(&mut self.reveal_after_layout) { return; }
+        let Some(entry) = self.cursor_entry() else { return };
+        let index = self.cursor.filter(|&vi| self.visible.get(vi) == Some(&entry))
+            .or_else(|| self.visible.iter().position(|&ei| ei == entry));
+        if let Some(vi) = index {
+            if self.view_mode == ViewMode::Columns {
+                self.scroll.scroll_to_item(vi, ScrollStrategy::Nearest);
+            } else {
+                self.reveal_item(vi);
+            }
+        }
+    }
+
     /// Brings the item at `vi` into view after the selection moved by anything but the arrow keys, which call
     /// [`Self::reveal_list_column`] themselves: the same sideways scroll in the List filled column by column, so an item at the
     /// edge has its whole outline, or a row scroll in the other layouts.
@@ -4615,7 +4630,10 @@ impl FolderView {
                 self.collapsed.clear();
                 self.rebuild_visible();
             }
-            self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+            self.reveal_after_layout = true;
+            if self.cursor_entry().is_none() {
+                self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+            }
             self.remember_layout(cx);
             cx.notify();
         }
@@ -8243,6 +8261,7 @@ impl FolderView {
                 .pr(px(6. + self.gutter()))
                 .into_any_element()
         };
+        self.reveal_layout_cursor();
         // Photos: the month and year of the top of the view float at the top right once the list has moved off its first header (the
         // years along the scrollbar, as a label that follows the scroll: the scrollbar is the kit's and has no marks to hang them on)
         let photo_pill = (list_body && self.photos())
@@ -8470,19 +8489,18 @@ impl FolderView {
                                     // (with Shift held the wheel arrives as a sideways scroll; a mouse's notch comes as the lines Windows
                                     // scrolls for one, 3 out of the box, and is one step, as in Explorer: issue 333, a notch skipped two
                                     // layouts)
-                                    let dy = match ev.delta {
-                                        ScrollDelta::Lines(p) => {
-                                            rf_win::appvolume::notches_of_lines(if p.y != 0. { p.y } else { p.x }, rf_win::appvolume::wheel_lines()) * ZOOM_STEP
-                                        }
-                                        ScrollDelta::Pixels(p) => f32::from(if p.y != px(0.) { p.y } else { p.x }),
-                                    };
                                     let shift = ev.modifiers.shift;
+                                    let notches = match ev.delta {
+                                        ScrollDelta::Lines(p) => rf_win::appvolume::notches_of_lines(
+                                            if p.y != 0. { p.y } else { p.x }, rf_win::appvolume::wheel_units(shift),
+                                        ),
+                                        ScrollDelta::Pixels(p) => f32::from(if p.y != px(0.) { p.y } else { p.x }) / ZOOM_STEP,
+                                    };
                                     let _ = me.update(cx, |v, cx| {
                                         let layouts = cx.global::<crate::settings::Settings>().ctrl_wheel_layouts;
-                                        v.zoom_acc += dy;
-                                        while v.zoom_acc >= ZOOM_STEP || v.zoom_acc <= -ZOOM_STEP {
-                                            let step = if v.zoom_acc > 0. { 1 } else { -1 };
-                                            v.zoom_acc -= step as f32 * ZOOM_STEP;
+                                        let steps = rf_win::appvolume::take_notches(&mut v.zoom_acc, notches);
+                                        let step = steps.signum();
+                                        for _ in 0..steps.unsigned_abs() {
                                             match (layouts, shift) {
                                                 (true, false) => v.step_layout(step, cx),
                                                 (true, true) => v.step_size(step, cx),
