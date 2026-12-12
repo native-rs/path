@@ -19,10 +19,22 @@ use windows::{
 };
 
 fn main() {
-    if std::env::args_os()
-        .nth(1)
-        .is_some_and(|x| x == "--native-register")
-    {
+    let registration = std::env::args_os().nth(1);
+    let preview =
+        registration.as_deref() == Some(std::ffi::OsStr::new("--native-register-preview"));
+    if preview || registration.as_deref() == Some(std::ffi::OsStr::new("--native-register")) {
+        if preview {
+            if let Ok(catalog) = native_contracts::runtime::Catalog::current() {
+                if let Some(app) = catalog.find("native.path") {
+                    let marker =
+                        std::fs::read_to_string(app.executable.with_file_name("installed.path"))
+                            .ok();
+                    if !install::can_replace_from_preview(marker.as_deref()) {
+                        return;
+                    }
+                }
+            }
+        }
         std::process::exit(i32::from(
             native_contracts::runtime::register_self("native.path").is_err(),
         ));

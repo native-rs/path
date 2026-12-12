@@ -52,10 +52,23 @@ impl InstallMode {
     }
 }
 
+/// Protect stable and unrecognised installations during a preview setup.
+pub fn can_replace_from_preview(existing_marker: Option<&str>) -> bool {
+    InstallMode::from_marker(existing_marker) == InstallMode::Preview
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn preview_may_only_replace_another_preview() {
+        assert!(can_replace_from_preview(Some("native.Path.Preview\r\n")));
+        for marker in [None, Some("native.Path"), Some("other")] {
+            assert!(!can_replace_from_preview(marker));
+        }
+    }
 
     #[test]
     fn preview_setup_gets_its_own_settings_and_never_uses_stable_updates() {

@@ -70,7 +70,11 @@ Root: HKCU; Subkey: "Software\Classes\Directory\shell\native.Path\command"; Valu
 #endif
 
 [Run]
+#ifdef PreviewBuild
+Filename: "{app}\Path.exe"; Parameters: "--native-register-preview"; Flags: runhidden waituntilterminated
+#else
 Filename: "{app}\Path.exe"; Parameters: "--native-register"; Flags: runhidden waituntilterminated
+#endif
 Filename: "{app}\Path.exe"; Description: "Открыть {#ProductName}"; Flags: nowait postinstall skipifsilent
 
 [Messages]
