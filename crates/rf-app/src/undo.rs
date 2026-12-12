@@ -19,6 +19,7 @@ pub struct TransferEntry {
 #[derive(Debug, Clone)]
 pub enum UndoOp {
     Renamed { from: PathBuf, to: PathBuf },
+    RenamedBatch(Arc<rf_win::rename_batch::RenameBatch>),
     Created { path: PathBuf },
     /// Several items made by one command (the shortcuts of "Paste shortcut" or "Create shortcut"): one Ctrl+Z takes them all away.
     CreatedAll { paths: Vec<PathBuf> },
@@ -95,6 +96,7 @@ pub fn push(op: UndoOp) {
 /// A short name for what an operation did, for a menu entry that says what it would undo ("Geri al: Silme").
 fn label(op: &UndoOp) -> &'static str {
     match op {
+        UndoOp::RenamedBatch(_) => t!("Toplu yeniden adlandır"),
         UndoOp::Renamed { .. } => t!("Yeniden adlandırma"),
         UndoOp::Created { .. } | UndoOp::CreatedAll { .. } => t!("Oluşturma"),
         UndoOp::Transferred { kind: Transfer::Copy, .. } => t!("Kopyalama"),
@@ -191,7 +193,7 @@ pub fn forget_organized(token: u64) -> bool {
 fn undo_op(op: UndoOp, cx: &mut App) {
     // creating an item can't be replayed (its contents may have changed), everything else can
     let immediate = match &op {
-        UndoOp::Created { .. } | UndoOp::CreatedAll { .. } | UndoOp::UnrecoverableTransfer => false,
+        UndoOp::Created { .. } | UndoOp::CreatedAll { .. } | UndoOp::UnrecoverableTransfer | UndoOp::RenamedBatch(_) => false,
         UndoOp::Transferred { kind, entries } => *kind == Transfer::Copy && entries.iter().all(|entry| entry.replacement.is_none()),
         _ => true,
     };
@@ -199,6 +201,7 @@ fn undo_op(op: UndoOp, cx: &mut App) {
         REDO.lock().push(op.clone());
     }
     match op {
+        UndoOp::RenamedBatch(batch) => replay_rename(batch, true, cx),
         UndoOp::Renamed { from, to } => {
             let name = from.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             crate::status_center::start(cx, format!("{} {name}", t!("Geri alınıyor: yeniden adlandırma →")), move |_| {
@@ -250,10 +253,11 @@ pub fn redo(cx: &mut App) {
     }
     let Some(op) = REDO.lock().pop() else { return };
     // it becomes undoable again
-    if !matches!(op, UndoOp::Transferred { .. }) {
+    if !matches!(op, UndoOp::Transferred { .. } | UndoOp::RenamedBatch(_)) {
         STACK.lock().push(op.clone());
     }
     match op {
+        UndoOp::RenamedBatch(batch) => replay_rename(batch, false, cx),
         UndoOp::Renamed { from, to } => {
             let name = to.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             crate::status_center::start(cx, format!("{} {name}", t!("Yineleniyor: yeniden adlandırma →")), move |_| {
@@ -272,6 +276,36 @@ pub fn redo(cx: &mut App) {
             crate::status_center::start(cx, format!("{} {name}", t!("Yineleniyor: düzleştirme →")), move |_| crate::ops::reflatten(&rec));
         }
         UndoOp::Organized { rec } => crate::organizer::redo_run(rec, cx),
+    }
+}
+
+fn replay_rename(batch: Arc<rf_win::rename_batch::RenameBatch>, undoing: bool, cx: &mut App) {
+    let revision = REVISION.load(Ordering::Relaxed);
+    REPLAYING.store(true, Ordering::Relaxed);
+    let finish = move |batch, success| {
+        let mut redo = REDO.lock();
+        if REVISION.load(Ordering::Relaxed) == revision {
+            let action = UndoOp::RenamedBatch(batch);
+            if undoing == success {
+                redo.push(action);
+            } else {
+                STACK.lock().push(action);
+            }
+        }
+        REPLAYING.store(false, Ordering::Relaxed);
+    };
+    let work = batch.clone();
+    let history = batch.clone();
+    let command = if undoing { t!("Geri al") } else { t!("Yinele") };
+    let title = format!("{command} · {}", t!("Toplu yeniden adlandır"));
+    let id = crate::status_center::start_with_id(cx, title, move |tracker| {
+        work.replay(undoing, || tracker.cancel.load(Ordering::Relaxed))
+    }, Some(Box::new(move |success, cx| {
+        finish(history, success);
+        cx.refresh_windows();
+    })));
+    if id == 0 {
+        finish(batch, false);
     }
 }
 

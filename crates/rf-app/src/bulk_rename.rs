@@ -185,6 +185,7 @@ impl BulkRename {
 
     fn recompute(&mut self, cx: &mut Context<Self>) {
         let spec = self.spec(cx);
+        self.errors.clear();
         self.results = rename::compute(&self.items, &spec);
         cx.notify();
     }
@@ -230,51 +231,17 @@ impl BulkRename {
     }
 }
 
-/// Executes the swap-safe plan; returns one message per failure.
+/// Both the dialog and inline multi-rename record one user action.
 pub(crate) fn run_plan(dir: &std::path::Path, pairs: &[(String, String)]) -> Vec<String> {
-    let pid = std::process::id();
-    let tmp = |i: usize| {
-        let mut n = 0;
-        loop {
-            let name = format!("~rf{pid}_{i}_{n}.tmp");
-            if !dir.join(&name).exists() {
-                return name;
+    match rf_win::rename_batch::RenameBatch::apply(dir, pairs) {
+        Ok(batch) => {
+            if pairs.iter().any(|(old, new)| old != new) {
+                crate::undo::push(crate::undo::UndoOp::RenamedBatch(std::sync::Arc::new(batch)));
             }
-            n += 1;
+            Vec::new()
         }
-    };
-    let temps = std::cell::RefCell::new(std::collections::HashMap::<usize, String>::new());
-    let steps = rename::plan(pairs, |i| temps.borrow_mut().entry(i).or_insert_with(|| tmp(i)).clone());
-    let temp_names: HashSet<String> = temps.borrow().values().cloned().collect();
-    let mut orig_of_tmp = std::collections::HashMap::<String, String>::new();
-    for s in &steps {
-        if temp_names.contains(&s.to) {
-            orig_of_tmp.insert(s.to.clone(), s.from.clone());
-        }
+        Err(error) => vec![format!("{error:#}")],
     }
-    let mut errors = Vec::new();
-    let mut dead: HashSet<String> = HashSet::new(); // temp names that never got created
-    for s in steps {
-        if dead.contains(&s.from) {
-            continue;
-        }
-        if let Err(e) = rf_win::fileops::rename_no_replace(&dir.join(&s.from), &dir.join(&s.to)) {
-            let shown = orig_of_tmp.get(&s.from).unwrap_or(&s.from);
-            errors.push(format!("{shown} → {}: {e}", s.to));
-            if orig_of_tmp.contains_key(&s.to) {
-                dead.insert(s.to.clone());
-            } else if let Some(orig) = orig_of_tmp.get(&s.from) {
-                // moving back in failed: put the file back under its original name without replacing anything
-                if let Err(re) = rf_win::fileops::rename_no_replace(&dir.join(&s.from), &dir.join(orig)) {
-                    errors.push(format!("{orig} (kept as {}): {re}", s.from));
-                }
-            }
-        } else if !temp_names.contains(&s.to) {
-            let from = orig_of_tmp.get(&s.from).cloned().unwrap_or_else(|| s.from.clone());
-            crate::undo::push(crate::undo::UndoOp::Renamed { from: dir.join(from), to: dir.join(&s.to) });
-        }
-    }
-    errors
 }
 
 fn checkbox(id: &'static str, label: &'static str, on: bool, p: &Palette) -> Stateful<Div> {
@@ -322,7 +289,7 @@ fn button(id: &'static str, label: &'static str, primary: bool, enabled: bool, p
         .justify_center()
         .rounded(theme::RADIUS_SM)
         .text_sm()
-        .when(primary, |d| d.bg(p.accent).text_color(p.accent_text))
+        .when(primary, |d| d.bg(p.pressed).text_color(p.text).font_weight(FontWeight::SEMIBOLD))
         .when(!primary, |d| d.bg(p.hover))
         .when(enabled, |d| d.cursor_pointer().hover(|s| s.opacity(0.85)))
         .when(!enabled, |d| d.opacity(0.45))
@@ -347,6 +314,7 @@ impl Render for BulkRename {
         let has_errors = !self.errors.is_empty();
 
         let header = h_flex()
+            .flex_shrink_0()
             .px_4()
             .py_3()
             .gap_2()
@@ -376,7 +344,7 @@ impl Render for BulkRename {
 
         // Mode segmented control
         let tabs = [(Tab::Find, t!("Bul ve değiştir")), (Tab::Pattern, t!("Desen")), (Tab::Case, t!("Büyük/küçük harf")), (Tab::Affix, t!("Önek/sonek"))];
-        let mut seg = h_flex().p_0p5().gap_0p5().rounded(theme::RADIUS).bg(p.hover);
+        let mut seg = h_flex().flex_wrap().min_w_0().p_0p5().gap_0p5().rounded(theme::RADIUS).bg(p.hover);
         for (i, (t, label)) in tabs.into_iter().enumerate() {
             seg = seg.child(chip(("br-tab", i), label, self.tab == t, &p).on_click(cx.listener(move |this, _, _, cx| {
                 this.tab = t;
@@ -390,6 +358,7 @@ impl Render for BulkRename {
                 .child(h_flex().gap_3().child(field(t!("Bul"), &self.find, &p)).child(field(t!("Değiştir"), &self.replace, &p)))
                 .child(
                     h_flex()
+                        .flex_wrap()
                         .gap_4()
                         .child(checkbox("br-ci", t!("Büyük/küçük harfe duyarsız"), self.case_insensitive, &p).on_click(
                             cx.listener(|this, _, _, cx| {
@@ -474,9 +443,17 @@ impl Render for BulkRename {
             })),
         );
 
-        let top = v_flex().px_4().py_3().gap_3().child(h_flex().child(seg)).child(controls).child(options);
+        let card_height = (window.viewport_size().height - px(16.)).min(px(520.));
+        let top = v_flex()
+            .id("br-controls")
+            .max_h((card_height - px(232.)).max(px(80.)))
+            .overflow_y_scroll()
+            .flex_shrink_0()
+            .px_4().py_3().gap_3()
+            .child(seg).child(controls).child(options);
 
         let list_head = h_flex()
+            .flex_shrink_0()
             .px_4()
             .py_1()
             .gap_2()
@@ -560,10 +537,13 @@ impl Render for BulkRename {
         } else if conflicts > 0 {
             format!("{conflicts} {}", t!("çakışma var, düzeltmeden uygulanamaz"))
         } else {
-            format!("{} {}", crate::i18n::items(changed), t!("değişecek"))
+            let count = crate::i18n::items(changed);
+            let label = t!("değişecek");
+            if label.contains("{items}") { label.replace("{items}", &count) } else { format!("{count} {label}") }
         };
 
         let footer = h_flex()
+            .flex_shrink_0()
             .px_4()
             .py_3()
             .gap_2()
@@ -597,8 +577,8 @@ impl Render for BulkRename {
         });
 
         v_flex()
-            .w(px(720.))
-            .h(px(520.))
+            .w((window.viewport_size().width - px(16.)).min(px(720.)))
+            .h(card_height)
             .rounded(px(12.))
             .overflow_hidden()
             .bg(p.card_bg)

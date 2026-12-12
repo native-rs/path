@@ -1,5 +1,11 @@
 [
  {
+  "id": "5b47411b",
+  "key": "Bu ad artık başka bir öğeye ait.",
+  "tr": "Bu ad artık başka bir öğeye ait.",
+  "en": "This name now belongs to a different item."
+ },
+ {
   "id": "29b4f21c",
   "key": "Aranacak metin",
   "tr": "Aranacak metin",

@@ -48,6 +48,7 @@ pub mod fastdelete;
 pub mod fastrecycle;
 pub mod replace_history;
 pub mod fileops;
+pub mod rename_batch;
 pub mod foldersize;
 pub mod everything;
 pub mod sysparams;
