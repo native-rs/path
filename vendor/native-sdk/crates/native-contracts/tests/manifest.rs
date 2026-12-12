@@ -157,7 +157,14 @@ fn measure_catalog() {
 
 #[test]
 fn archive_handoff_is_limited_to_supported_containers() {
-    for name in ["Проект.ZIP", "Данные.tar", "папка.TAR.GZ", "a.TgZ"] {
+    for name in [
+        "Проект.ZIP",
+        "Данные.tar",
+        "папка.TAR.GZ",
+        "a.TgZ",
+        "Папка.7Z",
+        "Отчёт.RaR",
+    ] {
         let r = request(
             "native.path",
             Action::OpenArchive {
@@ -175,7 +182,9 @@ fn archive_handoff_is_limited_to_supported_containers() {
         ".tar.gz",
         "notes.gz",
         "a.zip.exe",
-        "foo.rar",
+        ".rar",
+        ".7z",
+        "foo.rar.exe",
         "foo.tgz:stream",
         "a.яя",
     ] {
