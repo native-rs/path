@@ -62,6 +62,42 @@ pub enum GridStyle {
     Photos,
 }
 
+impl crate::settings::DefaultView {
+    // IDs are part of the on-disk layouts.json format, including folders saved by older builds.
+    fn layout_id(self) -> u8 {
+        match self {
+            Self::Details | Self::Adaptive => 0,
+            Self::Grid => 1,
+            Self::Columns => 2,
+            Self::Cards => 3,
+            Self::List => 4,
+            Self::Photos => 5,
+        }
+    }
+
+    fn from_layout_id(id: u8) -> Self {
+        match id {
+            1 => Self::Grid,
+            2 => Self::Columns,
+            3 => Self::Cards,
+            4 => Self::List,
+            5 => Self::Photos,
+            _ => Self::Details,
+        }
+    }
+
+    fn presentation(self) -> (ViewMode, GridStyle) {
+        match self {
+            Self::Details | Self::Adaptive => (ViewMode::Details, GridStyle::Tiles),
+            Self::Columns => (ViewMode::Columns, GridStyle::Tiles),
+            Self::Grid => (ViewMode::Grid, GridStyle::Tiles),
+            Self::Cards => (ViewMode::Grid, GridStyle::Cards),
+            Self::List => (ViewMode::Grid, GridStyle::List),
+            Self::Photos => (ViewMode::Grid, GridStyle::Photos),
+        }
+    }
+}
+
 /// What the Photos layout was made for: the view's generation, the width and the target row height in px, the known shapes.
 type PhotoKey = (u64, i32, i32, u32);
 
@@ -1178,6 +1214,7 @@ impl FolderView {
         })
         .detach();
         let prefs = cx.global::<crate::settings::Settings>().clone();
+        let (view_mode, grid_style) = prefs.default_view.presentation();
         let mut this = Self {
             history: History::new(location),
             dual: false,
@@ -1186,12 +1223,7 @@ impl FolderView {
             library_save: None,
             places,
             images,
-            view_mode: match prefs.default_view {
-                // Adaptive starts in details and switches once the listing shows a media folder
-                crate::settings::DefaultView::Details | crate::settings::DefaultView::Adaptive => ViewMode::Details,
-                crate::settings::DefaultView::Grid | crate::settings::DefaultView::List | crate::settings::DefaultView::Cards => ViewMode::Grid,
-                crate::settings::DefaultView::Columns => ViewMode::Columns,
-            },
+            view_mode,
             grid_cols: 1,
             list_rows: 0,
             parts_shown: std::cell::Cell::new(false),
@@ -1221,7 +1253,7 @@ impl FolderView {
             col_save_gen: 0,
             auto_cols: Default::default(),
             auto_key: None,
-            grid_style: GridStyle::Tiles,
+            grid_style,
             // the width last measured: a new tab drawn first at a made-up width laid Home's tiles out in other columns for one frame,
             // and they jumped to their size on the next (issue 607)
             content_width: LAST_CONTENT_WIDTH.with(|w| w.get()),
@@ -3531,13 +3563,12 @@ impl FolderView {
         let l = self.layout_now();
         let group = GroupBy::ALL[GroupBy::from_index(l.group).index() as usize].1.to_string();
         crate::settings::update(cx, move |s| {
-            s.default_view = match l.view {
-                1 => DefaultView::Grid,
-                3 => DefaultView::Cards,
-                4 => DefaultView::List,
-                2 => DefaultView::Columns,
-                _ => DefaultView::Details,
-            };
+            s.default_view = DefaultView::from_layout_id(l.view);
+            match s.default_view {
+                DefaultView::Details => s.default_row_size = l.row_size,
+                DefaultView::Grid | DefaultView::Photos => s.default_grid_size = l.grid_size,
+                _ => {}
+            }
             // (the keys added later - tag, path, sync - belong to one folder's layout; the settings file
             // keeps only the keys every build reads, so the default stays as it was)
             if !l.sort.is_extra() {
@@ -3690,17 +3721,7 @@ impl FolderView {
 
     fn apply_layout_values(&mut self, l: crate::layouts::FolderLayout, adaptive: bool, cx: &mut Context<Self>) {
 
-        self.view_mode = match l.view {
-            1 | 3 | 4 | 5 => ViewMode::Grid,
-            2 => ViewMode::Columns,
-            _ => ViewMode::Details,
-        };
-        self.grid_style = match l.view {
-            3 => GridStyle::Cards,
-            4 => GridStyle::List,
-            5 => GridStyle::Photos,
-            _ => GridStyle::Tiles,
-        };
+        (self.view_mode, self.grid_style) = crate::settings::DefaultView::from_layout_id(l.view).presentation();
         self.sort = SortSpec { key: l.sort, dir: if l.desc { SortDir::Desc } else { SortDir::Asc }, dirs_first: l.dirs_first, files_first: l.files_first };
         // (a sort by tag or path has no further keys: its order is made from ranks)
         self.sort_then = if l.sort.needs_ranks() { SortThen::NONE } else { l.then };
@@ -3752,13 +3773,7 @@ fn folder_layout_for(p: &Path, s: &crate::settings::Settings, cx: &mut App) -> (
             }
             None => (
                 crate::layouts::FolderLayout {
-                    view: match s.default_view {
-                        crate::settings::DefaultView::Grid => 1,
-                        crate::settings::DefaultView::Columns => 2,
-                        crate::settings::DefaultView::List => 4,
-                        crate::settings::DefaultView::Cards => 3,
-                        _ => 0,
-                    },
+                    view: s.default_view.layout_id(),
                     sort: s.default_sort,
                     desc: s.default_sort_desc,
                     dirs_first: s.folders_first,
