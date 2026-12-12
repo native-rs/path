@@ -1,3 +1,6 @@
+* text=auto eol=lf
+*.png binary
+
 # Preserve the exact bytes exported from the pinned SDK commit.
 vendor/native-sdk/** -text
 vendor/native-sdk.source text eol=lf

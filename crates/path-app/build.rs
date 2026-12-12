@@ -1,24 +1,23 @@
-use std::{env, fs, path::PathBuf};
-
+#[cfg(windows)]
 fn main() {
-    println!("cargo:rerun-if-changed=path.rc");
-    println!("cargo:rerun-if-changed=../../assets/path.ico");
-    println!("cargo:rerun-if-changed=../../assets/path-dark.ico");
-    let version = env::var("CARGO_PKG_VERSION").expect("Cargo package version");
-    let number = [
-        env::var("CARGO_PKG_VERSION_MAJOR").expect("major version"),
-        env::var("CARGO_PKG_VERSION_MINOR").expect("minor version"),
-        env::var("CARGO_PKG_VERSION_PATCH").expect("patch version"),
-        "0".into(),
-    ]
-    .join(",");
-    let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo output directory"));
-    fs::write(
-        out.join("path-version.h"),
-        format!("#define PATH_VERSION_NUM {number}\n#define PATH_VERSION_STR \"{version}\"\n"),
-    )
-    .expect("write Path version resource");
-    embed_resource::compile("path.rc", embed_resource::ParamsIncludeDirs([&out]))
-        .manifest_optional()
-        .expect("compile Path resources");
+    use std::{env, fs, path::PathBuf};
+    let version = include_str!("../../installer/preview-version.txt").trim();
+    let template = include_str!("../rf-app/rustyfiles.rc");
+    println!("cargo:rerun-if-changed=../rf-app/rustyfiles.rc");
+    println!("cargo:rerun-if-changed=../../installer/preview-version.txt");
+    let output = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    let icon_dir = output.join("assets");
+    fs::create_dir_all(&icon_dir).expect("create icon directory");
+    for name in ["path.ico", "path-dark.ico"] {
+        let icon = PathBuf::from("../../assets").join(name);
+        println!("cargo:rerun-if-changed={}", icon.display());
+        fs::copy(icon, icon_dir.join(name)).expect("copy Path window icon");
+    }
+    let rc = output.join("path.rc");
+    let numbers = format!("{},0", version.replace('.', ","));
+    fs::write(&rc, template.replace("0,1,0,0", &numbers).replace("0.1.0", version)).expect("write Path resources");
+    embed_resource::compile(&rc, embed_resource::NONE).manifest_optional().expect("embed Path resources");
 }
+
+#[cfg(not(windows))]
+fn main() {}
