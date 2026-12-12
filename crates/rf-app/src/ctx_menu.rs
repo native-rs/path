@@ -129,6 +129,15 @@ impl FolderView {
         let shift = shift_down();
         let menu = &cx.global::<crate::settings::Settings>().menu;
         let classic = (shift && menu.shift_classic) || menu.always_classic;
+        if matches!(self.location(), rf_core::Location::Library { .. })
+            && (background || self.selected.is_empty()) && self.current_dir().is_none()
+        {
+            // A library with no save folder still has its own Properties.
+            let me = cx.entity().downgrade();
+            let properties = Item::action(t!("Özellikler"), icon(L::Wrench), act(&me, |v, _, cx| v.folder_properties(cx)));
+            fluent_menu::show_pointer_context(Menu { quick: Vec::new(), items: vec![properties] }, window.mouse_position(), None, window, cx);
+            return;
+        }
         if matches!(self.location(), rf_core::history::Location::Shell { .. }) {
             if classic {
                 self.show_shell_folder_menu(background, cx);
@@ -889,6 +898,10 @@ impl FolderView {
 
     /// Properties of the current folder (background menu).
     pub(crate) fn folder_properties(&self, cx: &mut App) {
+        if let rf_core::Location::Library { file, name } = self.location() {
+            crate::properties_view::open_library(file.clone(), name.clone(), cx);
+            return;
+        }
         let Some(dir) = self.current_dir() else { return };
         if rf_win::ftp::is_ftp(&dir) {
             crate::properties_view::open_ftp_directory(&dir, std::iter::empty(), cx);

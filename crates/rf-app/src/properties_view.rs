@@ -384,6 +384,7 @@ pub struct PropsView {
     /// A pending write of the window's size (see `new`).
     size_save: Option<Task<()>>,
     paths: Vec<PathBuf>,
+    parent_folder_count: usize,
     images: Entity<ImageCache>,
     page: Page,
     info: Option<Result<Info, String>>,
@@ -505,6 +506,7 @@ impl PropsView {
         });
         let mut v = Self {
             size_save: None,
+            parent_folder_count: parent_folder_count(&paths),
             paths,
             images,
             page: Page::General,
@@ -660,6 +662,7 @@ impl PropsView {
                     let mut t = Totals::default();
                     let mut acc = [None; 7];
                     let mut first_file = true;
+                    let mut last_update = std::time::Instant::now();
                     for (i, p) in paths.iter().enumerate() {
                         if cancel.load(Ordering::Relaxed) {
                             return;
@@ -687,7 +690,10 @@ impl PropsView {
                             };
                             first_file = false;
                         }
-                        let _ = tx.unbounded_send((t.clone(), acc));
+                        if i == 0 || last_update.elapsed() >= std::time::Duration::from_millis(100) {
+                            if tx.unbounded_send((t.clone(), acc)).is_err() { return; }
+                            last_update = std::time::Instant::now();
+                        }
                     }
                     t.done = true;
                     let _ = tx.unbounded_send((t, acc));
@@ -1191,7 +1197,7 @@ impl PropsView {
                         let (size, contents) = match &self.folder {
                             Some(Some(fs)) => (
                                 crate::preview::size_and_bytes(fs.bytes),
-                                format!("{} {}, {} {}", group(fs.files), t!("dosya"), group(fs.dirs), t!("klasör")),
+                                contents_text(fs.files, fs.dirs),
                             ),
                             Some(None) if self.folder.is_some() => (t!("Hesaplanıyor…").into(), t!("Hesaplanıyor…").into()),
                             _ => ("—".into(), "—".into()),
@@ -1210,20 +1216,25 @@ impl PropsView {
                 }
             }
         } else if let Some(t) = &self.totals {
-            let dir = self.paths[0].parent().map(|d| breakable(&d.to_string_lossy())).unwrap_or_default();
+            let location = if self.parent_folder_count == 1 {
+                let first = &self.paths[0];
+                breakable(&first.parent().unwrap_or(first).to_string_lossy())
+            } else {
+                crate::i18n::folder_count(self.parent_folder_count)
+            };
             let sel_files = (self.paths.len() as u64).saturating_sub(t.sel_dirs);
-            card1.push(row(p, t!("Seçim"), format!("{} {}, {} {}", group(sel_files), t!("dosya"), group(t.sel_dirs), t!("klasör"))));
+            card1.push(row(p, t!("Seçim"), contents_text(sel_files, t.sel_dirs)));
             let kind = match (&t.same_ext, t.sel_dirs) {
                 (Some(Some(e)), 0) if !e.is_empty() => format!("{} .{e}", t!("Tümü şu türde:")),
                 (_, d) if d as usize == self.paths.len() => t!("Tümü klasör").to_string(),
                 _ => t!("Birden çok tür").to_string(),
             };
             card1.push(row(p, t!("Tür"), kind));
-            card1.push(row(p, t!("Konum"), format!("{} {dir}", t!("Tümü şurada:"))));
+            card1.push(row(p, t!("Konum"), location));
             let suffix = if t.done { String::new() } else { format!(" — {}", t!("hesaplanıyor…")) };
             card1.push(row(p, t!("Boyut"), format!("{}{suffix}", crate::preview::size_and_bytes(t.bytes))));
             card1.push(row(p, t!("Disk üzerindeki boyut"), format!("{}{suffix}", crate::preview::size_and_bytes(t.on_disk))));
-            card1.push(row(p, t!("İçerik"), format!("{} {}, {} {}", group(t.files), t!("dosya"), group(t.dirs), t!("klasör"))));
+            card1.push(row(p, t!("İçerik"), contents_text(t.files, t.dirs)));
         }
         out.push(card(p, card1));
 
@@ -2058,16 +2069,13 @@ fn walk(dir: &Path, cancel: &AtomicBool) -> Vec<PathBuf> {
     out
 }
 
-fn group(n: u64) -> String {
-    let s = n.to_string();
-    let mut out = String::new();
-    for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i) % 3 == 0 {
-            out.push('.');
-        }
-        out.push(c);
-    }
-    out
+/// Searches and libraries can select entries from several folders. Only the paths are needed.
+fn parent_folder_count(paths: &[PathBuf]) -> usize {
+    paths.iter().map(|p| p.parent().unwrap_or(p)).collect::<std::collections::HashSet<_>>().len()
+}
+
+fn contents_text(files: u64, folders: u64) -> String {
+    format!("{}, {}", crate::i18n::file_count(files as usize), crate::i18n::folder_count(folders as usize))
 }
 
 fn row(p: &Palette, k: &'static str, v: String) -> AnyElement {

@@ -45,10 +45,15 @@ pub(crate) fn open_recycled(items: Vec<RecycleItem>, cx: &mut App) {
 pub(crate) fn open_shell(
     items: Vec<ShellChild>, folder_parsing: String, folder_name: String, images: Entity<ImageCache>, cx: &mut App,
 ) {
-    if let [item] = items.as_slice()
-        && let Some(file) = rf_win::libraries::file_for_parsing_name(&item.parsing)
+    let library = match items.as_slice() {
+        [] => Some((&folder_parsing, &folder_name)),
+        [item] => Some((&item.parsing, &item.name)),
+        _ => None,
+    };
+    if let Some((parsing, name)) = library
+        && let Some(file) = rf_win::libraries::file_for_parsing_name(parsing)
     {
-        super::library::open(file, item.name.clone(), cx);
+        super::library::open(file, name.clone(), cx);
         return;
     }
     let system_item = match items.as_slice() {

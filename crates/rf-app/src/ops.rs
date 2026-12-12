@@ -1266,6 +1266,10 @@ impl FolderView {
         if !crate::ctx_menu::can_open_terminal(&target_dir) {
             extra.retain(|i| i.id != MENU_TERMINAL && i.id != MENU_TERMINAL_ADMIN);
         }
+        let library_background = match self.location() {
+            rf_core::Location::Library { file, name } if background => Some((file.clone(), name.clone())),
+            _ => None,
+        };
         let tag_items = items.clone();
         let paste_dir_ui = dir.clone();
         let (tx, rx) = oneshot::channel::<(MenuOutcome, Option<(Vec<PathBuf>, Transfer)>, Option<rf_core::touched::Touched>)>();
@@ -1332,7 +1336,10 @@ impl FolderView {
                     v.request_rename();
                     cx.notify();
                 }
-                MenuOutcome::Properties(paths) => crate::properties_view::open(paths, v.images.clone(), cx),
+                MenuOutcome::Properties(paths) => match library_background {
+                    Some((file, name)) => crate::properties_view::open_library(file, name, cx),
+                    None => crate::properties_view::open(paths, v.images.clone(), cx),
+                },
                 MenuOutcome::OpenLocation(target) => v.show_location(&target, cx),
                 MenuOutcome::Custom(MENU_NEW_FOLDER) => v.create_new_here(true, cx),
                 MenuOutcome::Custom(MENU_NEW_TEXT) => v.create_new_here(false, cx),

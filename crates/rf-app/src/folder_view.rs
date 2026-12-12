@@ -1397,11 +1397,12 @@ impl FolderView {
             crate::properties_view::open_ftp_directory(dir, entries, cx);
             return;
         }
-        let mut paths = self.selection_paths();
+        let paths = self.selection_paths();
         if paths.is_empty() {
-            paths.extend(self.current_dir());
+            self.folder_properties(cx);
+        } else {
+            crate::properties_view::open(paths, self.images.clone(), cx);
         }
-        crate::properties_view::open(paths, self.images.clone(), cx);
     }
 
     pub fn location(&self) -> &Location {
