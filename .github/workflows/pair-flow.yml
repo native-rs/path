@@ -1,0 +1,96 @@
+name: Installed Path to Flow
+on:
+  push:
+    branches: ['audit/path-flow']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  pair:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo build --manifest-path fixture-flow/Cargo.toml --locked --bin Flow --config profile.dev.debug=0
+      - name: Confirm the Path build before opening the installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for($i=0;$i -lt 55;$i++){
+            $job = gh api "repos/native-rs/path/actions/runs/48972891181" | ConvertFrom-Json
+            if ($job.head_sha -ne '3f71762d421d6867901a0dc322eda4bba7eb5e04') {throw 'Wrong source'}
+            if ($job.status -eq 'completed') {break}
+            Start-Sleep 15
+          }
+          if ($job.conclusion -ne 'success'){throw 'Build not green'}
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 48972891181
+          name: path-windows-x64
+          path: path-installer
+      - name: Paste a file in Path with Ctrl+V and compare bytes and queue entry
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = "$env:RUNNER_TEMP\Проверка"
+          $path = "$dir\Path"
+          $flow = "$dir\Flow"
+          $source = "$dir\Входящие"
+          New-Item -ItemType Directory -Force $flow,$source
+          Copy-Item fixture-flow/target/debug/Flow.exe "$flow\Flow.exe"
+          $register = Start-Process "$flow\Flow.exe" -ArgumentList '--native-register' -PassThru -Wait
+          if ($register.ExitCode) { throw 'Flow registration failed' }
+          $exe = (Get-ChildItem path-installer/*.exe)[0]
+          $setup = Start-Process $exe.FullName -ArgumentList ('/VERYSILENT /NORESTART /DIR="{0}"' -f $path) -Wait -PassThru
+          if ($setup.ExitCode) {throw 'Path installation failed'}
+          $key="$env:LOCALAPPDATA\native\components\native.path.path"
+          if((Get-Content $key -Raw) -ne "$path\Path.exe"){throw 'Preview was not registered'}
+          Add-Type -TypeDefinition @'
+          using System;
+          using System.Runtime.InteropServices;
+          public class DesktopProbe {
+              [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+              [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+              [DllImport("user32.dll")] public static extern void keybd_event(byte k,byte s,uint flags,UIntPtr info);
+          }
+          '@
+          function Send-CheckedKey($app,[byte]$code) {
+            if ([DesktopProbe]::GetForegroundWindow() -ne $app.MainWindowHandle) {throw 'window lost focus'}
+            [DesktopProbe]::keybd_event($code,0,0,0)
+            try { Start-Sleep -Milliseconds 80 } finally { [DesktopProbe]::keybd_event($code,0,2,0) }
+            Start-Sleep -Milliseconds 400
+          }
+          function Wait-Window($app){
+            for($i=0;$i -lt 100;$i++){
+              $app.Refresh()
+              if ($app.HasExited){throw "exit $($app.ExitCode)"}
+              if ($app.MainWindowHandle -and $app.Responding){break}
+              Start-Sleep -Milliseconds 200
+            }
+            [void][DesktopProbe]::SetForegroundWindow($app.MainWindowHandle)
+            Start-Sleep 4
+          }
+          $app=Start-Process "$path\Path.exe" -ArgumentList ('"{0}"' -f $source) -PassThru
+          try {
+            Wait-Window $app
+            Add-Type -AssemblyName System.Windows.Forms
+            $file = "$dir\Смета.txt"
+            Set-Content $file 'Контрольные данные'
+            $paths=[System.Collections.Specialized.StringCollection]::new()
+            [void]$paths.Add($file)
+            [System.Windows.Forms.Clipboard]::SetFileDropList($paths)
+            [DesktopProbe]::keybd_event(17,0,0,0)
+            try { Send-CheckedKey $app 86 } finally { [DesktopProbe]::keybd_event(17,0,2,0) }
+            $jobs = "$env:LOCALAPPDATA\native\Flow\jobs"
+            for($i=0;$i -lt 100;$i++){
+              $job=Get-ChildItem "$jobs\*.json" -ErrorAction SilentlyContinue | Get-Content -Raw | ConvertFrom-Json | Where-Object { $_.spec.sender -eq 'native.path' } | Select-Object -First 1
+              if ($job.state -eq 'done') {break}
+              Start-Sleep -Milliseconds 250
+            }
+            if ($job.state -ne 'done') { $job|ConvertTo-Json; Get-ChildItem $source; throw 'No completed Flow job from Path' }
+            if ((Get-FileHash $file).Hash -ne (Get-FileHash "$source\Смета.txt").Hash){throw 'file mismatch'}
+            Write-Host "Path -> Flow: Ctrl+V, sender and SHA-256 verified"
+          } finally {
+            Get-Process Flow -ErrorAction SilentlyContinue | Where-Object Path -eq "$flow\Flow.exe" | ForEach-Object { [void]$_.CloseMainWindow() }
+            if (!$app.HasExited) { [void]$app.CloseMainWindow() }
+          }

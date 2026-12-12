@@ -1,0 +1,168 @@
+/* Generated from native-ui.v2.json (revision 2.5.0). Do not edit by hand. */
+
+:root {
+  --native-canvas: #F3F3F3;
+  --native-paper: #FFFFFF;
+  --native-panel: #F3F3F3;
+  --native-raised: #FFFFFF;
+  --native-ink: #1A1A1A;
+  --native-muted: #5F5F5F;
+  --native-disabled-text: #8C8C8C;
+  --native-rule: #E5E5E5;
+  --native-edge: #DCDCDC;
+  --native-hover: #F2F2F2;
+  --native-pressed: #E1E1E1;
+  --native-selected: #DADADA;
+  --native-focus: #3D3D3D;
+  --native-disabled: #F5F5F5;
+  --native-action: #2E2E30;
+  --native-action-hover: #424245;
+  --native-action-pressed: #1F1F21;
+  --native-action-text: #FFFFFF;
+  --native-danger: #A62417;
+  --native-danger-fill: #FDE7E9;
+  --native-danger-hover: #FAD6DA;
+  --native-danger-pressed: #F4C2C7;
+  --native-warning: #9D5D00;
+  --native-warning-fill: #FFF4CE;
+  --native-success: #0F7B0F;
+  --native-success-fill: #DFF6DD;
+  --native-gap-xs: 4px;
+  --native-gap-sm: 8px;
+  --native-gap-md: 12px;
+  --native-gap-lg: 16px;
+  --native-gap-xl: 24px;
+  --native-button-height: 30px;
+  --native-compact-height: 28px;
+  --native-row-height: 32px;
+  --native-roomy-row-height: 40px;
+  --native-toolbar-height: 40px;
+  --native-sidebar-width: 220px;
+  --native-icon-size: 16px;
+  --native-control-radius: 6px;
+  --native-popup-radius: 8px;
+  --native-window-radius: 8px;
+  --native-hairline-width: 1px;
+  --native-focus-width: 2px;
+  --native-indicator-width: 3px;
+  --native-indicator-height: 16px;
+  --native-progress-height: 3px;
+  --native-font-family: 'Segoe UI Variable', 'Segoe UI', 'Inter', sans-serif;
+  --native-caption-size: 11px;
+  --native-secondary-size: 12px;
+  --native-body-size: 13px;
+  --native-lead-size: 14px;
+  --native-section-size: 15px;
+  --native-heading-size: 20px;
+  --native-weight-regular: 400;
+  --native-weight-medium: 500;
+  --native-weight-semibold: 600;
+  --native-weight-bold: 700;
+  --native-backdrop-default: mica_alt;
+  --native-backdrop-light-tint: #F3F3F3;
+  --native-backdrop-light-opacity: 0.85;
+  --native-backdrop-dark-tint: #202020;
+  --native-backdrop-dark-opacity: 0.85;
+  --native-backdrop-popup-light-opacity: 0.98;
+  --native-backdrop-popup-dark-opacity: 0.98;
+  --native-control-ms: 90ms;
+  --native-popup-ms: 130ms;
+  --native-panel-ms: 160ms;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    --native-canvas: #202020;
+    --native-paper: #1C1C1C;
+    --native-panel: #202020;
+    --native-raised: #2C2C2C;
+    --native-ink: #F0F0F0;
+    --native-muted: #A0A0A0;
+    --native-disabled-text: #6B6B6B;
+    --native-rule: #2E2E2E;
+    --native-edge: #3A3A3A;
+    --native-hover: #252525;
+    --native-pressed: #333333;
+    --native-selected: #363636;
+    --native-focus: #C8C8C8;
+    --native-disabled: #242424;
+    --native-action: #DCDCDC;
+    --native-action-hover: #ECECEC;
+    --native-action-pressed: #C6C6C6;
+    --native-action-text: #1A1A1A;
+    --native-danger: #FF99A4;
+    --native-danger-fill: #442726;
+    --native-danger-hover: #54302F;
+    --native-danger-pressed: #643938;
+    --native-warning: #FCE100;
+    --native-warning-fill: #433519;
+    --native-success: #6CCB5F;
+    --native-success-fill: #1E3A24;
+  }
+}
+
+[data-theme='light'] {
+  --native-canvas: #F3F3F3;
+  --native-paper: #FFFFFF;
+  --native-panel: #F3F3F3;
+  --native-raised: #FFFFFF;
+  --native-ink: #1A1A1A;
+  --native-muted: #5F5F5F;
+  --native-disabled-text: #8C8C8C;
+  --native-rule: #E5E5E5;
+  --native-edge: #DCDCDC;
+  --native-hover: #F2F2F2;
+  --native-pressed: #E1E1E1;
+  --native-selected: #DADADA;
+  --native-focus: #3D3D3D;
+  --native-disabled: #F5F5F5;
+  --native-action: #2E2E30;
+  --native-action-hover: #424245;
+  --native-action-pressed: #1F1F21;
+  --native-action-text: #FFFFFF;
+  --native-danger: #A62417;
+  --native-danger-fill: #FDE7E9;
+  --native-danger-hover: #FAD6DA;
+  --native-danger-pressed: #F4C2C7;
+  --native-warning: #9D5D00;
+  --native-warning-fill: #FFF4CE;
+  --native-success: #0F7B0F;
+  --native-success-fill: #DFF6DD;
+}
+
+[data-theme='dark'] {
+  --native-canvas: #202020;
+  --native-paper: #1C1C1C;
+  --native-panel: #202020;
+  --native-raised: #2C2C2C;
+  --native-ink: #F0F0F0;
+  --native-muted: #A0A0A0;
+  --native-disabled-text: #6B6B6B;
+  --native-rule: #2E2E2E;
+  --native-edge: #3A3A3A;
+  --native-hover: #252525;
+  --native-pressed: #333333;
+  --native-selected: #363636;
+  --native-focus: #C8C8C8;
+  --native-disabled: #242424;
+  --native-action: #DCDCDC;
+  --native-action-hover: #ECECEC;
+  --native-action-pressed: #C6C6C6;
+  --native-action-text: #1A1A1A;
+  --native-danger: #FF99A4;
+  --native-danger-fill: #442726;
+  --native-danger-hover: #54302F;
+  --native-danger-pressed: #643938;
+  --native-warning: #FCE100;
+  --native-warning-fill: #433519;
+  --native-success: #6CCB5F;
+  --native-success-fill: #1E3A24;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --native-control-ms: 0ms;
+    --native-popup-ms: 0ms;
+    --native-panel-ms: 0ms;
+  }
+}
