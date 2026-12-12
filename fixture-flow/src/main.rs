@@ -33,6 +33,19 @@ fn start() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     let queue = Queue::current()?;
+    #[cfg(windows)]
+    match arg.as_ref().and_then(|s| s.to_str()) {
+        Some("--send-to") => {
+            queue.offer(std::env::args_os().skip(2).map(Into::into).collect(), None)?
+        }
+        Some("--paste-here") => {
+            let folder = std::env::args_os()
+                .nth(2)
+                .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+            queue.offer(window::clipboard_files()?, Some(folder.into()))?;
+        }
+        _ => {}
+    }
     if arg.as_deref() == Some(std::ffi::OsStr::new("--native-request")) {
         let req = native_contracts::read_frame(&mut io::stdin().lock())?;
         let reply = queue.handle(&req);

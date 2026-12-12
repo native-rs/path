@@ -83,6 +83,14 @@ pub struct Job {
     pub target: Option<PathBuf>,
     pub choice: Option<Policy>,
     pub committed: u64,
+    #[serde(default)]
+    pub can_merge: bool,
+    #[serde(default)]
+    pub merge: bool,
+    #[serde(default)]
+    pub review: bool,
+    #[serde(default)]
+    pub archived: bool,
 }
 impl Job {
     pub fn progress(&self) -> Progress {
@@ -101,7 +109,7 @@ impl Job {
         self.speed = 0;
     }
     pub fn terminal(&self) -> bool {
-        matches!(self.state.as_str(), "cancelled" | "done")
+        self.archived || matches!(self.state.as_str(), "cancelled" | "done")
     }
 }
 #[derive(Clone)]
@@ -215,6 +223,10 @@ impl Queue {
             target: None,
             choice: None,
             committed: 0,
+            can_merge: false,
+            merge: false,
+            review: false,
+            archived: false,
         };
         self.save(&j)?;
         Ok(j)
@@ -222,12 +234,14 @@ impl Queue {
     pub fn control(&self, id: &str, cmd: &str) -> io::Result<()> {
         let j = self.read(id)?;
         let allowed = match cmd {
-            "cancel" => !j.terminal(),
+            "archive" => j.review && !j.archived && j.state == "failed",
+            "merge" => j.can_merge && j.state == "conflict",
+            "cancel" => !j.terminal() && !j.review && j.state != "finishing",
             "pause" => matches!(
                 j.state.as_str(),
                 "running" | "queued" | "verifying" | "scanning"
             ),
-            "resume" => matches!(j.state.as_str(), "paused" | "failed" | "confirm"),
+            "resume" => !j.review && matches!(j.state.as_str(), "paused" | "failed" | "confirm"),
             "keep" | "skip" => j.state == "conflict",
             _ => false,
         };
@@ -268,7 +282,11 @@ impl Queue {
     }
     pub fn recover(&self) -> io::Result<()> {
         for mut j in self.list()? {
-            if matches!(j.state.as_str(), "running" | "verifying" | "scanning") {
+            if j.state == "finishing" {
+                j.review = true;
+                j.change("failed","Работа прервалась на этапе завершения. Проверьте обе папки перед повторной передачей.");
+                self.save(&j)?;
+            } else if matches!(j.state.as_str(), "running" | "verifying" | "scanning") {
                 j.change(
                     "paused",
                     "Операция прервана. Можно продолжить после проверки данных.",
@@ -342,5 +360,58 @@ impl Queue {
             status,
             result,
         }
+    }
+}
+
+/// Explorer and drag/drop prepare a draft. Only the user's Submit starts a job.
+#[derive(Serialize, Deserialize)]
+pub struct Offer {
+    pub sources: Vec<PathBuf>,
+    pub destination: Option<PathBuf>,
+    pub id: String,
+}
+impl Queue {
+    pub fn offer(&self, sources: Vec<PathBuf>, destination: Option<PathBuf>) -> io::Result<()> {
+        if !(1..=4096).contains(&sources.len())
+            || sources
+                .iter()
+                .chain(destination.iter())
+                .any(|p| !p.is_absolute() || p.to_str().is_none())
+            || destination.as_ref().is_some_and(|p| !p.is_dir())
+        {
+            return Err(invalid("Проверьте выделенные объекты и папку назначения"));
+        }
+        let id = uid();
+        let inbox = self.0.join("inbox");
+        fs::create_dir_all(&inbox)?;
+        write_json(
+            &inbox.join(format!("{}-{id}.json", clock())),
+            &Offer {
+                sources,
+                destination,
+                id,
+            },
+        )
+    }
+    pub fn next_offer(&self) -> io::Result<Option<Offer>> {
+        let dir = self.0.join("inbox");
+        if !dir.try_exists()? {
+            return Ok(None);
+        }
+        let mut files = fs::read_dir(dir)?
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|e| e == "json"))
+            .collect::<Vec<_>>();
+        files.sort();
+        for path in files {
+            let file = File::open(&path)?;
+            let offer = serde_json::from_reader::<_, Offer>(file);
+            fs::remove_file(path)?;
+            if let Ok(offer) = offer {
+                return Ok(Some(offer));
+            }
+        }
+        Ok(None)
     }
 }

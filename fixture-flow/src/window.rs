@@ -184,6 +184,8 @@ pub fn run(queue: Queue) -> Result<(), Box<dyn std::error::Error>> {
         .replace("__STYLE__", include_str!("../ui/style.css"))
         .replace("__SCRIPT__", include_str!("../ui/script.js"))
         .replace("__ID__", ID);
+    let drops = queue.clone();
+    let errors = send.clone();
     let view = WebViewBuilder::new_with_web_context(&mut ctx)
         .with_html(html)
         .with_browser_accelerator_keys(false)
@@ -191,6 +193,14 @@ pub fn run(queue: Queue) -> Result<(), Box<dyn std::error::Error>> {
         .with_devtools(false)
         .with_navigation_handler(|s| s == "about:blank" || s.starts_with("data:text/html"))
         .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
+        .with_drag_drop_handler(move |event| {
+            if let wry::DragDropEvent::Drop { paths, .. } = event
+                && drops.offer(paths, None).is_err()
+            {
+                let _ = errors.try_send(Command::InvalidDrop);
+            }
+            true
+        })
         .with_ipc_handler(move |req| {
             if req.body().len() < 1024
                 && let Ok(cmd) = serde_json::from_str(req.body())
@@ -222,18 +232,45 @@ pub fn run(queue: Queue) -> Result<(), Box<dyn std::error::Error>> {
         let mut draft = Draft::default();
         let mut last = String::new();
         let mut current = None;
+        let mut awaiting_reset = false;
         let mut message = String::new();
         while !closed.load(Ordering::Relaxed) {
             let mut changed = false;
             match events.recv_timeout(Duration::from_millis(270)) {
                 Ok(cmd) => {
                     changed = true;
+                    if matches!(&cmd, Command::Reset) {
+                        awaiting_reset = false;
+                    }
+                    let submitted = matches!(&cmd, Command::Submit { .. });
                     message = draft
                         .perform(&queue, cmd, target)
                         .unwrap_or_else(|e| e.to_string());
+                    if submitted && draft.sources.is_empty() {
+                        awaiting_reset = true;
+                    }
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
+            }
+            if draft.offer.is_none()
+                && draft.sources.is_empty()
+                && draft.destination.is_none()
+                && !awaiting_reset
+            {
+                match queue.next_offer() {
+                    Ok(Some(offer)) => {
+                        message.clear();
+                        draft = Draft {
+                            offer: Some(offer.id),
+                            sources: offer.sources,
+                            destination: offer.destination,
+                        };
+                        changed = true;
+                    }
+                    Ok(None) => {}
+                    Err(e) => message = e.to_string(),
+                }
             }
             let jobs = match queue.list() {
                 Ok(j) => j,
@@ -243,11 +280,14 @@ pub fn run(queue: Queue) -> Result<(), Box<dyn std::error::Error>> {
                 }
             };
             let _ = queue.publish_current(&jobs, &mut current);
+            let path_enabled = native_contracts::runtime::Catalog::current().is_ok_and(|c| {
+                c.enabled(ID) && c.resolve("native.path", Some("path.folder.open")).is_ok()
+            });
             let views=jobs.iter().filter(|j|!j.terminal()).chain(jobs.iter().rev().filter(|j|j.terminal()).take(100))
                 .map(|j|serde_json::json!({"id":j.id,"mode":j.spec.mode,"source":j.spec.sources.first(),"count":j.spec.sources.len(),"destination":j.spec.destination,
-                "sender":j.spec.sender,"progress":j.progress(),"current":j.current,"error":j.message,"created":j.created,"speed":j.speed,"files":j.files}))
+                "sender":j.spec.sender,"canMerge":j.can_merge,"review":j.review,"archived":j.archived,"progress":j.progress(),"current":j.current,"error":j.message,"created":j.created,"speed":j.speed,"files":j.files}))
                 .collect::<Vec<_>>();
-            let payload=serde_json::json!({"apps":views,"draft":draft,"limit":queue.limit(),"message":message}).to_string();
+            let payload=serde_json::json!({"apps":views,"path":path_enabled,"draft":draft,"limit":queue.limit(),"message":message}).to_string();
             if !changed && last == payload {
                 continue;
             }
@@ -298,6 +338,7 @@ use std::{
 #[serde(tag = "cmd", rename_all = "snake_case", deny_unknown_fields)]
 enum Command {
     Refresh,
+    InvalidDrop,
     Files,
     Folder,
     Paste,
@@ -325,6 +366,7 @@ enum Command {
 
 #[derive(Default, Serialize)]
 struct Draft {
+    offer: Option<String>,
     sources: Vec<PathBuf>,
     destination: Option<PathBuf>,
 }
@@ -332,6 +374,9 @@ impl Draft {
     fn perform(&mut self, q: &Queue, cmd: Command, target: usize) -> io::Result<String> {
         match cmd {
             Command::Refresh => {}
+            Command::InvalidDrop => {
+                return Err(io::Error::other("Не удалось добавить выделенные объекты"));
+            }
             Command::Reset => *self = Self::default(),
             Command::Clear => q.clear_history()?,
             Command::Compact { enabled } => unsafe {
@@ -341,6 +386,22 @@ impl Draft {
                 let folder = q.read(&id)?.spec.destination;
                 if !folder.is_dir() {
                     return Err(io::ErrorKind::NotFound.into());
+                }
+                use native_contracts::{
+                    Action,
+                    runtime::{Catalog, request},
+                };
+                if let Ok(c) = Catalog::current()
+                    && c.enabled(ID)
+                    && let Ok(req) = request(
+                        ID,
+                        Action::OpenFolder {
+                            folder: folder.to_string_lossy().into_owned(),
+                        },
+                    )
+                    && c.dispatch(&req).is_ok()
+                {
+                    return Ok(String::new());
                 }
                 let root = std::env::var_os("SystemRoot").ok_or(io::ErrorKind::NotFound)?;
                 let _child = std::process::Command::new(PathBuf::from(root).join("explorer.exe"))
@@ -394,7 +455,7 @@ impl Draft {
     }
 }
 
-fn clipboard_files() -> io::Result<Vec<PathBuf>> {
+pub(super) fn clipboard_files() -> io::Result<Vec<PathBuf>> {
     use std::{ffi::OsString, os::windows::ffi::OsStringExt};
     use windows_sys::Win32::{
         System::{

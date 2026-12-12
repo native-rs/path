@@ -11,7 +11,7 @@ jobs:
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
-      - run: cargo build --manifest-path fixture-flow/Cargo.toml --locked --bin Flow --config profile.dev.debug=0
+      - run: cargo build --manifest-path fixture-flow/Cargo.toml --locked --bin Flow --release --config profile.release.opt-level=1
       - name: Confirm the Path build before opening the installer
         env:
           GH_TOKEN: ${{ github.token }}
@@ -37,7 +37,7 @@ jobs:
           $flow = "$dir\Flow"
           $source = "$dir\Входящие"
           New-Item -ItemType Directory -Force $flow,$source
-          Copy-Item fixture-flow/target/debug/Flow.exe "$flow\Flow.exe"
+          Copy-Item fixture-flow/target/release/Flow.exe "$flow\Flow.exe"
           $register = Start-Process "$flow\Flow.exe" -ArgumentList '--native-register' -PassThru -Wait
           if ($register.ExitCode) { throw 'Flow registration failed' }
           $exe = (Get-ChildItem path-installer/*.exe)[0]
@@ -49,6 +49,7 @@ jobs:
           using System;
           using System.Runtime.InteropServices;
           public class DesktopProbe {
+              [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr hwnd,int x,int y,int w,int h,bool redraw);
               [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
               [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
               [DllImport("user32.dll")] public static extern void keybd_event(byte k,byte s,uint flags,UIntPtr info);
@@ -70,27 +71,59 @@ jobs:
             [void][DesktopProbe]::SetForegroundWindow($app.MainWindowHandle)
             Start-Sleep 4
           }
+          $flowRoot = "$env:LOCALAPPDATA\native\Flow"
+          New-Item -ItemType Directory -Force $flowRoot
+          Set-Content "$flowRoot\speed.json" '1' -Encoding ASCII
+          New-Item -ItemType Directory -Force "$source\Документы","$source\Фото","$source\Видео"
           $app=Start-Process "$path\Path.exe" -ArgumentList ('"{0}"' -f $source) -PassThru
           try {
             Wait-Window $app
             Add-Type -AssemblyName System.Windows.Forms
-            $file = "$dir\Смета.txt"
-            Set-Content $file 'Контрольные данные'
+            $file = "$dir\Материалы.bin"
+            [IO.File]::WriteAllBytes($file,[byte[]]::new(16777216))
             $paths=[System.Collections.Specialized.StringCollection]::new()
             [void]$paths.Add($file)
             [System.Windows.Forms.Clipboard]::SetFileDropList($paths)
             [DesktopProbe]::keybd_event(17,0,0,0)
             try { Send-CheckedKey $app 86 } finally { [DesktopProbe]::keybd_event(17,0,2,0) }
             $jobs = "$env:LOCALAPPDATA\native\Flow\jobs"
-            for($i=0;$i -lt 100;$i++){
+            for($i=0;$i -lt 240;$i++){
               $job=Get-ChildItem "$jobs\*.json" -ErrorAction SilentlyContinue | Get-Content -Raw | ConvertFrom-Json | Where-Object { $_.spec.sender -eq 'native.path' } | Select-Object -First 1
+              if (!$shot -and $job.state -eq 'running' -and $job.bytes -gt 6MB) {
+                $gui=Get-Process Flow | Where-Object Path -eq "$flow\Flow.exe" | Select-Object -First 1
+                $gui.Refresh()
+                if($gui.MainWindowHandle){
+                  Add-Type -AssemblyName System.Drawing
+                  $screen=[System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+                  $w=[Math]::Min(1500,$screen.Width)
+                  $h=[Math]::Min(860,$screen.Height)
+                  [void][DesktopProbe]::MoveWindow($app.MainWindowHandle,15,15,[Math]::Min(1060,$w-90),$h-80,$true)
+                  [void][DesktopProbe]::MoveWindow($gui.MainWindowHandle,$w-728,$h-556,704,524,$true)
+                  [void][DesktopProbe]::SetForegroundWindow($gui.MainWindowHandle)
+                  Start-Sleep 1
+                  $img=[System.Drawing.Bitmap]::new($w,$h)
+                  $g=[System.Drawing.Graphics]::FromImage($img)
+                  $g.CopyFromScreen(0,0,0,0,$img.Size)
+                  $img.Save("$pwd\flow-path.png",[System.Drawing.Imaging.ImageFormat]::Png)
+                  $g.Dispose()
+                  $img.Dispose()
+                  $shot=$true
+                }
+              }
               if ($job.state -eq 'done') {break}
               Start-Sleep -Milliseconds 250
             }
             if ($job.state -ne 'done') { $job|ConvertTo-Json; Get-ChildItem $source; throw 'No completed Flow job from Path' }
-            if ((Get-FileHash $file).Hash -ne (Get-FileHash "$source\Смета.txt").Hash){throw 'file mismatch'}
+            if ((Get-FileHash $file).Hash -ne (Get-FileHash "$source\Материалы.bin").Hash){throw 'file mismatch'}
             Write-Host "Path -> Flow: Ctrl+V, sender and SHA-256 verified"
           } finally {
             Get-Process Flow -ErrorAction SilentlyContinue | Where-Object Path -eq "$flow\Flow.exe" | ForEach-Object { [void]$_.CloseMainWindow() }
             if (!$app.HasExited) { [void]$app.CloseMainWindow() }
           }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: path-flow-windows
+          path: flow-path.png
+          if-no-files-found: error

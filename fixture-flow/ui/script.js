@@ -2,22 +2,22 @@
 const $=id=>document.getElementById(id);
 const send=(cmd,args={})=>window.ipc.postMessage(JSON.stringify({cmd,...args}));
 const dialog=$("dialog"),list=$("list");
-const stateNames={queued:"В очереди",running:"Выполняется",scanning:"Подсчёт файлов",verifying:"Проверка SHA-256",paused:"На паузе",done:"Готово",failed:"Ошибка",cancelled:"Отменено",confirm:"Нужно подтверждение",conflict:"Совпадение имён"};
+const stateNames={finishing:"Завершение",queued:"В очереди",running:"Выполняется",scanning:"Подсчёт файлов",verifying:"Проверка SHA-256",paused:"На паузе",done:"Готово",failed:"Ошибка",cancelled:"Отменено",confirm:"Нужно подтверждение",conflict:"Совпадение имён"};
 let model={apps:[],limit:0,draft:{sources:[]}},historyTab=false,small=false,submitting=false;
 const graphs=new Map();
 const fmt=(n,d=1)=>n.toLocaleString("ru-RU",{maximumFractionDigits:d});
 function bytes(n){
  let i=0;
- while(n>=1048576 && i===0){n/=1048576;i=2}
- if(n>=1024){n/=1024;i++}
- return fmt(n)+" "+["Б","КБ","МБ","ГБ"][i]
+ const units=["Б","КБ","МБ","ГБ","ТБ","ПБ"];
+ while(n>=1024&&i<units.length-1){n/=1024;i++}
+ return fmt(n)+" "+units[i]
 }
 function remaining(p,speed){
  if(!speed||p.bytes>=p.total)return "";
  const s=Math.ceil((p.total-p.bytes)/speed);
  return "Осталось "+(s<60?s+" с":s<3600?Math.ceil(s/60)+" мин":fmt(s/3600)+" ч")
 }
-const done=j=>["done","cancelled"].includes(j.progress.state);
+const done=j=>j.archived||["done","cancelled"].includes(j.progress.state);
 const busy=j=>["running","verifying","scanning"].includes(j.progress.state);
 const basename=p=>p.split(/[\\/]/).pop();
 function part(type,cls,text=""){
@@ -34,7 +34,7 @@ function graph(el,j){
  const values=history.map(x=>x.speed),max=Math.max(1,...values);
  const points=values.map((v,i)=>[600-(values.length-1-i)*10,64-56*v/max].join(",")).join(" ");
  el.querySelector("polyline").setAttribute("points",points);
- el.querySelector("polygon").setAttribute("points","0,64 "+points+" 600,64")
+ el.querySelector("polygon").setAttribute("points",(600-(values.length-1)*10)+",64 "+points+" 600,64")
 }
 function build(j){
  const row=part("article","");row.dataset.id=j.id;
@@ -43,7 +43,7 @@ function build(j){
 }
 function paint(row,j){
  const get=s=>row.querySelector(s),p=j.progress,state=p.state;
- const name=j.count>1?j.count+" объектов":basename(j.source);
+ const name=j.count>1?"Объектов · "+j.count:basename(j.source);
  get("h2").textContent=(j.mode==="move"?"Перенос · ":"Копирование · ")+name;
  get("h2").title=j.source;
  get(".state").textContent=stateNames[state]||state;
@@ -64,16 +64,21 @@ function paint(row,j){
  let summary=active?bytes(p.bytes)+" из "+bytes(p.total):"Объектов · "+j.count;
  if(done(j))summary=(state==="done"?"Выполнено · ":"Сохранено · ")+p.completed+" / "+j.count+(p.skipped?" · Пропущено "+p.skipped:"")+" · "+new Date(j.created).toLocaleTimeString("ru",{hour:"2-digit",minute:"2-digit"});
  else if(state==="conflict")summary=j.current;
- else if(j.sender!=="native.flow")summary+=" · "+j.sender.slice(7);
+ else if(j.sender!=="native.flow")summary+=" · "+(j.sender==="native.srez"?"Срез":j.sender.charAt(7).toUpperCase()+j.sender.slice(8));
  get("small").textContent=summary;get("small").title=j.current;
  const buttons=get(".actions");
- const key=busy(j)?"running":state;
+ const key=(busy(j)?"running":state)+":"+!!j.canMerge+":"+!!model.path+":"+!!j.archived;
+ if(state==="conflict"&&j.canMerge)get(".message").textContent="Можно объединить папки. При совпадении имён сохранятся оба файла.";
  if(buttons.dataset.state===key)return;
  buttons.dataset.state=key;buttons.replaceChildren();
  const command=(name,act,primary=false)=>action(buttons,name,()=>send("update",{id:j.id,action:act}),primary);
- if(done(j)){action(buttons,"Открыть папку",()=>send("open",{id:j.id}));return}
+ const open=()=>action(buttons,model.path?"Открыть в Path":"Открыть папку",()=>send("open",{id:j.id}));
+ if(done(j)){open();return}
+ if(state==="finishing")return;
+ if(j.review){open();command("В историю","archive");return}
+ if(model.path&&busy(j))open();
  if(busy(j)||state==="queued")command("Пауза","pause");
- if(state==="conflict"){command("Пропустить","skip");command("Сохранить оба","keep",true)}
+ if(state==="conflict"){command("Пропустить","skip");command("Сохранить оба","keep",!j.canMerge);if(j.canMerge)command("Объединить","merge",true)}
  if(["confirm","paused","failed"].includes(state))command(state==="confirm"?"Переместить":state==="failed"?"Повторить":"Продолжить","resume",true);
  command("Отменить","cancel")
 }
@@ -87,7 +92,7 @@ function draw(){
  $("limit").parentElement.hidden=historyTab;
  $("blank").hidden=jobs.length>0;
  $("emptyTitle").textContent=historyTab?"История пуста":small?"Очередь пуста":"Что передать?";
- $("hint").textContent=historyTab?"Завершённые операции появятся здесь.":"Добавь файлы и папки или вставь их из буфера обмена.";
+ $("hint").textContent=historyTab?"Завершённые операции появятся здесь.":"Перетащи файлы сюда или вставь их из буфера обмена.";
  $("start").hidden=historyTab;
  const keep=new Set(jobs.map(x=>x.id));
  for(const row of Array.from(list.children))if(!keep.has(row.dataset.id))row.remove();
@@ -103,10 +108,17 @@ function draw(){
  $("destination").textContent=d.destination||"Выбери папку назначения";
  $("submit").disabled=submitting||!d.sources.length||!d.destination;
  $("submit").textContent=$("mode").value==="move"?"Переместить":"Копировать";
- $("warning").textContent=model.message||($("mode").value==="move"?"Перенос доступен в пределах одного диска.":"");
+ $("warning").textContent=model.message||($("mode").value==="move"?"Между дисками Flow проверит копию перед удалением исходника.":"");
 }
 window.render=payload=>{
+ const incoming=payload.draft.offer&&payload.draft.offer!==model.draft.offer;
  model=payload;
+ if(incoming){
+  if(small)$("mini").click();
+  $("mode").value="copy";$("policy").value="ask";
+  historyTab=false;
+  if(!dialog.open)dialog.showModal();
+ }
  if(submitting && payload.message){
   submitting=false;
   if(!payload.draft.sources.length){dialog.close();historyTab=false}
