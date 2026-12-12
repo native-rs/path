@@ -3,13 +3,43 @@ name: Windows
 on:
   push:
     branches: [main]
+    paths-ignore: ['preview/**', '.github/workflows/lightweight.yml', '**.md']
   pull_request:
+    paths-ignore: ['preview/**', '.github/workflows/lightweight.yml', '**.md']
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
+  update-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test release selection, download integrity and mixed Path feeds
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Exercise the portable update parser without linking a second copy of GPUI.
+          suite=$(mktemp -d)
+          mkdir "$suite/src"
+          cp Cargo.lock "$suite/"
+          cp crates/rf-app/src/installer/preview_release.rs "$suite/src/"
+          echo 'mod preview_release;' > "$suite/src/lib.rs"
+          cat > "$suite/Cargo.toml" <<'TOML'
+          [package]
+          name = "preview-feed-tests"
+          version = "0.0.0"
+          edition = "2024"
+          [dependencies]
+          serde = { version = "1", features = ["derive"] }
+          serde_json = "1"
+          sha2 = "0.10"
+          TOML
+          cargo test --manifest-path "$suite/Cargo.toml" --lib
+
   build:
     runs-on: windows-latest
     env:
@@ -46,7 +76,7 @@ jobs:
           if-no-files-found: error
 
   preview:
-    needs: build
+    needs: [build, update-tests]
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
@@ -81,7 +111,9 @@ jobs:
             echo "Version already published. Existing assets kept."
             exit 0
           fi
-          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          # Another version can reach main while the Windows build is still running.
+          relation=$(gh api "repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...main" --jq .status)
+          [[ "$relation" == "ahead" || "$relation" == "identical" ]]
           if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" >/dev/null 2>&1; then
             test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)" = "$GITHUB_SHA"
           fi
