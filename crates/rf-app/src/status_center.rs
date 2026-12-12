@@ -2,6 +2,11 @@
 //! Work runs on its own thread; progress is throttled before it reaches the UI.
 
 use crate::t;
+mod arriving;
+use arriving::Arriving;
+pub(crate) use arriving::arriving_names_in;
+pub use arriving::still_arriving;
+
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -984,51 +989,7 @@ fn paste_virtual_as(cx: &mut App, dest: std::path::PathBuf, clash: rf_win::vfile
     );
 }
 
-/// `record = false` for undo/redo replays (they must not land on the undo stack again).
-/// The folders copies and moves are writing into right now, with when each began (see [`still_arriving`]) and the names of the
-/// items they bring (see [`arriving_names_in`]).
-#[allow(clippy::type_complexity)]
-static ARRIVING: std::sync::Mutex<Vec<(u64, std::path::PathBuf, std::time::SystemTime, Vec<String>)>> = std::sync::Mutex::new(Vec::new());
-static ARRIVING_NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-
-/// Holds a destination in [`ARRIVING`] for as long as its transfer runs.
-struct Arriving(u64);
-impl Arriving {
-    /// Holds `dest` for a transfer of `sources`: the items named as they are arrive in `dest`.
-    fn bringing(dest: &std::path::Path, sources: &[std::path::PathBuf]) -> Self {
-        let id = ARRIVING_NEXT.fetch_add(1, Ordering::Relaxed);
-        let names = sources.iter().filter_map(|s| s.file_name().map(|n| n.to_string_lossy().into_owned())).collect();
-        ARRIVING.lock().unwrap().push((id, dest.to_path_buf(), std::time::SystemTime::now(), names));
-        Arriving(id)
-    }
-}
-impl Drop for Arriving {
-    fn drop(&mut self) {
-        ARRIVING.lock().unwrap().retain(|(id, _, _, _)| *id != self.0);
-    }
-}
-
-/// The names of the items copies and moves are writing into `dir` right now (a folder copied in is listed while its files still
-/// arrive): the list marks them (Discord, 2026-12-01: "mark a folder that's still being copied into"). Empty, without a lock held
-/// long, when nothing is being written there.
-pub fn arriving_names_in(dir: &std::path::Path) -> Vec<String> {
-    ARRIVING.lock().unwrap().iter().filter(|(_, d, _, _)| d.as_path() == dir).flat_map(|(_, _, _, n)| n.iter().cloned()).collect()
-}
-
-/// Whether `item` is still being written by a copy or move that runs now: it sits directly in that transfer's destination and was
-/// made after the transfer began. Renaming it then would leave the transfer writing under the old name, which it makes again
-/// (issue 297: "x - Copy" came back with the files going on into it).
-pub fn still_arriving(item: &std::path::Path) -> bool {
-    let Some(parent) = item.parent() else { return false };
-    let jobs: Vec<std::time::SystemTime> = ARRIVING.lock().unwrap().iter().filter(|(_, d, _, _)| d.as_path() == parent).map(|(_, _, t, _)| *t).collect();
-    if jobs.is_empty() {
-        return false;
-    }
-    // (a second of slack: the file system keeps the creation time coarser than the clock)
-    let made = std::fs::metadata(item).and_then(|m| m.created()).ok();
-    made.is_some_and(|m| jobs.iter().any(|t| m + std::time::Duration::from_secs(1) >= *t))
-}
-
+/// Undo and redo replays skip recording another entry in the undo stack.
 pub fn transfer_ex(cx: &mut App, kind: Transfer, sources: Vec<std::path::PathBuf>, dest: std::path::PathBuf, record: bool) {
     transfer_inner(cx, kind, sources, dest, record, None);
 }

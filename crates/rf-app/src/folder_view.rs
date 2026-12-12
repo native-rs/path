@@ -8070,7 +8070,7 @@ impl FolderView {
                         .when(dim, |d| d.opacity(0.6))
                         .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, _| this.name_hit = true))
                         .child(name.clone());
-                    if arriving.iter().any(|n| n.eq_ignore_ascii_case(&e.name)) {
+                    if arriving.contains(&e.name) {
                         // still being written into: an arrow that breathes beside the name, until the transfer is over
                         h_flex()
                             .min_w_0()
