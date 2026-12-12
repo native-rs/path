@@ -54,12 +54,12 @@ const SCAN: usize = 20_000;
 const KINDS: usize = 48;
 
 pub(super) const AUTO_NAME_MIN: f32 = 180.;
-pub(super) const SCROLLABLE_MIN: f32 = 60.;
+pub(super) const METADATA_RESERVE_MAX: f32 = 240.;
 
 /// Keeps the fixed Name column within the pane so the metadata viewport and its scrollbar have room.
-pub(super) fn fit_name(preferred: Option<f32>, room: f32, metadata: f32) -> Option<f32> {
+pub(super) fn fit_name(preferred: Option<f32>, room: f32, first_metadata_width: f32) -> Option<f32> {
     let request = preferred.unwrap_or(AUTO_NAME_MIN);
-    let reserved = metadata.min(SCROLLABLE_MIN).min(room * 0.25);
+    let reserved = first_metadata_width.min(METADATA_RESERVE_MAX).min((room - AUTO_NAME_MIN).max(room * 0.25));
     let drawn = request.min(room - reserved);
     (preferred.is_some() || drawn < request).then_some(drawn)
 }
@@ -265,9 +265,11 @@ mod tests {
     #[test]
     fn a_wide_name_leaves_room_to_scroll_to_other_columns() {
         let preference = Some(950.);
-        assert_eq!(fit_name(preference, 430., 270.), Some(370.));
+        assert_eq!(fit_name(preference, 430., 104.), Some(326.));
+        assert_eq!(fit_name(preference, 430., 3000.), Some(190.));
+        assert_eq!(fit_name(preference, 430., 168.), Some(262.));
         assert_eq!(fit_name(preference, 240., 270.), Some(180.));
-        assert_eq!(fit_name(preference, 1100., 270.), preference);
+        assert_eq!(fit_name(preference, 1100., 104.), preference);
     }
 
     #[test]
