@@ -1,3 +1,4 @@
+mod flow_link;
 mod input;
 mod selection;
 mod view;
@@ -24,8 +25,30 @@ use windows::{
 actions!(
     path,
     [
-        Back, Forward, Up, Refresh, NewTab, CloseTab, EditPath, Find, Open, Previous, Next, Escape,
-        Rename, NewFolder, SelectAll, Copy, Cut, Paste, Recycle, Properties, CopyPath
+        Back,
+        Forward,
+        Up,
+        Refresh,
+        NewTab,
+        CloseTab,
+        EditPath,
+        Find,
+        Open,
+        Previous,
+        Next,
+        Escape,
+        Rename,
+        NewFolder,
+        SelectAll,
+        Copy,
+        Cut,
+        Paste,
+        Recycle,
+        Properties,
+        CopyPath,
+        QuickPreview,
+        SearchFolder,
+        AnalyzeFolder
     ]
 );
 
@@ -41,6 +64,9 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-w", CloseTab, Some("Path")),
         KeyBinding::new("ctrl-l", EditPath, Some("Path")),
         KeyBinding::new("ctrl-f", Find, Some("Path")),
+        KeyBinding::new("space", QuickPreview, Some("PathRows")),
+        KeyBinding::new("ctrl-shift-f", SearchFolder, Some("Path")),
+        KeyBinding::new("ctrl-shift-d", AnalyzeFolder, Some("Path")),
         KeyBinding::new("enter", Open, Some("PathRows")),
         KeyBinding::new("up", Previous, Some("PathRows")),
         KeyBinding::new("down", Next, Some("PathRows")),
@@ -94,6 +120,7 @@ struct Preferences {
     mica: bool,
     preview_on: bool,
     show_hidden: bool,
+    use_flow: bool,
     density: Density,
 }
 
@@ -117,6 +144,7 @@ impl Default for Preferences {
             mica: true,
             preview_on: true,
             show_hidden: false,
+            use_flow: true,
             density: Density::default(),
         }
     }
@@ -136,6 +164,9 @@ pub struct PathWindow {
     selection: Selection,
     density: Density,
     busy: bool,
+    use_flow: bool,
+    flow_events: std::sync::mpsc::Sender<flow_link::Event>,
+    flow_badge: Option<flow_link::Badge>,
     filter: Filter,
     listing: Option<Arc<AtomicBool>>,
     loading: bool,
@@ -256,6 +287,7 @@ impl PathWindow {
                 cx.notify();
             }),
         ];
+        let (flow_events, flow_updates) = flow_link::observe(defaults.use_flow);
         let mut this = Self {
             tabs: vec![Tab::new(
                 initial
@@ -269,6 +301,9 @@ impl PathWindow {
             selection: Selection::default(),
             density: defaults.density,
             busy: false,
+            use_flow: defaults.use_flow,
+            flow_events,
+            flow_badge: None,
             filter: Filter {
                 show_hidden: defaults.show_hidden,
                 ..Filter::default()
@@ -300,6 +335,35 @@ impl PathWindow {
         };
         this.reload(window, cx);
         this.refresh_drives(cx);
+        cx.spawn_in(window, async move |entity, cx| {
+            while let Ok(update) = flow_updates.recv().await {
+                if entity
+                    .update_in(cx, |this, window, cx| {
+                        if !this.use_flow {
+                            return;
+                        }
+                        this.flow_badge = update.badge;
+                        if let Some((_, _, message)) = update
+                            .completed
+                            .iter()
+                            .rev()
+                            .find(|(from, to, _)| this.path() == from || this.path() == to)
+                        {
+                            this.reload(window, cx);
+                            this.status = Some((*message).into());
+                        }
+                        if !update.completed.is_empty() {
+                            this.refresh_drives(cx);
+                        }
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
         cx.spawn_in(window, async move |this, cx| {
             while let Ok(path) = incoming.recv().await {
                 if this
@@ -563,7 +627,7 @@ impl PathWindow {
         if entry.is_dir() {
             self.go(path, window, cx);
         } else {
-            let task = cx.background_spawn(async move { shell_open(&path) });
+            let task = cx.background_spawn(async move { open_with_native(&path) });
             cx.spawn(async move |entity, cx| {
                 if !task.await {
                     let _ = entity.update(cx, |this, cx| {
@@ -675,23 +739,51 @@ impl PathWindow {
         let owner = file_ops::window_id(window);
         let (send, receive) = async_channel::bounded(1);
         let target = destination.clone();
+        let use_flow = self.use_flow;
         std::thread::spawn(move || {
-            let _ = send.send_blocking(file_ops::run(owner, operation, &paths, &target));
+            let result = match submit_to_flow(use_flow, operation, &paths, &target) {
+                Ok(Some(id)) => Ok(TransferResult::Queued(id)),
+                Ok(None) => {
+                    file_ops::run(owner, operation, &paths, &target).map(TransferResult::Local)
+                }
+                Err(message) => Err(message),
+            };
+            let _ = send.send_blocking(result);
         });
         cx.spawn_in(window, async move |entity, cx| {
             let result = receive
                 .recv()
                 .await
                 .unwrap_or_else(|_| Err("Операция прервана".into()));
+            if let Ok(TransferResult::Queued(id)) = &result {
+                let _ = entity.update_in(cx, |this, _, cx| {
+                    this.busy = false;
+                    this.status = None;
+                    if this
+                        .flow_events
+                        .send(flow_link::Event::Track {
+                            id: id.clone(),
+                            origin,
+                            destination,
+                        })
+                        .is_err()
+                    {
+                        this.status = Some("Задание принято. Проверьте очередь Flow".into());
+                    }
+                    cx.notify();
+                });
+                return;
+            }
             let _ = entity.update_in(cx, |this, window, cx| {
                 this.busy = false;
                 if this.path() == destination || this.path() == origin {
                     this.reload(window, cx);
                 }
                 this.status = Some(match result {
-                    Ok(true) => "Операция завершена".into(),
-                    Ok(false) => "Операция отменена".into(),
-                    Err(error) => format!("Операция не выполнена ({error})"),
+                    Ok(TransferResult::Local(true)) => "Операция завершена".into(),
+                    Ok(TransferResult::Local(false)) => "Операция отменена".into(),
+                    Ok(TransferResult::Queued(_)) => unreachable!(),
+                    Err(error) => error,
                 });
                 this.refresh_drives(cx);
                 cx.notify();
@@ -836,6 +928,83 @@ impl PathWindow {
         cx.notify();
     }
 
+    fn tool(
+        &mut self,
+        id: &'static str,
+        intent: native_contracts::manifest::Intent,
+        cx: &mut Context<Self>,
+    ) {
+        use native_contracts::{
+            Action, AppId,
+            runtime::{Catalog, request},
+        };
+        let preview = intent == native_contracts::manifest::Intent::Preview;
+        let path = if preview {
+            let Some(item) = self.selected_entry().filter(|e| !e.is_dir()) else {
+                self.status = Some("Выбери файл для просмотра".into());
+                cx.notify();
+                return;
+            };
+            self.path().join(&item.name)
+        } else {
+            self.path().to_owned()
+        };
+        let task = cx.background_spawn(async move {
+            let catalog = Catalog::current()?;
+            let path = path
+                .to_str()
+                .ok_or(std::io::ErrorKind::InvalidInput)?
+                .to_owned();
+            let req = request(
+                "native.path",
+                Action::OpenWith {
+                    app: AppId::parse(id).unwrap(),
+                    intent,
+                    path,
+                },
+            )?;
+            catalog.dispatch(&req).map(|_| ())
+        });
+        cx.spawn(async move |entity, cx| {
+            if task.await.is_err() {
+                let _ = entity.update(cx, |this, cx| {
+                    if preview {
+                        this.preview_on = true;
+                        this.update_preview(cx);
+                        this.status =
+                            Some("Peek недоступен. Включена панель просмотра Path".into());
+                    } else {
+                        this.status = Some(
+                            if id == "native.find" {
+                                "Find недоступен. Ctrl F открывает фильтр в текущей папке."
+                            } else {
+                                "Disk недоступен. Проверь установку и связь в Hub."
+                            }
+                            .into(),
+                        );
+                    }
+                    cx.notify()
+                });
+            }
+        })
+        .detach()
+    }
+
+    fn open_flow(&mut self, cx: &mut Context<Self>) {
+        let task = cx.background_spawn(async { flow_link::open() });
+        cx.spawn(async move |entity, cx| {
+            if task.await.is_err() {
+                let _ = entity.update(cx, |this, cx| {
+                    this.flow_badge = None;
+                    this.status =
+                        Some("Не удалось открыть Flow. Проверьте установку и связь.".into());
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
     fn toggle_material(&mut self, window: &mut Window) {
         self.mica = !self.mica;
         apply_window_material(window, self.theme, self.mica);
@@ -849,6 +1018,7 @@ impl PathWindow {
             mica: self.mica,
             preview_on: self.preview_on,
             show_hidden: self.filter.show_hidden,
+            use_flow: self.use_flow,
             density: self.density,
         };
         if writer.send.try_send(data).is_err() {
@@ -909,6 +1079,12 @@ fn apply_window_material(window: &mut Window, theme: NativeTheme, mica: bool) {
 }
 
 fn window_scheme(window: &Window) -> ColorScheme {
+    use native_contracts::core::{Theme, preferences};
+    match preferences("native.path").theme {
+        Theme::Dark => return ColorScheme::Dark,
+        Theme::Light => return ColorScheme::Light,
+        Theme::System => {}
+    }
     match window.appearance() {
         WindowAppearance::Dark | WindowAppearance::VibrantDark => ColorScheme::Dark,
         WindowAppearance::Light | WindowAppearance::VibrantLight => ColorScheme::Light,
@@ -955,6 +1131,31 @@ fn valid_file_name(value: &str) -> bool {
         )
 }
 
+fn open_with_native(path: &Path) -> bool {
+    if path.to_str().is_some_and(native_contracts::archive_name)
+        && open_archive(path).is_ok()
+    {
+        return true;
+    }
+    shell_open(path)
+}
+fn open_archive(path: &Path) -> std::io::Result<()> {
+    use native_contracts::{
+        Action,
+        runtime::{Catalog, request},
+    };
+    let catalog = Catalog::current()?;
+    if !catalog.enabled("native.path") {
+        return Err(std::io::ErrorKind::PermissionDenied.into());
+    }
+    let archive = path
+        .to_str()
+        .ok_or(std::io::ErrorKind::InvalidInput)?
+        .to_string();
+    let req = request("native.path", Action::OpenArchive { archive })?;
+    let _process = catalog.dispatch(&req)?;
+    Ok(())
+}
 fn shell_open(path: &Path) -> bool {
     let name = wide(path);
     unsafe {
@@ -981,4 +1182,79 @@ fn title(path: &Path) -> String {
         .unwrap_or(path.as_os_str())
         .to_string_lossy()
         .into_owned()
+}
+
+enum TransferResult {
+    Local(bool),
+    Queued(String),
+}
+
+/// Only fall back before submission. A lost acknowledgement must not cause a second copy.
+fn submit_to_flow(
+    use_flow: bool,
+    operation: file_ops::Operation,
+    paths: &[PathBuf],
+    target: &Path,
+) -> Result<Option<String>, String> {
+    use native_contracts::{
+        Action, ConflictPolicy, Status, TransferMode, flow,
+        runtime::{Catalog, request},
+    };
+    if !use_flow {
+        return Ok(None);
+    }
+    let mode = match operation {
+        file_ops::Operation::Copy => TransferMode::Copy,
+        file_ops::Operation::Move => TransferMode::Move,
+        file_ops::Operation::Recycle => return Ok(None),
+    };
+    let Ok(catalog) = Catalog::current() else {
+        return Ok(None);
+    };
+    if !flow_link::available(&catalog) {
+        return Ok(None);
+    }
+    let Some(sources) = paths
+        .iter()
+        .map(|p| p.to_str().map(str::to_owned))
+        .collect::<Option<Vec<_>>>()
+    else {
+        return Ok(None);
+    };
+    let Some(dest) = target.to_str() else {
+        return Ok(None);
+    };
+    let id = request("native.path", Action::Hello {})
+        .map_err(|e| e.to_string())?
+        .request_id;
+    let Ok(req) = request(
+        "native.path",
+        Action::TransferSubmit {
+            operation_id: id.clone(),
+            mode,
+            sources,
+            destination: dest.to_owned(),
+            conflict: ConflictPolicy::Ask,
+        },
+    ) else {
+        return Ok(None);
+    };
+    if native_contracts::encode_frame(&req).is_err() {
+        return Ok(None);
+    }
+    match flow::call(&catalog, &req) {
+        Ok(r) if r.status == Status::Accepted => Ok(Some(id)),
+        // An explicit refusal or an absent binary cannot have queued this job.
+        Ok(r) if matches!(r.status, Status::Denied | Status::Unsupported) => Ok(None),
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
+            ) =>
+        {
+            Ok(None)
+        }
+        Ok(_) => Err("Flow не принял задание. Проверьте очередь".into()),
+        Err(_) => Err("Нет подтверждения от Flow. Проверьте очередь перед повтором".into()),
+    }
 }

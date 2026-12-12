@@ -1,11 +1,15 @@
 //! Versioned local service contracts.
 
+pub mod core;
+pub mod flow;
+pub mod manifest;
+pub mod runtime;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::io::{self, Read};
 
 pub const MAX_FRAME: usize = 256 * 1024;
-pub const PROTOCOL: Version = Version { major: 1, minor: 0 };
+pub const PROTOCOL: Version = Version { major: 1, minor: 2 };
 
 #[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize)]
 #[serde(transparent)]
@@ -102,6 +106,32 @@ pub enum ConflictPolicy {
 pub enum Action {
     #[serde(rename = "bridge.hello")]
     Hello {},
+    #[serde(rename = "flow.transfer.cancel")]
+    TransferCancel { operation_id: String },
+    #[serde(rename = "shift.open")]
+    ShiftOpen {},
+    #[serde(rename = "ctrl.open")]
+    CtrlOpen {},
+    #[serde(rename = "run.open")]
+    RunOpen {},
+    #[serde(rename = "hub.open")]
+    HubOpen {},
+    #[serde(rename = "srez.settings.open")]
+    CaptureSettings {},
+    #[serde(rename = "clip.history.open")]
+    ClipOpen {},
+    #[serde(rename = "bridge.launch")]
+    Launch { app: AppId },
+    #[serde(rename = "bridge.providers")]
+    Providers { intent: manifest::Intent },
+    #[serde(rename = "bridge.open_with")]
+    OpenWith {
+        app: AppId,
+        intent: manifest::Intent,
+        path: String,
+    },
+    #[serde(rename = "bridge.catalog")]
+    Catalog {},
     #[serde(rename = "app.activate")]
     Activate {},
     #[serde(rename = "app.update_readiness")]
@@ -112,6 +142,8 @@ pub enum Action {
     ClipPause { paused: bool },
     #[serde(rename = "path.folder.open")]
     OpenFolder { folder: String },
+    #[serde(rename = "pack.archive.open")]
+    OpenArchive { archive: String },
     #[serde(rename = "flow.transfer.submit")]
     TransferSubmit {
         operation_id: String,
@@ -189,11 +221,23 @@ impl Request {
         if !matches!(
             wire.action.as_str(),
             "bridge.hello"
+                | "flow.transfer.cancel"
+                | "shift.open"
+                | "ctrl.open"
+                | "run.open"
+                | "hub.open"
+                | "srez.settings.open"
+                | "clip.history.open"
+                | "bridge.launch"
+                | "bridge.catalog"
+                | "bridge.providers"
+                | "bridge.open_with"
                 | "app.activate"
                 | "app.update_readiness"
                 | "srez.capture.open"
                 | "clip.history.pause"
                 | "path.folder.open"
+                | "pack.archive.open"
                 | "flow.transfer.submit"
                 | "flow.transfer.get_status"
         ) {
@@ -220,7 +264,13 @@ impl Request {
             return Err(Error::RequestId);
         }
         match &self.action {
+            Action::OpenWith { path, .. } if !file_path(path) => Err(Error::Arguments),
             Action::OpenFolder { folder } if !file_path(folder) => Err(Error::Arguments),
+            Action::OpenArchive { archive }
+                if !file_path(archive) || !archive_name(archive) =>
+            {
+                Err(Error::Arguments)
+            }
             Action::TransferSubmit {
                 operation_id,
                 sources,
@@ -233,7 +283,9 @@ impl Request {
             {
                 Err(Error::Arguments)
             }
-            Action::TransferStatus { operation_id } if !is_id(operation_id) => {
+            Action::TransferCancel { operation_id } | Action::TransferStatus { operation_id }
+                if !is_id(operation_id) =>
+            {
                 Err(Error::Arguments)
             }
             _ => Ok(()),
@@ -241,7 +293,8 @@ impl Request {
     }
 }
 
-pub fn encode_frame(request: &Request) -> Result<Vec<u8>, Error> {
+/// JSON only. Use with transports such as Bridge that supply their own length header.
+pub fn encode_payload(request: &Request) -> Result<Vec<u8>, Error> {
     request.validate()?;
     let action = serde_json::to_value(&request.action)?;
     let payload = serde_json::to_vec(&serde_json::json!({
@@ -255,6 +308,12 @@ pub fn encode_frame(request: &Request) -> Result<Vec<u8>, Error> {
     if payload.len() > MAX_FRAME {
         return Err(Error::FrameSize);
     }
+    Ok(payload)
+}
+
+/// A complete stream frame, including the little-endian length exactly once.
+pub fn encode_frame(request: &Request) -> Result<Vec<u8>, Error> {
+    let payload = encode_payload(request)?;
     let mut frame = Vec::with_capacity(4 + payload.len());
     frame.extend((payload.len() as u32).to_le_bytes());
     frame.extend(payload);
@@ -273,6 +332,33 @@ pub fn read_frame(stream: &mut impl Read) -> Result<Request, Error> {
     Request::decode(&payload)
 }
 
+impl<T: Serialize> Response<T> {
+    /// JSON payload for Bridge. Correlation is mandatory even for error responses.
+    pub fn encode_payload(&self) -> Result<Vec<u8>, Error> {
+        if !is_id(&self.request_id) {
+            return Err(Error::RequestId);
+        }
+        let bytes = serde_json::to_vec(self)?;
+        if bytes.len() > MAX_FRAME {
+            return Err(Error::FrameSize);
+        }
+        Ok(bytes)
+    }
+}
+
+impl<T: serde::de::DeserializeOwned> Response<T> {
+    pub fn decode(bytes: &[u8], request: &Request) -> Result<Self, Error> {
+        if bytes.is_empty() || bytes.len() > MAX_FRAME {
+            return Err(Error::FrameSize);
+        }
+        let response: Self = serde_json::from_slice(bytes)?;
+        if !is_id(&response.request_id) || response.request_id != request.request_id {
+            return Err(Error::RequestId);
+        }
+        Ok(response)
+    }
+}
+
 fn is_id(value: &str) -> bool {
     value.len() == 36
         && value.bytes().enumerate().all(|(i, b)| {
@@ -282,6 +368,15 @@ fn is_id(value: &str) -> bool {
                 b.is_ascii_hexdigit()
             }
         })
+}
+
+/// Supported names for Pack handoff. A gzip stream alone is not a TAR archive.
+pub fn archive_name(path: &str) -> bool {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or_default();
+    [".zip", ".tar", ".tar.gz", ".tgz", ".7z", ".rar"].iter().any(|suffix| {
+        name.len() > suffix.len()
+            && name.get(name.len() - suffix.len()..).is_some_and(|s| s.eq_ignore_ascii_case(suffix))
+    })
 }
 
 fn file_path(path: &str) -> bool {

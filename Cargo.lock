@@ -2859,6 +2859,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "native-contracts"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "native-fs"
 version = "0.1.0"
 dependencies = [
@@ -3446,7 +3455,7 @@ checksum = "2ee67f1008b1ba2321834326597b8e186293b049a023cdef258527550b9935b4"
 
 [[package]]
 name = "path-app"
-version = "0.3.0"
+version = "0.3.5"
 dependencies = [
  "async-channel",
  "chrono",
@@ -3457,6 +3466,7 @@ dependencies = [
  "image",
  "native-bridge",
  "native-config",
+ "native-contracts",
  "native-fs",
  "native-ui",
  "raw-window-handle",
