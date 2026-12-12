@@ -1,0 +1,103 @@
+name: Lightweight Path and file tools
+on:
+  push:
+    branches: [main, 'feature/**']
+    paths: ['preview/**', '.github/workflows/lightweight.yml']
+  pull_request:
+    paths: ['preview/**', '.github/workflows/lightweight.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: preview
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: cargo test --workspace --locked
+      - run: cargo build --profile fast --locked -p path-app --bins
+      - name: Package Path, Peek, Find and Disk
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $nsis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
+          if (!(Test-Path $nsis)) {
+            choco install nsis -y --no-progress
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          $version = (cargo metadata --locked --format-version 1 --no-deps | ConvertFrom-Json).packages[0].version
+          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid Path version' }
+          New-Item dist/packages -ItemType Directory -Force | Out-Null
+          $pathScript = (Get-Content installer/Preview.nsi -Raw -Encoding utf8).Replace('..\target\x86_64-pc-windows-gnu\fast\Path.exe','..\target\fast\Path.exe')
+          $pathScript | Set-Content installer/Preview.nsi -Encoding utf8BOM
+          & $nsis /V2 "/DPREVIEW_VERSION=$version" installer/Preview.nsi
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $pathInstaller = Get-Item "dist/Path-Preview-Setup-$version-x64.exe"
+          Move-Item $pathInstaller.FullName dist/packages
+          foreach ($app in 'Peek','Find','Disk') {
+            $id = $app.ToLowerInvariant()
+            $manifest = Get-Content "assets/$id.json" -Raw | ConvertFrom-Json
+            if ($manifest.id -ne "native.$id" -or $manifest.version -notmatch '^\d+\.\d+\.\d+$') { throw "Invalid manifest for $app" }
+            $stage = New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/$app"
+            Copy-Item "target/fast/$app.exe" "$stage/$id.exe"
+            Copy-Item "assets/$id.json" "$stage/native.json"
+            Copy-Item "assets/$id.ico" "$stage/app.ico"
+            Copy-Item licenses/gpui-apache.txt,licenses/rustyfiles.txt,THIRD_PARTY_NOTICES.md $stage.FullName
+            & $nsis /V2 "/DAPP=$app" "/DVER=$($manifest.version)" "/DEXE=$id.exe" "/DEXT=$id" "/DSRC=$stage" "/DSUMMARY=$($manifest.help)" scripts/client-preview.nsi
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          $setups = @(Get-ChildItem dist/packages -Filter '*.exe')
+          if ($setups.Count -ne 4) { throw 'Expected four installers' }
+          foreach ($setup in $setups) {
+            $hash = (Get-FileHash $setup.FullName).Hash.ToLowerInvariant()
+            "$hash  $($setup.Name)" | Set-Content "$($setup.FullName).sha256" -Encoding ascii
+          }
+      - uses: actions/upload-artifact@v5
+        with:
+          name: lightweight
+          path: preview/dist/packages/
+          if-no-files-found: error
+  publish:
+    needs: build
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    concurrency: lightweight-release
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v6
+        with:
+          name: lightweight
+          path: installers
+      - name: Publish only new lightweight versions
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("preview/Cargo.toml","rb"))["workspace"]["package"]["version"])')
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          tag="light-v$version"
+          if [[ "$version" == 0.3.5 ]]; then tag="v0.3.5"; fi
+          cd installers
+          sha256sum --check *.sha256
+          if gh release view "$tag" --json isDraft,isPrerelease,assets > "$RUNNER_TEMP/existing.json"; then
+            jq -e '.isPrerelease and (.isDraft | not) and (.assets | length >= 8)' "$RUNNER_TEMP/existing.json"
+            exit 0
+          fi
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" >/dev/null 2>&1; then
+            test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)" = "$GITHUB_SHA"
+          fi
+          gh release create "$tag" *.exe *.sha256 --target "$GITHUB_SHA" --prerelease --latest=false \
+            --title "Path $version Preview · Peek, Find, Disk" \
+            --notes "Лёгкая версия Path для Windows 11 x64. У каждого инструмента отдельный установщик и файл SHA-256."
