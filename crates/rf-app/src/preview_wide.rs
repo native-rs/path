@@ -38,7 +38,7 @@ impl Preview {
         } else {
             VisualKind::Picture
         };
-        let hash_el = self.wide_hash(&path, &e, &p, cx);
+        let hash_el = self.measure_action(&path, &e, &p, cx);
         let mut inner = pp::inner(size.0, size.1, kind);
         if hash_el.is_none() {
             // nothing for the actions column: its room goes to the properties
@@ -204,28 +204,5 @@ impl Preview {
             .children(block)
             .children(actions)
             .into_any_element()
-    }
-
-    /// The hash action of the pane: a button that opens the file's hashes in Properties. Folders have none.
-    fn wide_hash(&mut self, path: &Path, e: &Entry, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if e.is_dir() {
-            return None;
-        }
-        let size = e.size;
-        let path2 = path.to_path_buf();
-        Some(
-            div()
-                .id("hash-btn")
-                .px_3()
-                .py_1p5()
-                .rounded(theme::RADIUS_SM)
-                .bg(p.hover)
-                .hover(|s| s.bg(p.pressed))
-                .cursor_pointer()
-                .text_sm()
-                .child(t!("Hash hesapla (MD5, SHA…)"))
-                .on_click(cx.listener(move |this, _, _, cx| crate::properties_view::open_hashes(path2.clone(), size, this.images.clone(), cx)))
-                .into_any_element(),
-        )
     }
 }

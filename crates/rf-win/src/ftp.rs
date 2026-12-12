@@ -198,6 +198,35 @@ pub fn list(url: &str) -> std::io::Result<Vec<Entry>> {
     list_on(&conn, &u.path)
 }
 
+/// Measure the logical size from directory listings, reusing one control connection.
+pub(crate) fn folder_size(url: &str, cancelled: &dyn Fn() -> bool, progress: &mut dyn FnMut(&crate::foldersize::FolderSize)) -> anyhow::Result<crate::foldersize::FolderSize> {
+    use crate::foldersize::{Cancelled, FolderSize};
+    if cancelled() { return Err(Cancelled.into()); }
+    let u = parsed(url)?;
+    let (_session, conn) = connect(&u)?;
+    let mut total = FolderSize::default();
+    let mut pending = vec![(u.path, 0usize)];
+    while let Some((path, depth)) = pending.pop() {
+        if cancelled() { return Err(Cancelled.into()); }
+        anyhow::ensure!(depth <= 64, crate::tr::tr("Kullanılamıyor"));
+        for entry in list_on(&conn, &path)? {
+            if cancelled() { return Err(Cancelled.into()); }
+            if entry.is_symlink() { continue; }
+            if entry.is_dir() {
+                let name = &*entry.name;
+                anyhow::ensure!(!name.is_empty() && !matches!(name, "." | "..") && !name.contains(['/', '\\', '\0']), crate::tr::tr("Geçersiz dosya adı"));
+                pending.push((join(&path, name), depth + 1));
+                total.dirs += 1;
+            } else {
+                total.files += 1;
+                total.bytes = total.bytes.checked_add(entry.size).ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidData))?;
+            }
+        }
+        progress(&total);
+    }
+    Ok(total)
+}
+
 fn parsed(url: &str) -> std::io::Result<FtpUrl> {
     FtpUrl::parse(url).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, crate::tr::tr("geçersiz FTP adresi")))
 }

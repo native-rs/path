@@ -1138,6 +1138,9 @@ impl Workspace {
             let images = images.clone();
             cx.new(|cx| Preview::new(images, cx))
         };
+        cx.subscribe(&preview, |this, _, event: &crate::preview::FtpSizeMeasured, cx| {
+            this.active_tab().update(cx, |tab, cx| tab.remember_preview_size(&event.0, event.1, cx));
+        }).detach();
         cx.observe(&places, |_, places, cx| {
             update_jump_list(places.read(cx));
             cx.notify()
@@ -8379,8 +8382,8 @@ impl Render for Workspace {
             // name) takes the keyboard, and the rename box closed (issue 653: Tab renaming stopped with the preview pane open). It
             // follows once the rename ends.
             if self.active_tab().read(cx).renaming.is_none() {
-                let target = self.active_tab().read(cx).preview_target();
-                self.preview.update(cx, |pv, cx| pv.set_target(target, cx));
+                let (target, size) = self.active_tab().read(cx).preview_target_with_size();
+                self.preview.update(cx, |pv, cx| pv.set_target_with_size(target, size, cx));
             }
             Some(
                 div()

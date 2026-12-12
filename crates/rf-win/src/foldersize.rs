@@ -220,7 +220,7 @@ fn worker(s: &'static Sched) {
 
 fn finish(s: &Sched, job: &Job) {
     let slot = &job.batch.slots[job.i];
-    if !job.batch.stop.load(Ordering::Relaxed) {
+    if !job.batch.stop.load(Ordering::Relaxed) && !crate::ftp::is_ftp(&job.root) {
         let size = slot.c.snapshot(slot.cluster.get().copied().flatten().is_some());
         shared_cache().insert_at(&job.root, size, slot.mtime.get().copied().flatten());
     }
@@ -252,6 +252,16 @@ fn process(s: &Sched, job: &Job, dir: PathBuf) {
         if slot.pending.fetch_sub(left + 1, Ordering::AcqRel) == left + 1 {
             finish(s, job);
         }
+        return;
+    }
+    if crate::ftp::is_ftp(&dir) {
+        let result = crate::ftp::folder_size(&dir.to_string_lossy(), &|| job.batch.stop.load(Ordering::Relaxed), &mut |size| {
+            slot.c.bytes.store(size.bytes, Ordering::Relaxed);
+            slot.c.files.store(size.files, Ordering::Relaxed);
+            slot.c.dirs.store(size.dirs, Ordering::Relaxed);
+        });
+        slot.failed.store(result.is_err(), Ordering::Relaxed);
+        finish(s, job);
         return;
     }
     if !job.started.swap(true, Ordering::Relaxed) {
@@ -329,6 +339,7 @@ struct Slot {
     /// Directories queued or being listed for this folder.
     pending: AtomicUsize,
     done: AtomicBool,
+    failed: AtomicBool,
     cluster: OnceLock<Option<u64>>,
     mtime: OnceLock<Option<SystemTime>>,
     /// Value remembered from an earlier run, shown until the new measurement ends.
@@ -344,6 +355,7 @@ pub enum SizeState {
     /// fresh one replace it silently.
     Provisional(FolderSize),
     Done(FolderSize),
+    Unavailable,
 }
 
 /// Sizes of several folders, measured together by the shared workers. Each folder finishes on
@@ -357,12 +369,18 @@ pub struct SizeBatch {
 impl SizeBatch {
     /// Starts at once and returns immediately (nothing touches the disk on the calling thread).
     pub fn start(dirs: Vec<PathBuf>) -> Arc<Self> {
-        let b = Arc::new(SizeBatch { slots: dirs.iter().map(|d| Slot { seed: shared_cache().provisional(d), ..Default::default() }).collect(), stop: AtomicBool::new(false) });
+        let b = Arc::new(SizeBatch { slots: dirs.iter().map(|d| Slot { seed: if crate::ftp::is_ftp(d) { None } else { shared_cache().provisional(d) }, ..Default::default() }).collect(), stop: AtomicBool::new(false) });
         let s = sched();
         let mut jobs = s.jobs.lock();
         for (i, dir) in dirs.into_iter().enumerate() {
             b.slots[i].pending.store(1, Ordering::Relaxed);
-            jobs.push(Arc::new(Job { batch: b.clone(), i, root: dir.clone(), todo: Mutex::new(vec![dir]), started: AtomicBool::new(false), lane: OnceLock::new() }));
+            let lane = OnceLock::new();
+            if crate::ftp::is_ftp(&dir) {
+                // Leave workers available for local folders while remote servers respond.
+                static FTP_LANE: OnceLock<Arc<Lane>> = OnceLock::new();
+                let _ = lane.set(Some(FTP_LANE.get_or_init(|| Arc::new(Lane { busy: AtomicUsize::new(0), cap: 2 })).clone()));
+            }
+            jobs.push(Arc::new(Job { batch: b.clone(), i, root: dir.clone(), todo: Mutex::new(vec![dir]), started: AtomicBool::new(false), lane }));
         }
         drop(jobs);
         s.cv.notify_all();
@@ -380,6 +398,7 @@ impl SizeBatch {
     pub fn state(&self, i: usize) -> SizeState {
         let s = &self.slots[i];
         if s.done.load(Ordering::Acquire) {
+            if s.failed.load(Ordering::Relaxed) { return SizeState::Unavailable; }
             SizeState::Done(s.c.snapshot(s.cluster.get().copied().flatten().is_some()))
         } else if let Some(seed) = s.seed {
             SizeState::Provisional(seed)
@@ -412,6 +431,9 @@ pub fn folder_size(
     cancelled: &dyn Fn() -> bool,
     progress: &mut dyn FnMut(&FolderSize),
 ) -> anyhow::Result<FolderSize> {
+    if crate::ftp::is_ftp(dir) {
+        return crate::ftp::folder_size(&dir.to_string_lossy(), cancelled, progress);
+    }
     anyhow::ensure!(dir.is_dir(), crate::tr::tr("Klasör bulunamadı: {path}").replace("{path}", &dir.display().to_string()));
     // measure afresh (Properties / preview ask for the truth, the cache may be stale)
     shared_cache().invalidate(dir);
@@ -554,6 +576,7 @@ impl FolderSizeCache {
         cancelled: &dyn Fn() -> bool,
         progress: &mut dyn FnMut(&FolderSize),
     ) -> anyhow::Result<FolderSize> {
+        if crate::ftp::is_ftp(dir) { return folder_size(dir, cancelled, progress); }
         if let Some(s) = self.get(dir) {
             progress(&s);
             return Ok(s);

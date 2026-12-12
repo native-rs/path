@@ -151,11 +151,11 @@ impl Workspace {
         let h = pp::bottom_layout(area_w, self.preview_dock.area_h(viewport_h), self.preview_dock.height, stacked).pane_h?;
         // (not while a name is edited: see Workspace::render's side pane, issue 653)
         let renaming = self.active_tab().read(cx).renaming.is_some();
-        let target = self.active_tab().read(cx).preview_target();
+        let (target, size) = self.active_tab().read(cx).preview_target_with_size();
         self.preview_dock.told_wide = true;
         self.preview.update(cx, |pv, cx| {
             if !renaming {
-                pv.set_target(target, cx);
+                pv.set_target_with_size(target, size, cx);
             }
             // (the top border takes one pixel of the frame)
             pv.set_wide(Some((area_w, h - 1.)), cx);

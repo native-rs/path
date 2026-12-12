@@ -686,6 +686,7 @@ pub(crate) enum DirSize {
 impl From<rf_win::foldersize::SizeState> for DirSize {
     fn from(s: rf_win::foldersize::SizeState) -> Self {
         match s {
+            rf_win::foldersize::SizeState::Unavailable => DirSize::Unknown,
             rf_win::foldersize::SizeState::Partial(b) => DirSize::Partial(b),
             // a size remembered from the last run stands in until the new measurement ends; the
             // fresh value then replaces it without any marking
@@ -4827,7 +4828,7 @@ impl FolderView {
         .then(|| self.path_of(ei))
         .flatten()
         .and_then(|path| {
-            let calc = self.folder_sizes_here(cx) || cx.global::<crate::settings::Settings>().folder_sizes_everything;
+            let calc = self.folder_sizes_here(cx) || self.indexed_folder_sizes(cx);
             let on_disk = cx.global::<crate::settings::Settings>().folder_size_on_disk;
             if calc { self.folder_size(path, cx).shown(on_disk) } else { self.folder_sizes.get(&path).and_then(|z| z.shown(on_disk)) }
         });
@@ -6308,7 +6309,7 @@ impl FolderView {
     /// Sorted by Size with folder sizes on: every folder of the listing is measured, not only those on the screen, so the biggest
     /// one comes to the top without scrolling down to it first (issue 283: "Largest folder is somewhere on the list, but not on top").
     fn measure_all_for_size_sort(&mut self, cx: &mut Context<Self>) {
-        if self.sort.key != SortKey::Size || !(self.folder_sizes_here(cx) || cx.global::<crate::settings::Settings>().folder_sizes_everything) {
+        if self.sort.key != SortKey::Size || !(self.folder_sizes_here(cx) || self.indexed_folder_sizes(cx)) {
             return;
         }
         if self.location().path().is_some_and(crate::archive_view::is_browsable_path) {
@@ -6335,11 +6336,35 @@ impl FolderView {
         match &*memo {
             Some((d, net)) if d.as_path() == dir => !*net,
             _ => {
-                let net = rf_win::drives::is_network_path(dir);
+                let net = rf_win::ftp::is_ftp(dir) || rf_win::drives::is_network_path(dir);
                 *memo = Some((dir.to_path_buf(), net));
                 !net
             }
         }
+    }
+
+    pub(crate) fn preview_target_with_size(&self) -> (Option<(PathBuf, Entry)>, Option<rf_win::foldersize::FolderSize>) {
+        let target = self.preview_target();
+        let size = target.as_ref().and_then(|(p, _)| self.measured_ftp_size(p));
+        (target, size)
+    }
+
+    fn measured_ftp_size(&self, path: &Path) -> Option<rf_win::foldersize::FolderSize> {
+        if rf_win::ftp::is_ftp(path) && let Some(DirSize::Done(size)) = self.folder_sizes.get(path) { Some(*size) } else { None }
+    }
+
+    pub(crate) fn remember_preview_size(&mut self, path: &Path, size: rf_win::foldersize::FolderSize, cx: &mut Context<Self>) {
+        if self.measured_ftp_size(path) == Some(size) { return; }
+        // Only accept a result while the same remote folder is selected in this tab.
+        if self.preview_target().is_some_and(|(p, e)| p == path && e.is_dir()) {
+            self.folder_sizes.insert(path.to_owned(), DirSize::Done(size));
+            self.resort_for_sizes(cx);
+            cx.notify();
+        }
+    }
+
+    fn indexed_folder_sizes(&self, cx: &App) -> bool {
+        cx.global::<crate::settings::Settings>().folder_sizes_everything && !self.location().path().is_some_and(rf_win::ftp::is_ftp)
     }
 
     fn known_folder_size(&self, path: &Path, on_disk: bool) -> Option<String> {
@@ -6354,7 +6379,7 @@ impl FolderView {
         // Settings › "Folder sizes from Everything": its index is asked first (one query per parent folder, a few milliseconds);
         // what it does not know is walked only with "Calculate folder sizes" on, or when asked for by hand (walked as that setting
         // says, network drives included or not)
-        let (everything, walk_unknown) = (cx.global::<crate::settings::Settings>().folder_sizes_everything, self.folder_sizes_here(cx));
+        let (everything, walk_unknown) = (self.indexed_folder_sizes(cx), self.folder_sizes_here(cx));
         if !everything {
             self.walk_sizes(dirs, cx);
             return;
@@ -7742,7 +7767,7 @@ impl FolderView {
         let alternating = prefs.alternating_rows;
         // folders inside an archive have no size of their own to measure
         let measurable = !self.location().path().is_some_and(crate::archive_view::is_browsable_path);
-        let folder_sizes = self.folder_sizes_here(cx) || prefs.folder_sizes_everything;
+        let folder_sizes = self.folder_sizes_here(cx) || self.indexed_folder_sizes(cx);
         let on_disk = prefs.folder_size_on_disk;
         let vis = self.visible_cols(cx);
         let show_date = vis.modified;

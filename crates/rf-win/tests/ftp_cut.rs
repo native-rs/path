@@ -26,6 +26,26 @@ fn verified_cut() {
     rf_win::ftp::upload(&original, &dir).unwrap();
     assert_eq!(rf_win::ftp::list(&dir).unwrap()[0].name.to_string(), name);
     let src = rf_win::ftp::child_url(&dir, name);
+    let remote_root = std::path::Path::new(&base);
+    let nested = server.join(folder).join("Вложенная");
+    fs::create_dir(&nested).unwrap();
+    fs::write(nested.join("one.bin"), [7; 4096]).unwrap();
+    let empty = nested.join("Пустая");
+    fs::create_dir(&empty).unwrap();
+    let size = rf_win::foldersize::shared_cache().get_or_compute(remote_root, &|| false, &mut |_| {}).unwrap();
+    assert_eq!((size.bytes, size.files, size.dirs, size.allocated), (4106, 2, 3, None));
+    fs::write(nested.join("one.bin"), [1; 16]).unwrap();
+    let batch = rf_win::foldersize::SizeBatch::start(vec![remote_root.to_owned()]);
+    let start = std::time::Instant::now();
+    while !batch.finished() {
+        assert!(start.elapsed().as_secs() < 15);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(matches!(batch.state(0), rf_win::foldersize::SizeState::Done(s) if (s.bytes, s.files, s.dirs) == (26, 2, 3)));
+    assert!(rf_win::foldersize::shared_cache().get(remote_root).is_none());
+    let cancelled = rf_win::foldersize::folder_size(remote_root, &|| true, &mut |_| {}).unwrap_err();
+    assert!(cancelled.downcast_ref::<rf_win::hash::Cancelled>().is_some());
+    fs::remove_dir_all(&nested).unwrap();
     let digest = rf_win::ftp::hashes(&src, 10, &mut |_, _| {}, &|| false).unwrap();
     assert_eq!(digest.size, 10);
     assert_eq!(digest.sha256, "dcdd22226bc947f5071f8796d4769af5c2302717c477f1c2baed1a1f06db0675");

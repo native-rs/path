@@ -491,6 +491,14 @@ pub fn file_count(n: usize) -> String {
     counted(n, "{n} dosya", ["@files_one", "@files_few", "@files_other"], "{n} file", "{n} files")
 }
 
+pub fn folder_count(n: usize) -> String {
+    let language = active();
+    if matches!(language, Lang::Other(_)) && language.code() != "ru-RU" {
+        return format!("{n} {}", td("klasör"));
+    }
+    counted(n, "{n} klasör", ["@folders_one", "@folders_few", "@folders_other"], "{n} folder", "{n} folders")
+}
+
 /// "3 öğe seçildi" / "3 items selected".
 pub fn items_selected(n: usize) -> String {
     counted(n, "{n} öğe seçildi", ["@selected_one", "@selected_few", "@selected_other"], "{n} item selected", "{n} items selected")
@@ -552,6 +560,9 @@ mod tests {
         }
         for (n, expected) in [(0, "0 файлов"), (1, "1 файл"), (2, "2 файла"), (12, "12 файлов"), (21, "21 файл"), (24, "24 файла")] {
             assert_eq!(file_count(n), expected);
+        }
+        for (n, expected) in [(0, "0 папок"), (1, "1 папка"), (2, "2 папки"), (12, "12 папок"), (21, "21 папка")] {
+            assert_eq!(folder_count(n), expected);
         }
     }
 
