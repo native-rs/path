@@ -437,6 +437,11 @@ impl NavTree {
         self.pump(now_ms)
     }
 
+    /// Visible root row positions in display order, independent of the number of expanded descendants.
+    pub fn root_rows(&self) -> impl Iterator<Item = (usize, &Path)> {
+        self.roots.iter().filter_map(|&id| Some((self.row_index(id)?, self.path_of(id)?)))
+    }
+
     pub fn root_count(&self) -> usize {
         self.roots.len()
     }

@@ -8876,15 +8876,6 @@ impl FolderView {
                                             .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
                                             .child(full)
                                     })
-                                    .when_some(d.space, |details, space| {
-                                        let used = space.used_fraction();
-                                        details.when(space.total_bytes > 0, |d| d.child(crate::path_controls::drive_meter(used, p))).child(
-                                            h_flex().justify_between().gap_2().min_w_0().overflow_hidden().whitespace_nowrap()
-                                                .text_xs().text_color(p.text_secondary)
-                                                .child(div().min_w_0().overflow_hidden().text_ellipsis().child(crate::path_controls::drive_space_text(space, true)))
-                                                .when_some(crate::path_controls::drive_percent(space), |row, text| row.child(div().flex_shrink_0().child(text))),
-                                        )
-                                    })
                             )
                             // where the space goes, as its own tab (the card itself opens the drive)
                             .child(
@@ -8906,6 +8897,13 @@ impl FolderView {
                             ),
                     )
                     .when(picked(&root), |d| d.bg(p.selection).border_color(p.accent))
+                    .when_some(d.space, |card, space| {
+                        card.child(v_flex().w_full().gap_1()
+                            .when(space.total_bytes > 0, |d| d.child(crate::path_controls::drive_meter(space.used_fraction(), p)))
+                            .child(h_flex().flex_wrap().justify_between().gap_x_2().text_xs().text_color(p.text_secondary)
+                                .child(div().child(crate::path_controls::drive_space_text(space, true)))
+                                .when_some(crate::path_controls::drive_percent(space), |row, text| row.child(div().child(text)))))
+                    })
                     .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| this.home_tile_click(root.clone(), ev, cx)))
                     .on_mouse_down(
                         MouseButton::Right,

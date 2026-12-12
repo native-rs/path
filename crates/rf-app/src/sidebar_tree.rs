@@ -160,6 +160,39 @@ struct Goal {
     tries: u8,
 }
 
+/// The tree virtualises rows at a fixed base height. Only drive roots with visible
+/// capacity text take a second line. Keep the extra offsets sparse even in large trees.
+struct TreeHeights {
+    base: f32,
+    detailed: Vec<usize>,
+}
+
+impl TreeHeights {
+    const DETAIL: f32 = 18.;
+
+    fn top(&self, row: usize) -> f32 {
+        self.base * row as f32 + Self::DETAIL * self.detailed.partition_point(|&i| i < row) as f32
+    }
+
+    fn height(&self, row: usize) -> f32 {
+        if self.detailed.binary_search(&row).is_ok() { self.base + Self::DETAIL } else { self.base }
+    }
+
+    /// Convert a pixel in the real tree to the uniform row coordinates used by visible_range.
+    fn base_offset(&self, pixel: f32) -> f32 {
+        let mut offset = pixel;
+        for &row in &self.detailed {
+            let start = row as f32 * self.base;
+            if offset <= start { break; }
+            if offset < start + self.base + Self::DETAIL {
+                return start + (offset - start) * self.base / (self.base + Self::DETAIL);
+            }
+            offset -= Self::DETAIL;
+        }
+        offset
+    }
+}
+
 pub struct SidebarTree {
     model: NavTree,
     places: Entity<Places>,
@@ -173,7 +206,7 @@ pub struct SidebarTree {
     /// The tree's width (measured with `tree_top`).
     tree_w: Rc<Cell<f32>>,
     /// Shared by drawing, virtualisation, keyboard menus and scrolling.
-    row_h: f32,
+    heights: TreeHeights,
     /// How far the tree is moved to the left for a deep row (see `sideways_goal`).
     slide: Slide,
     /// What the tree was last moved for: the open folder's row and the keyboard's row (node and depth), and the width it had.
@@ -342,7 +375,7 @@ impl SidebarTree {
             focus: cx.focus_handle(),
             tree_top: Rc::new(Cell::new(0.)),
             tree_w: Rc::new(Cell::new(0.)),
-            row_h: ROW_H,
+            heights: TreeHeights { base: ROW_H, detailed: Vec::new() },
             slide: Slide::REST,
             slid_marked: None,
             slid_cursor: None,
@@ -777,8 +810,9 @@ impl SidebarTree {
     /// Where a menu for a row opens when it comes from the keyboard: under the row, kept inside the sidebar's visible part.
     fn row_anchor(&self, row: usize) -> Point<Pixels> {
         let b = self.scroll.bounds();
-        let top = f32::from(b.origin.y) + f32::from(self.scroll.offset().y) + self.tree_top.get() + row as f32 * self.row_h;
-        let y = (top + self.row_h).clamp(f32::from(b.origin.y) + self.row_h, f32::from(b.origin.y + b.size.height).max(f32::from(b.origin.y) + self.row_h));
+        let top = f32::from(b.origin.y) + f32::from(self.scroll.offset().y) + self.tree_top.get() + self.heights.top(row);
+        let height = self.heights.height(row);
+        let y = (top + height).clamp(f32::from(b.origin.y) + height, f32::from(b.origin.y + b.size.height).max(f32::from(b.origin.y) + height));
         point(b.origin.x + px(40.), px(y))
     }
 
@@ -791,8 +825,8 @@ impl SidebarTree {
             return; // the scroll area has not been measured yet: keep the goal
         }
         let cur = -f32::from(self.scroll.offset().y);
-        let row_top = self.tree_top.get() + goal.row as f32 * self.row_h;
-        let want = scroll_goal(cur, view_h, row_top, self.row_h, goal.centre);
+        let row_top = self.tree_top.get() + self.heights.top(goal.row);
+        let want = scroll_goal(cur, view_h, row_top, self.heights.height(goal.row), goal.centre);
         if (want - cur).abs() > 0.5 {
             self.scroll.set_offset(point(self.scroll.offset().x, px(-want)));
         }
@@ -830,7 +864,7 @@ impl SidebarTree {
             let text = if info.not_found { t!("Klasör bulunamadı").to_string() } else { format!("{}: {}", t!("Açılamadı"), info.error.unwrap_or_default()) };
             return h_flex()
                 .id(("tree-err", id as usize))
-                .h(px(self.row_h))
+                .h(px(self.heights.height(ix)))
                 .w_full()
                 .pl(px((lead + 16. + 4.).max(0.)))
                 .pr_2()
@@ -926,7 +960,7 @@ impl SidebarTree {
         };
         let drop_dir = info.path.to_path_buf();
         let (drop_bg, drop_border) = (p.selection, p.accent);
-        let full_name = match drive_size {
+        let full_name = match &drive_size {
             Some(size) => Some(SharedString::from(format!("{}\n{size}", crate::rtl::display_text(&info.label)))),
             None => deep.then(|| SharedString::from(crate::rtl::display_text(&info.label))),
         };
@@ -935,16 +969,16 @@ impl SidebarTree {
             .then(|| info.path.to_str().and_then(|s| s.chars().next()).filter(|c| c.is_ascii_alphabetic()))
             .flatten();
         let eject_hover = p.pressed;
-        let row_h = self.row_h;
+        let row_h = self.heights.height(ix);
         h_flex()
             .id(("tree-row", id as usize))
             // (a folder the screen reader reads by its name, its level and whether its branch is open)
             .role(Role::TreeItem)
-            .aria_label(info.label.to_string())
+            .aria_label(drive_size.as_ref().map_or_else(|| info.label.to_string(), |size| format!("{}, {size}", info.label)))
             .aria_level(usize::from(row.depth) + 1)
             .aria_selected(selected)
             .when(can_expand, |d| d.aria_expanded(expanded))
-            .h(px(self.row_h))
+            .h(px(self.heights.height(ix)))
             .w_full()
             .pl(px(pad))
             .pr_2()
@@ -970,7 +1004,7 @@ impl SidebarTree {
                 div()
                     .id(("tree-chev", id as usize))
                     .w(px(16.))
-                    .h(px(self.row_h))
+                    .h(px(self.heights.height(ix)))
                     .flex_shrink_0()
                     .when(cut < 0., |d| d.ml(px(cut)))
                     .flex()
@@ -1009,7 +1043,9 @@ impl SidebarTree {
                         .overflow_hidden().text_ellipsis().whitespace_nowrap()
                         .when(hidden, |d| d.opacity(0.7))
                         .child(crate::rtl::display_text(&info.label)))
-                    .when_some(drive_meter, |d, used| d.child(crate::path_controls::drive_meter(used, p))),
+                    .when_some(drive_meter, |d, used| d.child(crate::path_controls::drive_meter(used, p)))
+                    .when_some(drive_size, |d, size| d.child(div().text_xs().text_color(p.text_secondary)
+                        .whitespace_nowrap().overflow_hidden().text_ellipsis().child(size))),
             )
             .when_some(eject_letter, |d, letter| {
                 d.child(
@@ -1087,7 +1123,15 @@ impl SidebarTree {
 impl Render for SidebarTree {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::for_window(window);
-        self.row_h = if cx.global::<crate::settings::Settings>().sidebar_extra_compact { 22. } else { ROW_H };
+        let settings = cx.global::<crate::settings::Settings>();
+        self.heights.base = if settings.sidebar_extra_compact { 22. } else { ROW_H };
+        self.heights.detailed.clear();
+        if settings.sidebar_drive_space {
+            let drives = &self.places.read(cx).drives;
+            self.heights.detailed.extend(self.model.root_rows().filter_map(|(index, path)| {
+                drives.iter().any(|d| d.root == path && d.space.is_some()).then_some(index)
+            }));
+        }
         let now = self.now();
         if let Some(row) = self.model.take_scroll_target() {
             // The sidebar is never scrolled under the pointer: a click on a pinned folder, a drive or a tag is a navigation too, and
@@ -1104,7 +1148,9 @@ impl Render for SidebarTree {
         // where the scroll area is now tells which rows are in view.
         let view_h = f32::from(self.scroll.bounds().size.height);
         let into_tree = -f32::from(self.scroll.offset().y) - self.tree_top.get();
-        let (first, last) = visible_range(n, into_tree, view_h, self.row_h, OVERSCAN, FIRST_FRAME_ROWS);
+        let start = self.heights.base_offset(into_tree);
+        let end = self.heights.base_offset(into_tree + view_h);
+        let (first, last) = visible_range(n, start, end - start, self.heights.base, OVERSCAN, FIRST_FRAME_ROWS);
         let in_view = self.model.marked_row().is_none_or(|(row, _)| (first..last).contains(&row));
         if in_view != self.selected_in_view {
             // (the window decides who has the lens when it builds the sidebar: it is asked again)
@@ -1149,7 +1195,7 @@ impl Render for SidebarTree {
             .aria_label(t!("Klasörler"))
             .relative()
             .w_full()
-            .h(px(n as f32 * self.row_h))
+            .h(px(self.heights.top(n)))
             .track_focus(&self.focus)
             .key_context(crate::actions::TREE_CTX)
             // (Tab: the keyboard goes to the file list. As an action, see `actions::TREE_CTX`.)
@@ -1171,7 +1217,7 @@ impl Render for SidebarTree {
                 }
             }))
             .child(probe)
-            .child(v_flex().absolute().top(px(first as f32 * self.row_h)).left_0().w_full().children(rows))
+            .child(v_flex().absolute().top(px(self.heights.top(first))).left_0().w_full().children(rows))
     }
 }
 
@@ -1393,7 +1439,7 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     // (not `super::*`: the window module's glob imports bring GPUI's own `test` attribute along)
-    use super::{DriveKind, Duration, ListFailure, Msg, NavTree, PathBuf, RootKind, RootSpec, list_folders, read_changes, root_kind};
+    use super::{DriveKind, Duration, ListFailure, Msg, NavTree, PathBuf, RootKind, RootSpec, TreeHeights, list_folders, read_changes, root_kind, visible_range};
     use std::time::Instant;
 
     fn scratch(name: &str) -> PathBuf {
@@ -1401,6 +1447,29 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn drive_detail_lines_keep_virtual_rows_and_anchors_aligned() {
+        for base in [22., 30.] {
+            let layout = TreeHeights { base, detailed: vec![1, 4] };
+            let mut end = 0.;
+            for index in 0..8 {
+                let height = base + if [1, 4].contains(&index) { 18. } else { 0. };
+                assert_eq!(layout.top(index), end);
+                assert_eq!(layout.height(index), height);
+                for fraction in [0., 0.5, 0.99] {
+                    let uniform = layout.base_offset(end + fraction * height);
+                    assert_eq!((uniform / base).floor() as usize, index);
+                }
+                end += height;
+            }
+            assert_eq!(layout.top(8), end);
+            assert_eq!(layout.base_offset(-12.), -12.);
+            let start = layout.base_offset(layout.top(1) + layout.height(1) - 2.);
+            let stop = layout.base_offset(layout.top(3));
+            assert_eq!(visible_range(8, start, stop - start, base, 0, 20), (1, 3));
+        }
     }
 
     /// A folder's children stand to the right of it at every depth a tree is opened to, by the same step.
