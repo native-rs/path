@@ -676,22 +676,80 @@ impl PathWindow {
         let (send, receive) = async_channel::bounded(1);
         let target = destination.clone();
         std::thread::spawn(move || {
-            let _ = send.send_blocking(file_ops::run(owner, operation, &paths, &target));
+            let result = match submit_to_flow(operation, &paths, &target) {
+                Ok(Some(id)) => Ok(TransferResult::Queued(id)),
+                Ok(None) => {
+                    file_ops::run(owner, operation, &paths, &target).map(TransferResult::Local)
+                }
+                Err(message) => Err(message),
+            };
+            let _ = send.send_blocking(result);
         });
         cx.spawn_in(window, async move |entity, cx| {
             let result = receive
                 .recv()
                 .await
                 .unwrap_or_else(|_| Err("Операция прервана".into()));
+            if let Ok(TransferResult::Queued(id)) = &result {
+                let _ = entity.update_in(cx, |this, _, cx| {
+                    this.busy = false;
+                    this.status = Some("Задание добавлено в Flow".into());
+                    cx.notify();
+                });
+                // Poll a small local snapshot. No process per progress update.
+                let id = id.clone();
+                let (done, finished) = async_channel::bounded(1);
+                std::thread::spawn(move || {
+                    let mut missing = 0;
+                    while !done.is_closed() {
+                        std::thread::sleep(std::time::Duration::from_secs(1));
+                        if let Ok(progress) = native_contracts::flow::progress(&id) {
+                            if progress.finished() {
+                                let _ = done.send_blocking(progress);
+                                break;
+                            }
+                            if progress.state == "paused" {
+                                break;
+                            }
+                            missing = 0;
+                        } else {
+                            missing += 1;
+                            if missing >= 5 {
+                                break;
+                            }
+                        }
+                    }
+                });
+                if let Ok(progress) = finished.recv().await {
+                    let _ = entity.update_in(cx, |this, window, cx| {
+                        if this.path() == destination || this.path() == origin {
+                            this.reload(window, cx);
+                            this.status = Some(
+                                match progress.state.as_str() {
+                                    "done" if progress.skipped == 0 => "Flow завершил операцию",
+                                    "done" => "Flow завершил операцию с пропусками",
+                                    "cancelled" => "Операция отменена в Flow",
+                                    _ => "Не удалось завершить операцию. Откройте Flow",
+                                }
+                                .into(),
+                            );
+                            this.refresh_drives(cx);
+                            cx.notify();
+                        }
+                    });
+                }
+                return;
+            }
             let _ = entity.update_in(cx, |this, window, cx| {
                 this.busy = false;
                 if this.path() == destination || this.path() == origin {
                     this.reload(window, cx);
                 }
                 this.status = Some(match result {
-                    Ok(true) => "Операция завершена".into(),
-                    Ok(false) => "Операция отменена".into(),
-                    Err(error) => format!("Операция не выполнена ({error})"),
+                    Ok(TransferResult::Local(true)) => "Операция завершена".into(),
+                    Ok(TransferResult::Local(false)) => "Операция отменена".into(),
+                    Ok(TransferResult::Queued(_)) => unreachable!(),
+                    Err(error) => error,
                 });
                 this.refresh_drives(cx);
                 cx.notify();
@@ -1008,4 +1066,69 @@ fn title(path: &Path) -> String {
         .unwrap_or(path.as_os_str())
         .to_string_lossy()
         .into_owned()
+}
+
+enum TransferResult {
+    Local(bool),
+    Queued(String),
+}
+
+/// Only fall back before submission. A lost acknowledgement must not cause a second copy.
+fn submit_to_flow(
+    operation: file_ops::Operation,
+    paths: &[PathBuf],
+    target: &Path,
+) -> Result<Option<String>, String> {
+    use native_contracts::{
+        Action, ConflictPolicy, Status, TransferMode, flow,
+        runtime::{Catalog, request},
+    };
+    let mode = match operation {
+        file_ops::Operation::Copy => TransferMode::Copy,
+        file_ops::Operation::Move => TransferMode::Move,
+        file_ops::Operation::Recycle => return Ok(None),
+    };
+    let Ok(catalog) = Catalog::current() else {
+        return Ok(None);
+    };
+    if !catalog.enabled("native.path")
+        || catalog
+            .resolve("native.flow", Some("flow.transfer.submit"))
+            .is_err()
+    {
+        return Ok(None);
+    }
+    let Some(sources) = paths
+        .iter()
+        .map(|p| p.to_str().map(str::to_owned))
+        .collect::<Option<Vec<_>>>()
+    else {
+        return Ok(None);
+    };
+    let Some(dest) = target.to_str() else {
+        return Ok(None);
+    };
+    let id = request("native.path", Action::Hello {})
+        .map_err(|e| e.to_string())?
+        .request_id;
+    let Ok(req) = request(
+        "native.path",
+        Action::TransferSubmit {
+            operation_id: id.clone(),
+            mode,
+            sources,
+            destination: dest.to_owned(),
+            conflict: ConflictPolicy::Ask,
+        },
+    ) else {
+        return Ok(None);
+    };
+    if native_contracts::encode_frame(&req).is_err() {
+        return Ok(None);
+    }
+    match flow::call(&catalog, &req) {
+        Ok(r) if r.status == Status::Accepted => Ok(Some(id)),
+        Ok(_) => Err("Flow не принял задание. Проверьте очередь".into()),
+        Err(_) => Err("Нет подтверждения от Flow. Проверьте очередь перед повтором".into()),
+    }
 }
