@@ -7161,49 +7161,65 @@ impl FolderView {
         }
         let Some(path) = self.path_of(ei) else { return };
         let e = &self.entries[ei as usize];
-        // (in an Open dialog an archive is a file to hand to the program, as in Explorer's: issue 283, a zip picked to upload
-        // somewhere opened as a folder instead)
-        let browse = !e.is_dir()
-            && !self.picking
-            && cx.global::<crate::settings::Settings>().browse_archives
-            && crate::archive_view::is_browsable(&path);
-        // an archive goes where the setting says (its own tab or window, or here as a folder)
-        let archive_to = if e.is_dir() { crate::settings::ArchiveOpen::Here } else { cx.global::<crate::settings::Settings>().archives_open_in };
-        if browse && archive_to == crate::settings::ArchiveOpen::Pack
-            && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
-            && crate::archive_view::split_inside(&path).is_none()
-        {
-            let from = self.location().clone();
-            let zip = path.clone();
-            let launch = cx.background_spawn(async move { path_integrations::open_archive(&zip) });
-            cx.spawn(async move |this, cx| {
-                if launch.await.is_err() {
-                    let _ = this.update(cx, |v, cx| {
-                        if v.location() == &from { v.navigate(Location::Path(path), cx); }
-                    });
-                }
-            }).detach();
-        } else if browse && archive_to == crate::settings::ArchiveOpen::NewWindow {
-            cx.emit(FolderEvent::OpenInNewWindow(Location::Path(path)));
-        } else if browse && archive_to == crate::settings::ArchiveOpen::NewTab {
-            cx.emit(FolderEvent::OpenInNewTab(Location::Path(path)));
-        } else if e.is_dir() || browse {
+        if e.is_dir() {
             if cx.global::<crate::settings::Settings>().open_folders_in_new_tab {
                 cx.emit(FolderEvent::OpenInNewTab(Location::Path(path)));
             } else {
                 self.navigate(Location::Path(path), cx);
             }
-        } else if self.picking && is_lnk(&path) {
-            // a shortcut to a folder opens the folder in the dialog, one to a file is picked as before (issue 1298)
-            self.open_shortcut(path, cx);
-        } else if self.picking {
-            cx.emit(FolderEvent::Picked(vec![path]));
+        } else {
+            self.open_listed_file(path, e.size, cx);
+        }
+    }
+
+    /// The same file can appear in its folder, search results and Home's recent list.
+    fn open_listed_file(&mut self, path: PathBuf, size: u64, cx: &mut Context<Self>) {
+        use crate::settings::ArchiveOpen;
+        let settings = cx.global::<crate::settings::Settings>();
+        if self.picking {
+            if is_lnk(&path) {
+                self.open_shortcut(path, cx);
+            } else {
+                cx.emit(FolderEvent::Picked(vec![path]));
+            }
+        } else if settings.browse_archives && crate::archive_view::is_browsable(&path) {
+            let open_folder_tab = settings.open_folders_in_new_tab;
+            match settings.archives_open_in {
+                ArchiveOpen::Pack if path.to_str().is_some_and(path_integrations::archive_name) => {
+                    let from = self.location().clone();
+                    let archive = path.clone();
+                    let launch = cx.background_spawn(async move {
+                        // Only a physical archive can be handed to Pack. Checking its ancestors may touch a network drive.
+                        let nested = archive.parent().is_some_and(crate::nav_touch::may_hold_archive)
+                            && crate::archive_view::split_inside(&archive).is_some();
+                        let opened = !nested && path_integrations::open_archive(&archive).is_ok();
+                        (opened, nested)
+                    });
+                    cx.spawn(async move |this, cx| {
+                        let (opened, nested) = launch.await;
+                        if !opened {
+                            let _ = this.update(cx, |v, cx| {
+                                if v.location() != &from { return; }
+                                if nested && open_folder_tab {
+                                    cx.emit(FolderEvent::OpenInNewTab(Location::Path(path)));
+                                } else {
+                                    v.navigate(Location::Path(path), cx);
+                                }
+                            });
+                        }
+                    }).detach();
+                }
+                ArchiveOpen::NewWindow => cx.emit(FolderEvent::OpenInNewWindow(Location::Path(path))),
+                ArchiveOpen::NewTab => cx.emit(FolderEvent::OpenInNewTab(Location::Path(path))),
+                _ if open_folder_tab => cx.emit(FolderEvent::OpenInNewTab(Location::Path(path))),
+                _ => self.navigate(Location::Path(path), cx),
+            }
         } else if is_lnk(&path) {
             self.open_shortcut(path, cx);
         } else if crate::workspace::opens_in_look(&path, cx) {
             // Settings → DirectLook → "Open pictures in DirectLook": the picture shows in the preview window instead of going to
             // the system's photo viewer, so the arrows in it (and on it) step through the folder it lies in
-            crate::workspace::open_in_quick_look(path, e.size);
+            crate::workspace::open_in_quick_look(path, size);
         } else {
             open_in_background_sorted(path, self.sort.key, self.sort.dir == SortDir::Asc, cx);
         }
@@ -7228,15 +7244,12 @@ impl FolderView {
     }
 
     pub fn open_selected(&mut self, cx: &mut Context<Self>) {
-        // Home's recent item, from rustyfiles' menu on it
         if let Some((path, entry)) = self.home_target() {
             let path = path.clone();
             if entry.is_dir() {
                 self.navigate(Location::Path(path), cx);
-            } else if self.picking {
-                cx.emit(FolderEvent::Picked(vec![path]));
             } else {
-                open_in_background(path, cx);
+                self.open_listed_file(path, entry.size, cx);
             }
             return;
         }
@@ -9224,7 +9237,7 @@ impl FolderView {
                                 this.navigate(Location::Path(dir.to_path_buf()), cx);
                             }
                         } else {
-                            open_in_background(target.clone(), cx);
+                            this.open_listed_file(target.clone(), e.size, cx);
                         }
                     })),
             );
