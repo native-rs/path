@@ -1,5 +1,5 @@
 pub mod flow_link;
-pub use native_contracts::TransferMode;
+pub use native_contracts::{TransferMode, core};
 use std::path::{Path, PathBuf};
 
 pub fn open_archive(path: &Path) -> std::io::Result<()> {

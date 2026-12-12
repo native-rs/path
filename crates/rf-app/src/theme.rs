@@ -79,6 +79,7 @@ fn reread_system_accent() -> bool {
 /// accent needed a restart; and GPUI tells the windows about `ImmersiveColorSet` only when light and dark switch, not when the colour
 /// alone changes. Windows writes the palette to `Explorer\Accent`: one registry notification (no polling) reads it again.
 pub fn follow_system_accent(cx: &mut App) {
+    crate::settings::follow_core(cx);
     use futures::StreamExt as _;
     let (tx, mut rx) = futures::channel::mpsc::unbounded::<()>();
     let watch = rf_win::desktop::regnotify::watch_keys_with(
@@ -404,7 +405,7 @@ pub fn workspace_material(backdrop: crate::settings::BackdropPref, cleartype: bo
 }
 
 pub fn initial_workspace_material(settings: &crate::settings::Settings, picker: bool) -> WindowBackgroundAppearance {
-    let backdrop = workspace_backdrop(settings.backdrop_in_use(), picker_uses_matte(settings, picker), settings.theme);
+    let backdrop = workspace_backdrop(settings.backdrop_in_use(), picker_uses_matte(settings, picker), crate::settings::theme_override());
     workspace_material(backdrop, settings.solid_cleartype).0
 }
 
