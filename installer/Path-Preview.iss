@@ -79,6 +79,12 @@ Filename: "{app}\current\Path.exe"; Description: "Открыть Path"; Flags: p
 Filename: "{app}\current\Path.exe"; Parameters: "--restore-windows-dialogs"; Flags: runhidden waituntilterminated; RunOnceId: "PathDialogRestore"
 Filename: "{app}\current\Path.exe"; Parameters: "--restore-explorer-folders"; Flags: runhidden waituntilterminated; RunOnceId: "PathFolderRestore"
 
+[UninstallDelete]
+Type: files; Name: "{app}\data\rebuilt-update\Path-Rebuilt-Preview-Setup.exe"
+Type: files; Name: "{app}\data\rebuilt-update\download.part"
+Type: files; Name: "{app}\data\rebuilt-update\cache.lock"
+Type: dirifempty; Name: "{app}\data\rebuilt-update"
+
 [Messages]
 WelcomeLabel1=Установка Path
 WelcomeLabel2=Файловый менеджер native. для Windows.
