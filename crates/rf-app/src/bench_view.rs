@@ -35,6 +35,7 @@ struct State {
     machine: Option<Machine>,
     off: HashSet<AppKind>,
     running: Option<(Arc<Mutex<Shared>>, Arc<AtomicBool>)>,
+    clearing: bool,
     progress: Option<Progress>,
     results: Option<Results>,
     error: Option<String>,
@@ -47,24 +48,28 @@ impl Global for State {}
 
 fn state(cx: &mut App) -> &mut State {
     if !cx.has_global::<State>() {
-        let detected = rf_win::bench::detect();
         cx.set_global(State {
-            detected,
+            detected: Vec::new(),
             machine: None,
             off: HashSet::new(),
             running: None,
+            clearing: false,
             progress: None,
-            results: crate::bench::last_results(),
+            results: None,
             error: None,
             race: OpenTest::Files100k,
             replay: Instant::now() - Duration::from_secs(600),
             note: None,
         });
-        // the machine line reads the registry and asks the disk: not on the UI thread
         cx.spawn(async move |cx| {
-            let m = cx.background_spawn(async { rf_win::bench::machine(&crate::bench::bench_dir()) }).await;
+            let (detected, results, machine) = cx.background_spawn(async {
+                (rf_win::bench::detect(), crate::bench::last_results(), rf_win::bench::machine(&crate::bench::bench_dir()))
+            }).await;
             cx.update(|cx| {
-                cx.global_mut::<State>().machine = Some(m);
+                let st = cx.global_mut::<State>();
+                st.detected = detected;
+                st.results = results;
+                st.machine = Some(machine);
                 cx.refresh_windows();
             });
         })
@@ -168,7 +173,7 @@ fn speedup(r: &Results, test: OpenTest, other: AppKind) -> Option<(f64, f64)> {
 
 fn start(cx: &mut App) {
     let st = state(cx);
-    if st.running.is_some() {
+    if st.machine.is_none() || st.running.is_some() || st.clearing {
         return;
     }
     let mut apps = vec![crate::bench::rustyfiles_app()];
@@ -181,14 +186,19 @@ fn start(cx: &mut App) {
     st.progress = None;
     {
         let shared = shared.clone();
-        std::thread::Builder::new()
+        let worker = std::thread::Builder::new()
             .name("rf-bench".into())
             .spawn(move || {
                 let report = |p: Progress| shared.lock().progress = Some(p);
                 let r = crate::bench::run(&plan, &report, &cancel).map_err(|e| format!("{e:#}"));
                 shared.lock().done = Some(r);
-            })
-            .ok();
+            });
+        if let Err(error) = worker {
+            st.running = None;
+            st.error = Some(error.to_string());
+            cx.refresh_windows();
+            return;
+        }
     }
     // mirror the thread's progress into the page until it finishes
     cx.spawn(async move |cx| {
@@ -521,12 +531,16 @@ fn copy_picture(window: &Window, cx: &mut App) {
     let svg = card_svg(&r);
     // drawn off the UI thread: the first drawing also reads the system's fonts, which took long enough to freeze the window
     cx.spawn(async move |cx| {
-        let pic = cx.background_executor().spawn(async move { rf_win::bench::render_card(&svg, 1.0, crate::brand::FONTS) }).await;
+        let pic = cx.background_executor().spawn(async move {
+            let pic = rf_win::bench::render_card(&svg, 1.0, crate::brand::FONTS)?;
+            let dir = crate::bench::bench_dir();
+            if std::fs::create_dir_all(&dir).is_ok() {
+                let _ = std::fs::write(dir.join("Path-speed-test.png"), &pic.png);
+            }
+            Ok::<_, anyhow::Error>(pic)
+        }).await;
         let _ = cx.update(|cx| match pic {
             Ok(pic) => {
-                // also kept as a file next to the results, for attaching
-                let path = crate::bench::bench_dir().join("Path-speed-test.png");
-                let _ = std::fs::write(&path, &pic.png);
                 let ok = owner.is_some_and(|h| rf_win::clipboard::set_image(windows::Win32::Foundation::HWND(h as *mut _), pic.width, pic.height, &pic.rgba, &pic.png).is_ok());
                 note(if ok { t!("Sonuç kartı panoya kopyalandı") } else { t!("Panoya kopyalanamadı") }, cx);
             }
@@ -603,12 +617,18 @@ fn shell(p: &Palette) -> Div {
 }
 
 pub fn page(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
+    let star_asked = cx.global::<Settings>().star_asked;
     let st = state(cx);
+    let Some(machine) = &st.machine else {
+        return vec![shell(p).child(v_flex().p_4().gap_1()
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(t!("Bu bilgisayarda hız testi")))
+            .child(div().text_xs().text_color(p.text_secondary).child(t!("Bilgisayar okunuyor…")))).into_any_element()];
+    };
     let running = st.running.is_some();
     let mut out = Vec::new();
 
     // intro: what it does, on which machine, with which apps
-    let machine = st.machine.as_ref().map(machine_line).unwrap_or_default();
+    let machine = machine_line(machine);
     let mut chips = h_flex().gap_2().flex_wrap().child(chip(p, "bench-app-rf", app_label(AppKind::Rustyfiles), true, true, |_| {}));
     let installed: Vec<AppKind> = st.detected.iter().map(|a| a.kind).collect();
     for kind in [AppKind::Explorer, AppKind::Files, AppKind::FilePilot, AppKind::Arke, AppKind::ExplorerPlusPlus, AppKind::DoubleCommander, AppKind::Sigma] {
@@ -628,6 +648,8 @@ pub fn page(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
                 c.store(true, Ordering::Relaxed);
             }
         })
+    } else if st.clearing {
+        div().text_sm().text_color(p.text_secondary).child(t!("Çıkarılıyor…")).into_any_element()
     } else {
         button("bench-start", p, L::Play, if st.results.is_some() { t!("Yeniden çalıştır") } else { t!("Testi başlat") }, true, |_, cx| start(cx))
     };
@@ -644,7 +666,7 @@ pub fn page(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
                         .flex_1()
                         .min_w_0()
                         .child(div().font_weight(FontWeight::SEMIBOLD).child(t!("Bu bilgisayarda hız testi")))
-                        .child(div().text_xs().text_color(p.text_secondary).child(if machine.is_empty() { t!("Bilgisayar okunuyor…").to_string() } else { machine })),
+                        .child(div().text_xs().text_color(p.text_secondary).child(machine)),
                 )
                 .child(action),
         )
@@ -670,18 +692,17 @@ pub fn page(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
     }
     out.push(shell(p).child(intro).into_any_element());
 
-    let Some(r) = st.results.clone() else { return out };
+    let Some(r) = st.results.as_ref() else { return out };
     let race = st.race;
     let elapsed = st.replay.elapsed().as_secs_f64() * 1000.0;
     let note_text = st.note.as_ref().filter(|n| n.1.elapsed() < Duration::from_millis(2500)).map(|n| n.0.clone());
-    out.push(race_card(p, &r, race, elapsed));
-    out.push(table_card(p, &r));
-    if let Some(e) = engines_card(p, &r) {
+    out.push(race_card(p, r, race, elapsed));
+    out.push(table_card(p, r));
+    if let Some(e) = engines_card(p, r) {
         out.push(e);
     }
-    let star_asked = cx.global::<Settings>().star_asked;
     if !star_asked {
-        out.push(star_card(p, &r));
+        out.push(star_card(p, r));
     }
     out.push(share_card(p, note_text));
     out.push(
@@ -693,21 +714,30 @@ pub fn page(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
             .child(div().flex_1().min_w_0().child(t!(
                 "Ortanca değerler (3 çalıştırma, ısınma turu sayılmaz). Süre: uygulama başlatıldığından pencere içeriği 500 ms boyunca değişmeyene dek. * işaretli değerlerde uygulama zaten çalışıyordu: işlemci pencere açıldıktan sonrasını, bellek tüm süreci gösterir. Bellek, Görev Yöneticisi'nin gösterdiği değerdir."
             )))
-            .child(
-                div()
+            .when(!running && !st.clearing, |d| d.child(div()
                     .id("bench-delete")
                     .cursor_pointer()
                     .text_color(p.accent)
                     .hover(|s| s.underline())
                     .child(t!("Test dosyalarını sil"))
                     .on_click(|_, _, cx| {
-                        std::thread::spawn(|| {
-                            let _ = crate::bench::delete_test_files();
-                        });
-                        state(cx).results = None;
+                        let st = state(cx);
+                        if st.clearing || st.running.is_some() { return; }
+                        st.clearing = true;
+                        cx.spawn(async move |cx| {
+                            let result = cx.background_spawn(async { crate::bench::delete_test_files() }).await;
+                            cx.update(|cx| {
+                                let st = state(cx);
+                                st.clearing = false;
+                                match result {
+                                    Ok(()) => { st.results = None; st.error = None; }
+                                    Err(e) => st.error = Some(e.to_string()),
+                                }
+                                cx.refresh_windows();
+                            });
+                        }).detach();
                         cx.refresh_windows();
-                    }),
-            )
+                    })))
             .into_any_element(),
     );
     out
