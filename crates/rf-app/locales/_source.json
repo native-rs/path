@@ -99,13 +99,13 @@
   "id": "d04443e4",
   "key": "Yayımlanmış bir Path sürümü bulunamadı.",
   "tr": "Yayımlanmış bir Path sürümü bulunamadı.",
-  "en": "No published Path releases were found."
+  "en": "GitHub has no published Path Rebuilt releases yet."
  },
  {
   "id": "7e76547f",
   "key": "Daha yeni bir Path sürümü var, ancak doğrulanabilir bir kurulum paketi bulunamadı.",
   "tr": "Daha yeni bir Path sürümü var, ancak doğrulanabilir bir kurulum paketi bulunamadı.",
-  "en": "A newer Path release exists, but no verifiable installer was found."
+  "en": "The newer Path Rebuilt release has no verifiable installer yet."
  },
  {
   "id": "bffe9045",
