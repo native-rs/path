@@ -19,6 +19,14 @@ use windows::{
 };
 
 fn main() {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|x| x == "--native-register")
+    {
+        std::process::exit(i32::from(
+            native_contracts::runtime::register_self("native.path").is_err(),
+        ));
+    }
     let exe = std::env::current_exe().unwrap_or_default();
     let marker = std::fs::read_to_string(exe.with_file_name("installed.path")).ok();
     let mode = InstallMode::from_marker(marker.as_deref());

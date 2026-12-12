@@ -563,7 +563,7 @@ impl PathWindow {
         if entry.is_dir() {
             self.go(path, window, cx);
         } else {
-            let task = cx.background_spawn(async move { shell_open(&path) });
+            let task = cx.background_spawn(async move { open_with_native(&path) });
             cx.spawn(async move |entity, cx| {
                 if !task.await {
                     let _ = entity.update(cx, |this, cx| {
@@ -955,6 +955,33 @@ fn valid_file_name(value: &str) -> bool {
         )
 }
 
+fn open_with_native(path: &Path) -> bool {
+    if path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+        && open_archive(path).is_ok()
+    {
+        return true;
+    }
+    shell_open(path)
+}
+fn open_archive(path: &Path) -> std::io::Result<()> {
+    use native_contracts::{
+        Action,
+        runtime::{Catalog, request},
+    };
+    let catalog = Catalog::current()?;
+    if !catalog.enabled("native.path") {
+        return Err(std::io::ErrorKind::PermissionDenied.into());
+    }
+    let archive = path
+        .to_str()
+        .ok_or(std::io::ErrorKind::InvalidInput)?
+        .to_string();
+    let req = request("native.path", Action::OpenArchive { archive })?;
+    let _process = catalog.dispatch(&req)?;
+    Ok(())
+}
 fn shell_open(path: &Path) -> bool {
     let name = wide(path);
     unsafe {

@@ -11,6 +11,7 @@ name = "Path"
 path = "src/main.rs"
 
 [dependencies]
+native-contracts = { path = "../../vendor/native-sdk/crates/native-contracts" }
 native-bridge = { path = "../../vendor/native-bridge", version = "=0.1.0" }
 native-config = { path = "../../vendor/native-sdk/crates/native-config", version = "=0.1.0" }
 native-fs = { path = "../../vendor/native-sdk/crates/native-fs", version = "=0.1.0" }

@@ -2859,6 +2859,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "native-contracts"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "native-fs"
 version = "0.1.0"
 dependencies = [
@@ -3457,6 +3466,7 @@ dependencies = [
  "image",
  "native-bridge",
  "native-config",
+ "native-contracts",
  "native-fs",
  "native-ui",
  "raw-window-handle",

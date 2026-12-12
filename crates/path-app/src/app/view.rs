@@ -452,15 +452,12 @@ impl PathWindow {
     fn navigation(&self, cx: &Context<Self>) -> Div {
         let theme = self.theme;
         let tab = &self.tabs[self.active];
-        let locations: Vec<_> = self
-            .path()
-            .ancestors()
-            .take(4)
-            .map(Path::to_owned)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .collect();
+        let mut locations: Vec<_> = self.path().ancestors().map(Path::to_owned).collect();
+        locations.reverse();
+        let collapsed = locations.len() > 5;
+        if collapsed {
+            locations.drain(2..locations.len() - 3);
+        }
         let route = if self.editing_address {
             div().size_full().child(self.address.clone())
         } else {
@@ -471,9 +468,14 @@ impl PathWindow {
                 .size_full()
                 .min_w_0()
                 .overflow_hidden()
-                .children(locations.into_iter().map(|path| {
+                .children(locations.into_iter().enumerate().map(|(index, path)| {
                     let current = path == self.path();
-                    let label = title(&path);
+                    let expand = collapsed && index == 1;
+                    let label = if expand {
+                        String::from("…")
+                    } else {
+                        title(&path)
+                    };
                     let id = SharedString::from(path.to_string_lossy().into_owned());
                     button(theme, id)
                         .min_w_0()
@@ -484,7 +486,7 @@ impl PathWindow {
                             button.child(glyph(theme, "chevron-right"))
                         })
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            if current {
+                            if current || expand {
                                 this.edit_address(window, cx);
                             } else {
                                 this.go(path.clone(), window, cx);
@@ -763,14 +765,16 @@ impl PathWindow {
                                         let color = if used >= 0.9 {
                                             theme.tokens.colors.danger
                                         } else {
-                                            Rgb::from_hex(0x777777)
+                                            theme.tokens.colors.muted
                                         };
                                         body.child(
                                             div()
                                                 .w_full()
-                                                .h(px(4.))
+                                                .h(px(f32::from(
+                                                    theme.tokens.metrics.progress_height,
+                                                )))
                                                 .rounded(px(3.))
-                                                .bg(rgb(Rgb::from_hex(0xD9D9D9).hex()))
+                                                .bg(gpui_rgb(theme.tokens.colors.edge))
                                                 .child(
                                                     div()
                                                         .w(relative(used))
@@ -1021,6 +1025,16 @@ impl PathWindow {
                             .flex()
                             .items_center()
                             .gap_2()
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .w(px(f32::from(theme.tokens.metrics.indicator_width)))
+                                    .h(px(f32::from(theme.tokens.metrics.indicator_height)))
+                                    .rounded(px(1.5))
+                                    .when(selected, |bar| {
+                                        bar.bg(gpui_rgb(theme.tokens.colors.action))
+                                    }),
+                            )
                             .child(file_glyph(icon, tone, self.density.icon_size()))
                             .child(div().truncate().child(name.clone())),
                     )

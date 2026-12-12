@@ -2,7 +2,7 @@ name: Windows
 
 on:
   push:
-    branches: [main, path-independent-ui]
+    branches: [main, path-independent-ui, integration/native-platform]
     tags: ['v*.*.*']
   pull_request:
   workflow_dispatch:
