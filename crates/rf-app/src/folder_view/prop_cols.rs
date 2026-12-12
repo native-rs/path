@@ -262,7 +262,7 @@ impl FolderView {
 
     /// The chosen columns (with the widths of a drag in progress); empty, without any allocation, when
     /// none is chosen.
-    fn props_chosen(&self, cx: &App) -> ChosenColumns {
+    pub(super) fn props_chosen(&self, cx: &App) -> ChosenColumns {
         let s = &self.col_prefs(cx).properties;
         if s.is_empty() || !self.props_applicable() {
             return ChosenColumns::default();

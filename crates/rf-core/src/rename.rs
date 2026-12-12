@@ -261,8 +261,8 @@ fn regex_diagnostic(pattern: &str, error: regex::Error) -> String {
 
 /// The Find/Replace pattern, built once for all the items (not per item: with thousands of
 /// files selected that was a regex build per file per keystroke).
-fn find_regex(spec: &RenameSpec) -> Option<Result<regex::Regex, RenameError>> {
-    let Mode::FindReplace { find, case_insensitive, regex, .. } = &spec.mode else { return None };
+fn find_regex(mode: &Mode) -> Option<Result<regex::Regex, RenameError>> {
+    let Mode::FindReplace { find, case_insensitive, regex, .. } = mode else { return None };
     if find.is_empty() {
         return None;
     }
@@ -273,13 +273,14 @@ fn find_regex(spec: &RenameSpec) -> Option<Result<regex::Regex, RenameError>> {
 fn transform(
     item: &RenameItem,
     idx: usize,
-    spec: &RenameSpec,
+    mode: &Mode,
+    include_ext: bool,
     re: Option<&regex::Regex>,
     today: &std::cell::OnceCell<String>,
 ) -> String {
     let (stem, ext) = split_ext(&item.name, item.is_dir);
-    let (target, tail): (&str, &str) = if spec.include_ext { (&item.name, "") } else { (stem, ext) };
-    let body = match &spec.mode {
+    let (target, tail): (&str, &str) = if include_ext { (&item.name, "") } else { (stem, ext) };
+    let body = match mode {
         Mode::FindReplace { replace, regex, .. } => {
             if let Some(re) = re {
                 if *regex {
@@ -293,13 +294,13 @@ fn transform(
         }
         Mode::Pattern { pattern, start, step } => {
             let n = start.saturating_add(step.saturating_mul(idx as i64));
-            let name_tok = if spec.include_ext { item.name.as_str() } else { stem };
+            let name_tok = if include_ext { item.name.as_str() } else { stem };
             expand_pattern(pattern, n, name_tok, ext, item, today)
         }
         Mode::Case(k) => {
             // The extension (when included) is never cased with locale rules: ".AVI" must
             // become ".avi", not ".avı".
-            let (words, ext_part) = if spec.include_ext { split_ext(target, item.is_dir) } else { (target, "") };
+            let (words, ext_part) = if include_ext { split_ext(target, item.is_dir) } else { (target, "") };
             let words = match k {
                 CaseKind::Lower => crate::sort::lower(words),
                 CaseKind::Upper => crate::sort::upper(words),
@@ -318,7 +319,18 @@ fn transform(
 
 /// Computes new names. The result has the same length/order as `items`; an unchanged name is `Ok(old)`.
 pub fn compute(items: &[RenameItem], spec: &RenameSpec) -> Vec<Result<String, RenameError>> {
-    let re = match find_regex(spec) {
+    let existing = spec.existing.iter().map(|name| name.to_lowercase()).collect();
+    compute_with_existing(items, &spec.mode, spec.include_ext, &existing)
+}
+
+/// Reuses the lowercase names of unselected siblings across edits to one rename preview.
+pub fn compute_with_existing(
+    items: &[RenameItem],
+    mode: &Mode,
+    include_ext: bool,
+    existing: &HashSet<String>,
+) -> Vec<Result<String, RenameError>> {
+    let re = match find_regex(mode) {
         Some(Ok(regex)) => Some(regex),
         Some(Err(error)) => return vec![Err(error); items.len()],
         None => None,
@@ -328,7 +340,7 @@ pub fn compute(items: &[RenameItem], spec: &RenameSpec) -> Vec<Result<String, Re
         .iter()
         .enumerate()
         .map(|(i, it)| {
-            let n = transform(it, i, spec, re.as_ref(), &today);
+            let n = transform(it, i, mode, include_ext, re.as_ref(), &today);
             validate(&n)?;
             Ok(n)
         })
@@ -338,7 +350,6 @@ pub fn compute(items: &[RenameItem], spec: &RenameSpec) -> Vec<Result<String, Re
     for n in out.iter().flatten() {
         *count.entry(n.to_lowercase()).or_default() += 1;
     }
-    let existing: HashSet<String> = spec.existing.iter().map(|s| s.to_lowercase()).collect();
     for r in out.iter_mut() {
         if let Ok(n) = r {
             let k = n.to_lowercase();
