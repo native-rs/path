@@ -359,9 +359,9 @@ fn update_jump_list(places: &crate::places::Places) {
     let recent: Vec<(String, PathBuf)> = places
         .recent
         .iter()
-        .filter(|r| r.is_dir && !pins.iter().any(|(_, p)| *p == r.target))
+        .filter(|r| r.entry.is_dir() && !pins.iter().any(|(_, p)| *p == r.target))
         .take(6)
-        .map(|r| (rf_win::localized::label_if_known(&r.target).map_or_else(|| r.name.clone(), |l| l.to_string()), r.target.clone()))
+        .map(|r| (rf_win::localized::label_if_known(&r.target).map_or_else(|| r.entry.name.to_string(), |l| l.to_string()), r.target.clone()))
         .collect();
     let labels = [t!("Yeni pencere"), t!("Yeni sekme"), t!("Sabitlenenler"), t!("Son klasörler")];
     {
@@ -1725,6 +1725,7 @@ impl Workspace {
         let sub = cx.subscribe_in(&tab, window, |this, emitter, ev: &FolderEvent, window, cx| match ev {
             FolderEvent::Picked(paths) => crate::picker::picked(this, paths.clone(), window, cx),
             FolderEvent::SidebarMenu(path) => this.sidebar_menu(path.clone(), window, cx),
+            FolderEvent::NamespaceMenu(location) => this.sidebar_namespace_menu(location.clone(), window, cx),
             FolderEvent::ToOtherPane(kind, paths) => {
                 if let Some(other) = this.other_pane(emitter) {
                     let dest = match other.read(cx).location() {
@@ -8315,7 +8316,9 @@ impl Render for Workspace {
                 .border_color(p.divider)
                 .child(self.shelf.clone())
         });
-        let pane_shown = self.preview_open && self.compact.is_none() && room_for_preview && self.active_tab().read(cx).location().path().is_some();
+        let location = self.active_tab().read(cx).location();
+        let pane_shown = self.preview_open && self.compact.is_none() && room_for_preview
+            && (location.path().is_some() || matches!(location, Location::Home));
         // (the toolbar is drawn before this: a change of room draws once more, so its button follows)
         if self.preview_no_room == room_for_preview {
             self.preview_no_room = !room_for_preview;

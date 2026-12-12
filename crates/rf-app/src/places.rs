@@ -144,10 +144,20 @@ pub struct Pinned {
 
 #[derive(Clone)]
 pub struct Recent {
-    pub name: String,
+    pub entry: rf_core::Entry,
     pub target: PathBuf,
     pub used_ms: i64,
-    pub is_dir: bool,
+}
+
+impl Recent {
+    fn from_metadata(target: PathBuf, used_ms: i64, meta: &std::fs::Metadata) -> Self {
+        use std::os::windows::fs::MetadataExt;
+        let name = target.file_name().unwrap_or(target.as_os_str()).to_string_lossy();
+        let kind = if meta.is_dir() { rf_core::EntryKind::Dir } else { rf_core::EntryKind::File };
+        let entry = rf_core::Entry::new(&name, kind, meta.len(), meta.modified().map_or(0, ms_of),
+            meta.created().map_or(0, ms_of), meta.file_attributes());
+        Self { entry, target, used_ms }
+    }
 }
 
 /// Adds `path` to the sidebar's Drives section, or takes it out when it is there (issue 408).
@@ -259,11 +269,25 @@ fn arrived_file(e: &std::fs::DirEntry, meta: &std::fs::Metadata, since: i64) -> 
         return None;
     }
     let at = ms_of(meta.created().or_else(|_| meta.modified()).ok()?);
-    (at >= since).then(|| Recent { name, target: e.path(), used_ms: at, is_dir: false })
+    (at >= since).then(|| Recent::from_metadata(e.path(), at, meta))
 }
 
 #[cfg(test)]
 mod arrived_tests {
+    #[test]
+    fn recent_preview_uses_file_metadata_and_preserves_directory_kind() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/places.rs");
+        for target in [path.as_path(), path.parent().unwrap()] {
+            let metadata = std::fs::metadata(target).unwrap();
+            let recent = super::Recent::from_metadata(target.to_owned(), 42, &metadata);
+            assert_eq!(recent.entry.is_dir(), metadata.is_dir());
+            assert_eq!(recent.entry.size, metadata.len());
+            assert_eq!(recent.entry.modified_ms, super::ms_of(metadata.modified().unwrap()));
+            assert_eq!(&*recent.entry.name, target.file_name().unwrap().to_str().unwrap());
+            assert_eq!(recent.used_ms, 42);
+        }
+    }
+
     #[test]
     fn files_in_downloads_and_in_its_folders_one_level_down_count_and_deeper_ones_do_not() {
         let root = std::env::temp_dir().join(format!("rf-arrived-{}", std::process::id()));
@@ -273,7 +297,7 @@ mod arrived_tests {
         std::fs::write(root.join("b.crdownload"), b"x").unwrap();
         std::fs::write(root.join("Nectarlink").join("photo.jpg"), b"x").unwrap();
         std::fs::write(root.join("Nectarlink").join("deeper").join("far.jpg"), b"x").unwrap();
-        let mut names: Vec<String> = super::arrived_in(&root, 0).into_iter().map(|r| r.name).collect();
+        let mut names: Vec<String> = super::arrived_in(&root, 0).into_iter().map(|r| r.entry.name.to_string()).collect();
         names.sort();
         assert_eq!(names, ["a.pdf", "photo.jpg"], "a download being written and a file two levels down are not counted");
         // nothing made since a moment in the future
@@ -326,7 +350,7 @@ fn arrivals() -> Vec<Recent> {
         .filter(|(_, at)| *at >= since)
         .filter_map(|(p, at)| {
             let meta = std::fs::metadata(&p).ok()?;
-            Some(Recent { name: p.file_name()?.to_string_lossy().into_owned(), target: p, used_ms: at, is_dir: meta.is_dir() })
+            Some(Recent::from_metadata(p, at, &meta))
         })
         .collect()
 }
@@ -350,14 +374,7 @@ fn windows_recent(limit: usize) -> Vec<Recent> {
             continue;
         }
         let Ok(meta) = std::fs::metadata(&info.target) else { continue };
-        out.push(Recent {
-            // a drive's root has no file name (a terminal or a program opened on "D:\" puts it here): it is shown by its path, not
-            // as an empty row (issue 623)
-            name: info.target.file_name().map_or_else(|| info.target.display().to_string(), |n| n.to_string_lossy().into_owned()),
-            target: info.target,
-            used_ms: t.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0),
-            is_dir: meta.is_dir(),
-        });
+        out.push(Recent::from_metadata(info.target, ms_of(t), &meta));
         if out.len() >= limit {
             break;
         }
@@ -367,7 +384,8 @@ fn windows_recent(limit: usize) -> Vec<Recent> {
 
 /// The two lists show the same files at the same times: nothing to draw again.
 fn same_recent(a: &[Recent], b: &[Recent]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.target == y.target && x.used_ms == y.used_ms && x.is_dir == y.is_dir)
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.target == y.target && x.used_ms == y.used_ms && x.entry.kind == y.entry.kind && x.entry.modified_ms == y.entry.modified_ms
+        && x.entry.created_ms == y.entry.created_ms && x.entry.size == y.entry.size && x.entry.attrs == y.entry.attrs)
 }
 
 /// Whether two paths name the same folder, whatever the letters' case and a trailing separator. Pure.
@@ -637,7 +655,7 @@ impl Places {
                 let began = std::time::Instant::now();
                 let read = cx.background_spawn(async move {
                     let recent = load_recent(RECENT_SHOWN);
-                    rf_win::localized::warm(recent.iter().filter(|r| r.is_dir).flat_map(|r| crate::nav_touch::label_paths(&r.target)));
+                    rf_win::localized::warm(recent.iter().filter(|r| r.entry.is_dir()).flat_map(|r| crate::nav_touch::label_paths(&r.target)));
                     (recent, rf_win::dock::startrecent::recent_tracking_on())
                 });
                 let (recent, tracking) = read.await;
@@ -699,7 +717,7 @@ impl Places {
             let recent = load_recent(RECENT_SHOWN);
             // the localized names the jump list and the Home view show for these folders are read here, on this thread: the
             // drawing only looks in the cache (see rf_win::localized::label_if_known)
-            rf_win::localized::warm(recent.iter().filter(|r| r.is_dir).flat_map(|r| crate::nav_touch::label_paths(&r.target)));
+            rf_win::localized::warm(recent.iter().filter(|r| r.entry.is_dir()).flat_map(|r| crate::nav_touch::label_paths(&r.target)));
             (recent, rf_win::dock::startrecent::recent_tracking_on(), load_cloud_and_wsl())
         });
         self._task = Some(cx.spawn(async move |this, cx| {
@@ -834,7 +852,7 @@ mod recent_merge_tests {
     use std::path::PathBuf;
 
     fn r(p: &str, at: i64) -> Recent {
-        Recent { name: p.into(), target: PathBuf::from(p), used_ms: at, is_dir: false }
+        Recent { entry: rf_core::Entry::new(p, rf_core::EntryKind::File, 0, 0, 0, 0), target: PathBuf::from(p), used_ms: at }
     }
 
     /// Issue 421: downloads and copies join Windows' recent items: newest first, each place once, at most the limit.

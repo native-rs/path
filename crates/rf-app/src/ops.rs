@@ -1184,6 +1184,10 @@ impl FolderView {
         self.current_dir().or_else(|| items.first().and_then(|p| p.parent()).map(|p| p.to_path_buf()))
     }
 
+    pub(crate) fn offers_file_location(&self, items: &[PathBuf]) -> bool {
+        (self.is_search() || self.home_target().is_some()) && matches!(items, [path] if path.file_name().is_some())
+    }
+
     pub fn show_native_menu(&mut self, background: bool, window: &mut Window, cx: &mut Context<Self>) {
         let items = if background { Vec::new() } else { self.selection_paths() };
         let Some(dir) = self.menu_dir(&items) else { return };
@@ -1202,7 +1206,7 @@ impl FolderView {
             ]
         } else {
             let mut v = Vec::new();
-            if self.is_search() && items.len() == 1 {
+            if self.offers_file_location(&items) {
                 v.push(item(MENU_OPEN_LOCATION, t!("Dosya konumunu aç")));
             }
             if single_dir {
@@ -1378,10 +1382,7 @@ impl FolderView {
                 MenuOutcome::Custom(MENU_BULK_RENAME) => cx.emit(crate::folder_view::FolderEvent::BulkRename(tag_items.clone())),
                 MenuOutcome::Custom(MENU_OPEN_LOCATION) => {
                     if let Some(p) = tag_items.first() {
-                        if let (Some(parent), Some(name)) = (p.parent(), p.file_name()) {
-                            v.set_reselect(name.to_string_lossy().into_owned());
-                            v.navigate(rf_core::Location::Path(parent.to_path_buf()), cx);
-                        }
+                        v.show_location(p, cx);
                     }
                 }
                 _ => {}
