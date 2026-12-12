@@ -1,0 +1,13 @@
+{
+  "id": "native.disk",
+  "name": "Disk",
+  "group": "files",
+  "help": "Анализ дисков",
+  "about": "Проверь, какие папки и файлы занимают больше всего места.",
+  "tags": "размер объём место",
+  "schema": 1,
+  "version": "0.1.0",
+  "intents": [
+    "folder.analyze"
+  ]
+}
