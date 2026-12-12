@@ -1,6 +1,9 @@
 //! English translations: (Turkish source string, English). Generated table; keep keys unique.
 
 pub const EN: &[(&str, &str)] = &[
+    ("Path ayarları.toml", "Path settings.toml"),
+    ("Path yer imleri.html", "Path bookmarks.html"),
+    ("Path görev çubuğu (önizleme)", "Path taskbar (preview)"),
     ("Gezinme simgeleri", "Navigation icons"),
     ("Sabitlenmiş konumlar ve sürücüler için simgeler", "Icons for pinned places and drives"),
     ("Dosyayı Peek ile önizle", "Preview file in Peek"),
