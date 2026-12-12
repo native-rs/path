@@ -1979,6 +1979,7 @@ impl FolderView {
         self.column_cache.clear();
         // F5 measures folder sizes afresh (deep changes don't move a folder's own date)
         if let Some(p) = self.location().path() {
+            crate::image_cache::refresh_preview_pictures(p, cx);
             rf_win::foldersize::shared_cache().invalidate(p);
             rf_win::everything::forget(p);
         }
