@@ -380,6 +380,7 @@ impl Preview {
         facts.push(format::datetime(e.modified_ms));
         v_flex()
             .size_full()
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::target_menu))
             .gap_3()
             // absolute child = a definite box, so `contain` fits instead of overflowing
             .child(div().flex_1().min_h_0().w_full().relative().overflow_hidden().child(div().absolute().inset_0().child(visual)))
@@ -1164,6 +1165,7 @@ impl Render for Preview {
         if let Some(size) = self.wide {
             return self.render_wide(path, e, size, window, cx);
         }
+        col = col.on_mouse_down(MouseButton::Right, cx.listener(Self::target_menu));
         let cat = icons::category(&e);
         let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
         let real = self.real_of(&path);
@@ -1295,6 +1297,31 @@ impl Render for Preview {
 }
 
 impl Preview {
+    fn target_menu(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::fluent_menu::{self, Item, Menu, MenuIcon};
+
+        let Some((path, _)) = &self.target else { return };
+        let prefs = &cx.global::<crate::settings::Settings>().menu;
+        let mut items = Vec::new();
+        if prefs.copy_path {
+            let path = path.clone();
+            items.push(Item::action(t!("Yolu kopyala"), MenuIcon::Lucide(L::ClipboardCopy), move |_, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string()));
+            }));
+        }
+        if prefs.properties {
+            let path = path.clone();
+            let images = self.images.clone();
+            items.push(Item::action(t!("Özellikler"), MenuIcon::Lucide(L::Info), move |_, cx| {
+                crate::properties_view::open(vec![path.clone()], images.clone(), cx);
+            }));
+        }
+        if !items.is_empty() {
+            cx.stop_propagation();
+            fluent_menu::show_pointer_context(Menu { quick: Vec::new(), items }, ev.position, None, window, cx);
+        }
+    }
+
     fn measure_action(&self, path: &Path, e: &Entry, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
         if e.is_dir() {
             // a folder's size on request (discussion 1127): the button until it is asked for
