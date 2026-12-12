@@ -1,0 +1,90 @@
+name: Windows
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    env:
+      CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Windows targets
+        run: rustup target add x86_64-pc-windows-msvc i686-pc-windows-msvc
+      - name: Test Path contracts and file operations
+        run: cargo test --locked -p path-integrations -p rf-core --lib
+      - name: Build Path and DirectLook
+        run: cargo build --locked --profile fast --target x86_64-pc-windows-msvc -p path-app --bin Path -p rf-app --bin directlook
+      - name: Build x64 dialog library
+        run: cargo build --locked --profile fast --target x86_64-pc-windows-msvc -p rf-dialog --lib
+      - name: Build x86 dialog library
+        run: cargo build --locked --profile fast --target i686-pc-windows-msvc -p rf-dialog --lib
+      - name: Package Path
+        shell: pwsh
+        run: |
+          $version = (Get-Content installer/preview-version.txt -Raw).Trim()
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$version") { throw 'Incorrect release tag.' }
+          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'
+          if (!(Test-Path -LiteralPath $iscc)) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          ./tools/package-preview.ps1 -BuildDirectory target/x86_64-pc-windows-msvc/fast -X86BuildDirectory target/i686-pc-windows-msvc/fast -InnoSetup $iscc
+      - uses: actions/upload-artifact@v4
+        with:
+          name: path-windows-x64
+          path: |
+            dist/Path-Rebuilt-Preview-Setup-*.exe
+            dist/Path-Rebuilt-Preview-Setup-*.exe.sha256
+          if-no-files-found: error
+
+  preview:
+    needs: build
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: preview-publish
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: path-windows-x64
+          path: publish
+      - name: Publish verified Windows Preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(cat installer/preview-version.txt)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          tag="v$version"
+          cd publish
+          asset="Path-Rebuilt-Preview-Setup-$version.exe"
+          test -s "$asset"
+          sha256sum "$asset" > "$asset.sha256"
+          sha256sum -c "$asset.sha256"
+          if gh release view "$tag" --json isDraft,isPrerelease,assets > "$RUNNER_TEMP/existing.json"; then
+            jq -e --arg file "$asset" '.isPrerelease and (.isDraft | not) and (.assets | map(.name) | index($file) != null and index($file + ".sha256") != null)' "$RUNNER_TEMP/existing.json"
+            echo "Version already published. Existing assets kept."
+            exit 0
+          fi
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" >/dev/null 2>&1; then
+            test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)" = "$GITHUB_SHA"
+          fi
+          gh release create "$tag" "$asset" "$asset.sha256" --target "$GITHUB_SHA" --prerelease --latest=false \
+            --title "Path Rebuilt $version Preview" --notes "Windows 11 x64. Установщик $asset и контрольная сумма SHA-256."
+          gh release view "$tag" --json url,assets,isPrerelease
