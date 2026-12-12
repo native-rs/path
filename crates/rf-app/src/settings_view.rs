@@ -3103,16 +3103,15 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         Some(t!("Önizleme seçilen klasörün boyutunu kendiliğinden hesaplamaz; altındaki Boyutu hesapla düğmesine basılınca hesaplar")),
         sw("preview-folder-size", p, s.preview_folder_size_on_request, |s, v| s.preview_folder_size_on_request = v),
     )));
-    // the sidebar's rows with Windows' own pictures, as the Explorer look has them (issue 1211); that look has them anyway
-    if !s.windows_file_explorer_theme {
-        v.push((ag(AppearanceGroup::Sidebar), card(
-            p,
-            L::Image,
-            t!("Kenar çubuğunda Windows simgeleri"),
-            Some(t!("Kenar çubuğunun satırlarında Windows Dosya Gezgini'nin simgeleri")),
-            sw("sidebar-win-icons", p, s.sidebar_windows_icons, |s, v| s.sidebar_windows_icons = v),
-        )));
-    }
+    v.push((ag(AppearanceGroup::Sidebar), card(
+        p,
+        L::Image,
+        t!("Gezinme simgeleri"),
+        Some(t!("Sabitlenmiş konumlar ve sürücüler için simgeler")),
+        dropdown("sidebar-win-icons", p, s.sidebar_system_icons,
+            vec![(None, t!("Otomatik").into()), (Some(false), "native.".into()), (Some(true), "Windows".into())],
+            |s, v| { s.sidebar_system_icons = v; s.sidebar_windows_icons = false; }),
+    )));
     let hidden = s.sidebar_hidden.clone();
     let libs = s.show_libraries;
     let user_folders = s.sidebar_user_folders;

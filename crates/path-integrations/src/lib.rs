@@ -19,6 +19,37 @@ pub fn open_archive(path: &Path) -> std::io::Result<()> {
     let _process = catalog.dispatch(&req)?;
     Ok(())
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Companion {
+    Peek,
+    Find,
+    Disk,
+}
+
+impl Companion {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Peek => "Peek",
+            Self::Find => "Find",
+            Self::Disk => "Disk",
+        }
+    }
+
+    pub fn open(self, path: &Path) -> std::io::Result<()> {
+        use native_contracts::{Action, AppId, manifest::Intent, runtime::{Catalog, request}};
+        let (id, intent) = match self {
+            Self::Peek => ("native.peek", Intent::Preview),
+            Self::Find => ("native.find", Intent::Search),
+            Self::Disk => ("native.disk", Intent::Analyze),
+        };
+        let path = path.to_str().ok_or(std::io::ErrorKind::InvalidInput)?.to_owned();
+        let app = AppId::parse(id).expect("built-in component ID");
+        let req = request("native.path", Action::OpenWith { app, intent, path })?;
+        Catalog::current()?.dispatch(&req)?;
+        Ok(())
+    }
+}
+
 /// Only fall back before submission. A lost acknowledgement must not cause a second copy.
 pub fn submit_to_flow(
     use_flow: bool,

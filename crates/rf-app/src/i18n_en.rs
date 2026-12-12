@@ -1,6 +1,14 @@
 //! English translations: (Turkish source string, English). Generated table; keep keys unique.
 
 pub const EN: &[(&str, &str)] = &[
+    ("Gezinme simgeleri", "Navigation icons"),
+    ("Sabitlenmiş konumlar ve sürücüler için simgeler", "Icons for pinned places and drives"),
+    ("Dosyayı Peek ile önizle", "Preview file in Peek"),
+    ("Bu klasörde Find ile ara", "Search this folder in Find"),
+    ("Bu klasörü Disk ile incele", "Analyze this folder in Disk"),
+    ("Önizlemek için bir dosya seçin.", "Select a file to preview."),
+    ("Önce bir dosya sistemi klasörü açın.", "Open a filesystem folder first."),
+    ("Yolu, uygulamanın kurulumunu ve Hub bağlantısını kontrol edin.", "Check the path, the app installation and its integration in Hub."),
     ("Dosya veya klasör bulunamadı.", "File or folder not found."),
     ("Erişim reddedildi.", "Access denied."),
     ("Dosya başka bir programda açık. Kapatıp tekrar deneyin.", "The file is open in another program. Close it and try again."),

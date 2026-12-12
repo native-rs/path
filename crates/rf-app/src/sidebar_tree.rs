@@ -890,7 +890,7 @@ impl SidebarTree {
         let (dir, name) = (info.path.parent().unwrap_or_else(|| std::path::Path::new("")), info.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
         let e = rf_core::Entry::new(&name, rf_core::EntryKind::Dir, 0, 0, 0, 0x10 | 0x1);
         // Pack lookup (including `desktop.ini`) runs on a worker. The shell call stays the native path when no pack is active.
-        let folder_picture = if freedesktop {
+        let folder_picture = if freedesktop && (root.is_none() || cx.global::<crate::settings::Settings>().sidebar_system_icons.is_none()) {
             let mut names: Vec<&'static str> = match root {
                 Some(kind) => root_icon_names(kind).to_vec(),
                 None => crate::icon_theme::special_folder_names(info.path).to_vec(),
@@ -919,11 +919,7 @@ impl SidebarTree {
             None
         };
         let tag_dot = info.path.parent().and_then(|_| crate::tags::first_color(info.path, cx));
-        // Windows' own pictures for the roots: the Explorer look's, or the other look's with its switch on (issue 1211)
-        let windows_icons = {
-            let s = cx.global::<crate::settings::Settings>();
-            s.windows_file_explorer_theme || s.sidebar_windows_icons
-        };
+        let windows_icons = cx.global::<crate::settings::Settings>().sidebar_uses_shell();
         let root_drive_icon = (windows_icons
             && matches!(root, Some(RootKind::Fixed | RootKind::Removable | RootKind::Network | RootKind::Optical | RootKind::External)))
         .then(|| {

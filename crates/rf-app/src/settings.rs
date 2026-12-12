@@ -883,9 +883,11 @@ pub struct Settings {
     pub toolbar_look: Vec<String>,
     /// The size of the command bar's pictures (issue 248).
     pub toolbar_icon_size: ToolbarIconSize,
-    /// The sidebar's rows (and the folder tree's drives) have Windows' own pictures, as in the Explorer look, in the other look
-    /// too (issue 1211). Off.
+    /// Legacy profiles could enable Windows navigation icons outside the Explorer layout.
     pub sidebar_windows_icons: bool,
+    /// None preserves the configured theme and the legacy per-sidebar switch.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sidebar_system_icons: Option<bool>,
     /// The command bar's pictures in the accent colour, as Files draws them (issue 413). Off.
     pub toolbar_accent_icons: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -1704,6 +1706,7 @@ impl Default for Settings {
             toolbar_look: Vec::new(),
             toolbar_icon_size: ToolbarIconSize::Medium,
             sidebar_windows_icons: false,
+            sidebar_system_icons: None,
             toolbar_accent_icons: false,
             toolbar_extra: Vec::new(),
             toolbar_commands: Vec::new(),
@@ -2328,6 +2331,10 @@ const DEFAULT_SIDEBAR_WIDTH: f32 = 232.;
 const DEFAULT_EXPLORER_SIDEBAR_WIDTH: f32 = 366.;
 
 impl Settings {
+    pub fn sidebar_uses_shell(&self) -> bool {
+        self.sidebar_system_icons.unwrap_or(self.windows_file_explorer_theme || self.sidebar_windows_icons)
+    }
+
     /// Whether a sidebar section is folded shut (`sidebar_folded`).
     pub(crate) fn sidebar_section_folded(&self, key: &str) -> bool {
         self.sidebar_folded.iter().any(|k| k == key)
@@ -2828,6 +2835,24 @@ mod tests {
     }
 
     use super::{Settings, ThemePref};
+
+    #[test]
+    fn sidebar_icons_preserve_legacy_preferences_until_overridden() {
+        for explorer in [false, true] {
+            for legacy in [false, true] {
+                let profile = format!("windows_file_explorer_theme = {explorer}\nsidebar_windows_icons = {legacy}");
+                let old = Settings::parse_lenient(&profile).unwrap();
+                assert_eq!(old.sidebar_uses_shell(), explorer || legacy);
+                for shell in [false, true] {
+                    let chosen = Settings::parse_lenient(&format!("{profile}\nsidebar_system_icons = {shell}")).unwrap();
+                    let back: Settings = toml::from_str(&toml::to_string(&chosen).unwrap()).unwrap();
+                    assert_eq!(back.sidebar_uses_shell(), shell);
+                    assert_eq!(back.windows_file_explorer_theme, explorer);
+                    assert_eq!(back.icon_theme, old.icon_theme);
+                }
+            }
+        }
+    }
 
     #[test]
     fn extra_compact_sidebar_preserves_existing_density_choices() {

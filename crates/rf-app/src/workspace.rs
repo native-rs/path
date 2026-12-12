@@ -2625,6 +2625,29 @@ impl Workspace {
         cx.notify();
     }
 
+    fn open_companion(&self, tool: path_integrations::Companion, window: &mut Window, cx: &mut Context<Self>) {
+        use path_integrations::Companion;
+        let tab = self.active_tab().read(cx);
+        let target = match tool {
+            Companion::Peek => tab.preview_target().filter(|(p, e)| !e.is_dir() && crate::archive_view::split_inside(p).is_none()).map(|(p, _)| p),
+            Companion::Find | Companion::Disk => tab.location().path().filter(|p| crate::archive_view::split_inside(p).is_none()).map(Path::to_owned),
+        };
+        let Some(path) = target else {
+            let hint = if tool == Companion::Peek { crate::t!("Önizlemek için bir dosya seçin.") } else { crate::t!("Önce bir dosya sistemi klasörü açın.") };
+            crate::prompt::notice(tool.name(), hint.to_string(), window, cx);
+            return;
+        };
+        let work = cx.background_spawn(async move { tool.open(&path) });
+        cx.spawn_in(window, async move |_, cx| {
+            if let Err(error) = work.await {
+                log::warn!("{} handoff: {error}", tool.name());
+                let _ = cx.update(|window, cx| {
+                    crate::prompt::notice(tool.name(), crate::t!("Yolu, uygulamanın kurulumunu ve Hub bağlantısını kontrol edin.").to_string(), window, cx);
+                });
+            }
+        }).detach();
+    }
+
     /// The command palette (Ctrl+Shift+P), with past folders among the commands unless the setting turned that off.
     fn toggle_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let with_folders = cx.global::<crate::settings::Settings>().palette_folder_history;
@@ -5677,7 +5700,7 @@ impl Workspace {
         let metrics = crate::settings::explorer_metrics();
         let icon_px = if rail { 18. } else { 16. };
         let req_px = crate::image_cache::ICON_PX;
-        let themed = if !matches!(crate::settings::icon_theme(), crate::settings::IconThemePref::Freedesktop) {
+        let themed = if cx.global::<crate::settings::Settings>().sidebar_system_icons.is_some() || !matches!(crate::settings::icon_theme(), crate::settings::IconThemePref::Freedesktop) {
             None
         } else if let Some(path) = target.path() {
             let dir = path.parent().unwrap_or_else(|| std::path::Path::new(""));
@@ -5760,8 +5783,7 @@ impl Workspace {
         };
         let eject_id = id.clone();
         let eject_hover = p.pressed;
-        // Windows' own pictures: the Explorer look's, or the other look's with its switch on (issue 1211)
-        let windows_icons = windows_theme || cx.global::<crate::settings::Settings>().sidebar_windows_icons;
+        let windows_icons = cx.global::<crate::settings::Settings>().sidebar_uses_shell();
         let recycle_icon_watch = windows_icons && matches!(&target, Location::RecycleBin);
         let shell_icon = if windows_icons {
             let icon_px = if rail { 18 } else { 16 };
@@ -8580,6 +8602,9 @@ impl Render for Workspace {
                 this.address.update(cx, |s, cx| s.set_value("@", window, cx));
                 this.update_suggestions("@".into(), cx);
             }))
+            .on_action(cx.listener(|this, _: &PreviewWithPeek, w, cx| this.open_companion(path_integrations::Companion::Peek, w, cx)))
+            .on_action(cx.listener(|this, _: &SearchWithFind, w, cx| this.open_companion(path_integrations::Companion::Find, w, cx)))
+            .on_action(cx.listener(|this, _: &AnalyzeWithDisk, w, cx| this.open_companion(path_integrations::Companion::Disk, w, cx)))
             .on_action(cx.listener(|this, _: &ToggleCommandPalette, window, cx| this.toggle_command_palette(window, cx)))
             .on_action(cx.listener(|this, _: &SearchFolderHistory, window, cx| {
                 this.toggle_palette(crate::command_palette::PaletteMode::Folders, window, cx)
