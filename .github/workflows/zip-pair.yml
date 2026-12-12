@@ -12,10 +12,21 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: cargo build --manifest-path fixture-pack/Cargo.toml --locked -p pack-desktop --config profile.dev.debug=0
+      - name: Confirm the Path build before opening the installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for($i=0;$i -lt 24;$i++){
+            $job = gh api "repos/native-rs/path/actions/runs/48968880557" | ConvertFrom-Json
+            if ($job.head_sha -ne '3596118678f495cd7129f5ce0d5d25f5813702ca') {throw 'Wrong source'}
+            if ($job.status -eq 'completed') {break}
+            Start-Sleep 15
+          }
+          if ($job.conclusion -ne 'success'){throw 'Build not green'}
       - uses: actions/download-artifact@v4
         with:
           github-token: ${{ github.token }}
-          run-id: 48966285149
+          run-id: 48968880557
           name: path-windows-x64
           path: path-installer
       - name: Open a ZIP with Enter in Path and verify extracted bytes
@@ -32,6 +43,16 @@ jobs:
           $exe = (Get-ChildItem path-installer/*.exe)[0]
           $setup = Start-Process $exe.FullName -ArgumentList ('/VERYSILENT /NORESTART /DIR="{0}"' -f $path) -Wait -PassThru
           if ($setup.ExitCode) {throw 'Path installation failed'}
+          $key="$env:LOCALAPPDATA\native\components\native.path.path"
+          if((Get-Content $key -Raw) -ne "$path\Path.exe"){throw 'Preview was not registered'}
+          $stable="$dir\stable"
+          New-Item -ItemType Directory -Force $stable
+          Copy-Item "$path\Path.exe" "$stable\Path.exe"
+          Set-Content "$stable\installed.path" 'native.Path' -Encoding ASCII
+          Start-Process "$stable\Path.exe" -ArgumentList '--native-register' -Wait
+          Start-Process "$path\Path.exe" -ArgumentList '--native-register-preview' -Wait
+          if((Get-Content $key -Raw) -ne "$stable\Path.exe"){throw 'Preview displaced stable'}
+          Write-Host "Stable registration preserved"
           Set-Content "$dir\Смета.txt" 'Контрольные данные'
           Compress-Archive "$dir\Смета.txt" "$source\Проект.zip"
           Add-Type -TypeDefinition @'
