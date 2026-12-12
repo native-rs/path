@@ -1,9 +1,11 @@
 # Captures the main window of a process to a PNG (used for visual checks during development).
-# Usage: powershell -File tools/shot.ps1 -ProcessName rustyfiles -Out shot.png
+# Use -ProcessId to capture a specific Path instance when several builds are open.
+[CmdletBinding(DefaultParameterSetName='ByName')]
 param(
-    [string]$ProcessName = "rustyfiles",
-    [string]$Out = "shot.png",
-    [int]$WaitMs = 0
+    [Parameter(ParameterSetName='ByName',Position=0)] [string]$ProcessName = "Path",
+    [Parameter(Position=1)] [string]$Out = "shot.png",
+    [Parameter(Position=2)] [int]$WaitMs = 0,
+    [Parameter(Mandatory,ParameterSetName='ById')] [int]$ProcessId
 )
 Add-Type -AssemblyName System.Drawing
 Add-Type @"
@@ -19,8 +21,14 @@ public static class W {
 "@
 [W]::SetProcessDPIAware() | Out-Null
 if ($WaitMs -gt 0) { Start-Sleep -Milliseconds $WaitMs }
-$p = Get-Process -Name $ProcessName -ErrorAction Stop | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
-if (-not $p) { throw "no window for $ProcessName" }
+$p = if ($PSCmdlet.ParameterSetName -eq 'ById') {
+    Get-Process -Id $ProcessId -ErrorAction Stop
+} else {
+    $windows = @(Get-Process -Name $ProcessName -ErrorAction Stop | Where-Object { $_.MainWindowHandle -ne 0 })
+    if ($windows.Count -gt 1) { throw "Several $ProcessName windows are open. Specify -ProcessId." }
+    $windows | Select-Object -First 1
+}
+if (!$p -or !$p.MainWindowHandle) { throw 'The target process has no main window.' }
 $h = $p.MainWindowHandle
 $r = New-Object W+RECT
 [W]::GetWindowRect($h, [ref]$r) | Out-Null
@@ -29,8 +37,13 @@ $bmp = New-Object System.Drawing.Bitmap $w, $hh
 $g = [System.Drawing.Graphics]::FromImage($bmp)
 $hdc = $g.GetHdc()
 # PW_RENDERFULLCONTENT = 2 (needed for DirectComposition content)
-[W]::PrintWindow($h, $hdc, 2) | Out-Null
-$g.ReleaseHdc($hdc)
-$bmp.Save($Out, [System.Drawing.Imaging.ImageFormat]::Png)
-$g.Dispose(); $bmp.Dispose()
+try {
+    try {
+        if (![W]::PrintWindow($h, $hdc, 2)) { throw "PrintWindow failed for process $($p.Id)." }
+    } finally { $g.ReleaseHdc($hdc) }
+    $bmp.Save($Out, [System.Drawing.Imaging.ImageFormat]::Png)
+} finally {
+    $g.Dispose()
+    $bmp.Dispose()
+}
 "$w x $hh -> $Out"
