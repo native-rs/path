@@ -2653,7 +2653,7 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         (ag(AppearanceGroup::Theme), backdrop_card(p, s)),
         (ag(AppearanceGroup::Theme), card(
             p,
-            L::Layers,
+            L::SquareMenu,
             t!("Açılır menü malzemesi"),
             Some(t!("Bağlam menülerinin ve açılır listelerin arka planını belirler. Renkler seçili temayı izler.")),
             dropdown(

@@ -81,7 +81,7 @@ pub enum Sub {
 pub const CATS: [(Cat, L, &str); 12] = [
     (Cat::General, L::Settings, "Genel"),
     (Cat::Appearance, L::Palette, "Görünüm"),
-    (Cat::Tabs, L::PanelTop, "Sekmeler"),
+    (Cat::Tabs, L::PanelsTopLeft, "Sekmeler"),
     (Cat::Files, L::Folder, "Dosyalar"),
     (Cat::ContextMenu, L::Menu, "Sağ tık menüsü"),
     (Cat::Input, L::Keyboard, "Klavye ve fare"),
@@ -132,7 +132,7 @@ pub static SUBS: [SubInfo; 45] = [
     s(Sub::AppearanceBars, Cat::Appearance, L::PanelTop, "Araç ve adres çubuğu", "Araç çubuğunun düğmeleri ve sırası, adres çubuğu", true),
     s(Sub::AppearanceSidebar, Cat::Appearance, L::PanelLeft, "Kenar çubuğu", "Bölümler, sürücüler, klasör ağacı, satır yoğunluğu", true),
     s(Sub::AppearanceHome, Cat::Appearance, L::House, "Ana Sayfa", "Ana Sayfa'nın bölümleri", true),
-    s(Sub::Tabs, Cat::Tabs, L::PanelTop, "Sekmeler", "Yeni sekme, son sekme kapanınca, sekme görünümü", true),
+    s(Sub::Tabs, Cat::Tabs, L::PanelsTopLeft, "Sekmeler", "Yeni sekme, son sekme kapanınca, sekme görünümü", true),
     s(Sub::TwinPane, Cat::Tabs, L::Columns2, "Çift bölme", "İki bölme, yönü ve kapanınca ne olacağı", true),
     s(Sub::FilesView, Cat::Files, L::Folder, "Görüntüleme", "Gizli öğeler, uzantılar, küçük resimler", true),
     s(Sub::FilesLayout, Cat::Files, L::LayoutGrid, "Düzen ve sıralama", "Varsayılan düzen, sıralama, gruplama, sütunlar", true),
