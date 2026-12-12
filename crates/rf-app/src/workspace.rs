@@ -1736,7 +1736,7 @@ impl Workspace {
                         _ => None,
                     };
                     if let Some(dest) = dest {
-                        crate::status_center::transfer(cx, *kind, paths.clone(), dest);
+                        crate::flow_transfer::transfer(cx, *kind, paths.clone(), dest, |_, _| {});
                     }
                 }
             }

@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 
@@ -18,7 +19,7 @@ fn notice(message: String, cx: &mut App) {
     }
 }
 
-fn track(id: String, origin: PathBuf, destination: PathBuf, cx: &mut App) {
+fn track(id: String, folders: Vec<PathBuf>, cx: &mut App) {
     if cx.try_global::<Queue>().and_then(|q| q.sender.as_ref()).is_none() {
         let (sender, updates) = flow_link::observe(true);
         cx.set_global(Queue { sender: Some(sender), pending: 0, label: String::new() });
@@ -28,13 +29,17 @@ fn track(id: String, origin: PathBuf, destination: PathBuf, cx: &mut App) {
                     let queue = cx.global_mut::<Queue>();
                     queue.pending = queue.pending.saturating_sub(update.completed.len());
                     let finished = queue.pending == 0;
-                    queue.label = update.badge.map(|b| b.text).filter(|s| !s.is_empty())
-                        .unwrap_or_else(|| if finished { String::new() } else { "Р’ РѕС‡РµСЂРµРґРё".into() });
-                    if finished { queue.sender.take(); }
-                    for (origin, destination, message) in update.completed {
-                        let touched = rf_core::touched::Touched::within(&[origin, destination], Default::default(), |_| true);
+                    if finished {
+                        queue.sender.take();
+                        queue.label.clear();
+                    } else {
+                        queue.label = update.badge.map(|badge| badge.text)
+                            .filter(|text| !text.is_empty()).unwrap_or_else(|| "В очереди".into());
+                    }
+                    for (folders, message) in update.completed {
+                        let touched = rf_core::touched::Touched::within(&folders, Default::default(), |_| true);
                         crate::workspace::reread_touched(&touched, cx);
-                        if message != "Flow Р·Р°РІРµСЂС€РёР» РѕРїРµСЂР°С†РёСЋ" { notice(message.into(), cx); }
+                        if let Some(message) = message { notice(message.into(), cx); }
                     }
                     cx.refresh_windows();
                     finished
@@ -44,14 +49,14 @@ fn track(id: String, origin: PathBuf, destination: PathBuf, cx: &mut App) {
         }).detach();
     }
     let queue = cx.global_mut::<Queue>();
-    if queue.sender.as_ref().is_some_and(|s| s.send(flow_link::Event::Track { id, origin, destination }).is_ok()) {
+    if queue.sender.as_ref().is_some_and(|s| s.send(flow_link::Event::Track { id, folders }).is_ok()) {
         queue.pending += 1;
-        if queue.label.is_empty() { queue.label = "Р’ РѕС‡РµСЂРµРґРё".into(); }
+        if queue.label.is_empty() { queue.label = "В очереди".into(); }
     }
     cx.refresh_windows();
 }
 
-pub fn paste(cx: &mut App, kind: Transfer, paths: Vec<PathBuf>, dest: PathBuf, after: impl FnOnce(Vec<PathBuf>, &mut App) + 'static) {
+pub fn transfer(cx: &mut App, kind: Transfer, paths: Vec<PathBuf>, dest: PathBuf, after: impl FnOnce(Vec<PathBuf>, &mut App) + 'static) {
     if !cx.global::<crate::settings::Settings>().use_native_flow
         || paths.iter().any(|p| p.parent() == Some(dest.as_path()))
     {
@@ -62,15 +67,20 @@ pub fn paste(cx: &mut App, kind: Transfer, paths: Vec<PathBuf>, dest: PathBuf, a
         let mode = match kind { Transfer::Copy => TransferMode::Copy, Transfer::Move => TransferMode::Move };
         let eligible = !crate::archive_view::is_browsable_path(&dest) && !paths.iter().any(|p| crate::archive_view::split_inside(p).is_some());
         let result = path_integrations::submit_to_flow(eligible, mode, &paths, &dest);
-        (result, paths, dest)
+        let mut folders = Vec::new();
+        if matches!(result, Ok(Some(_))) {
+            let mut changed = HashSet::from([dest.as_path()]);
+            if kind == Transfer::Move {
+                changed.extend(paths.iter().filter_map(|path| path.parent()));
+            }
+            folders.extend(changed.into_iter().map(Path::to_owned));
+        }
+        (result, paths, dest, folders)
     });
     cx.spawn(async move |cx| {
-        let (result, paths, dest) = work.await;
+        let (result, paths, dest, folders) = work.await;
         cx.update(|cx| match result {
-            Ok(Some(id)) => {
-                let origin = paths.first().and_then(|p| p.parent()).unwrap_or(Path::new("")).to_owned();
-                track(id, origin, dest, cx);
-            }
+            Ok(Some(id)) => track(id, folders, cx),
             Ok(None) => crate::status_center::transfer_then(cx, kind, paths, dest, after),
             Err(error) => notice(error, cx),
         });
@@ -80,12 +90,12 @@ pub fn paste(cx: &mut App, kind: Transfer, paths: Vec<PathBuf>, dest: PathBuf, a
 pub fn badge(p: &crate::theme::Palette, cx: &App) -> Option<AnyElement> {
     let queue = cx.try_global::<Queue>()?;
     if queue.label.is_empty() { return None; }
-    let button = div().id("flow-queue").role(Role::Button).aria_label("РћС‚РєСЂС‹С‚СЊ РѕС‡РµСЂРµРґСЊ Flow")
-        .px_2().text_color(p.text_secondary).child(format!("Flow В· {}", queue.label))
+    let button = div().id("flow-queue").role(Role::Button).aria_label("Открыть очередь Flow")
+        .px_2().text_color(p.text_secondary).child(format!("Flow · {}", queue.label))
         .on_click(|_, _, cx| {
             let open = cx.background_spawn(async { flow_link::open() });
             cx.spawn(async move |cx| {
-                if open.await.is_err() { cx.update(|cx| notice("РќРµ СѓРґР°Р»РѕСЃСЊ РѕС‚РєСЂС‹С‚СЊ РѕС‡РµСЂРµРґСЊ Flow".into(), cx)); }
+                if open.await.is_err() { cx.update(|cx| notice("Не удалось открыть очередь Flow".into(), cx)); }
             }).detach();
         });
     Some(crate::path_controls::button(button, p, true, crate::path_controls::ButtonTone::Quiet).into_any_element())

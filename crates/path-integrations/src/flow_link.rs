@@ -24,17 +24,17 @@ impl Badge {
         };
         let (text, show) = match p.state.as_str() {
             "running" => (
-                percent.map_or_else(|| "РџРµСЂРµРґР°С‡Р°".into(), |x| format!("{x}%")),
+                percent.map_or_else(|| "Передача".into(), |x| format!("{x}%")),
                 true,
             ),
-            "verifying" => ("РџСЂРѕРІРµСЂРєР°".into(), true),
-            "scanning" => ("РџРѕРґРіРѕС‚РѕРІРєР°".into(), false),
-            "finishing" => ("Р—Р°РІРµСЂС€РµРЅРёРµ".into(), false),
-            "paused" => ("РџР°СѓР·Р°".into(), true),
-            "confirm" => ("РџРѕРґС‚РІРµСЂРґРёС‚СЊ".into(), false),
-            "conflict" => ("РЎРѕРІРїР°РґРµРЅРёРµ РёРјС‘РЅ".into(), false),
-            "failed" => ("РћС€РёР±РєР°".into(), false),
-            _ => ("Р’ РѕС‡РµСЂРµРґРё".into(), false),
+            "verifying" => ("Проверка".into(), true),
+            "scanning" => ("Подготовка".into(), false),
+            "finishing" => ("Завершение".into(), false),
+            "paused" => ("Пауза".into(), true),
+            "confirm" => ("Подтвердить".into(), false),
+            "conflict" => ("Совпадение имён".into(), false),
+            "failed" => ("Ошибка".into(), false),
+            _ => ("В очереди".into(), false),
         };
         Self {
             text,
@@ -51,19 +51,17 @@ impl Badge {
 pub enum Event {
     Track {
         id: String,
-        origin: PathBuf,
-        destination: PathBuf,
+        folders: Vec<PathBuf>,
     },
     Enable(bool),
 }
 pub struct Update {
     pub badge: Option<Badge>,
-    pub completed: Vec<(PathBuf, PathBuf, &'static str)>,
+    pub completed: Vec<(Vec<PathBuf>, Option<&'static str>)>,
 }
 struct Tracked {
     id: String,
-    origin: PathBuf,
-    destination: PathBuf,
+    folders: Vec<PathBuf>,
     misses: u8,
 }
 pub fn available(c: &Catalog) -> bool {
@@ -108,9 +106,8 @@ fn poll(
                     return true;
                 }
                 completed.push((
-                    job.origin.clone(),
-                    job.destination.clone(),
-                    "РЎС‚Р°С‚СѓСЃ РїРµСЂРµРґР°С‡Рё РЅРµРґРѕСЃС‚СѓРїРµРЅ. РџСЂРѕРІРµСЂСЊС‚Рµ РѕС‡РµСЂРµРґСЊ Flow",
+                    std::mem::take(&mut job.folders),
+                    Some("Статус передачи недоступен. Проверьте очередь Flow"),
                 ));
                 return false;
             }
@@ -118,12 +115,12 @@ fn poll(
         job.misses = 0;
         if p.finished() {
             let message = match p.state.as_str() {
-                "done" if p.skipped == 0 => "Flow Р·Р°РІРµСЂС€РёР» РѕРїРµСЂР°С†РёСЋ",
-                "done" => "Flow Р·Р°РІРµСЂС€РёР» РѕРїРµСЂР°С†РёСЋ СЃ РїСЂРѕРїСѓСЃРєР°РјРё",
-                "cancelled" => "РћРїРµСЂР°С†РёСЏ РѕС‚РјРµРЅРµРЅР° РІ Flow",
-                _ => "РџСЂРѕРІРµСЂСЊС‚Рµ РѕРїРµСЂР°С†РёСЋ РІ Flow",
+                "done" if p.skipped == 0 => None,
+                "done" => Some("Flow завершил операцию с пропусками"),
+                "cancelled" => Some("Операция отменена в Flow"),
+                _ => Some("Проверьте операцию в Flow"),
             };
-            completed.push((job.origin.clone(), job.destination.clone(), message));
+            completed.push((std::mem::take(&mut job.folders), message));
             false
         } else {
             if badge.is_none() {
@@ -148,12 +145,10 @@ pub fn observe(mut enabled: bool) -> (mpsc::Sender<Event>, async_channel::Receiv
             match commands.recv_timeout(delay) {
                 Ok(Event::Track {
                     id,
-                    origin,
-                    destination,
+                    folders,
                 }) => jobs.push(Tracked {
                     id,
-                    origin,
-                    destination,
+                    folders,
                     misses: 0,
                 }),
                 Ok(Event::Enable(value)) => enabled = value,
@@ -165,7 +160,7 @@ pub fn observe(mut enabled: bool) -> (mpsc::Sender<Event>, async_channel::Receiv
                 poll(&mut jobs, current(), flow::progress)
             } else {
                 // Never re-submit already accepted operations as local transfers.
-                let completed = jobs.drain(..).map(|job| (job.origin, job.destination, "Связь с Flow прервана. Проверьте очередь")).collect();
+                let completed = jobs.drain(..).map(|job| (job.folders, Some("Связь с Flow прервана. Проверьте очередь"))).collect();
                 Update {
                     badge: None,
                     completed,
@@ -205,8 +200,7 @@ mod tests {
     fn tracked() -> Tracked {
         Tracked {
             id: "job".into(),
-            origin: "from".into(),
-            destination: "to".into(),
+            folders: vec!["from".into(), "to".into()],
             misses: 0,
         }
     }
@@ -232,8 +226,20 @@ mod tests {
         let u = poll(&mut jobs, None, |_| Ok(progress("done")));
         assert!(jobs.is_empty());
         assert_eq!(u.completed.len(), 1);
+        assert_eq!(u.completed[0].1, None);
         assert!(u.badge.unwrap().text.is_empty());
     }
+    #[test]
+    fn russian_progress_labels_and_partial_completion() {
+        for (state, label) in [("queued", "В очереди"), ("paused", "Пауза"), ("verifying", "Проверка"), ("conflict", "Совпадение имён")] {
+            assert_eq!(Badge::from_progress(&progress(state)).text, label);
+        }
+        let mut done = progress("done");
+        done.skipped = 1;
+        let update = poll(&mut vec![tracked()], None, |_| Ok(done.clone()));
+        assert_eq!(update.completed[0].1, Some("Flow завершил операцию с пропусками"));
+    }
+
     #[test]
     fn external_activity_does_not_hide_our_completion() {
         let mut jobs = vec![tracked()];
