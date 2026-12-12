@@ -165,6 +165,7 @@ pub fn custom_keys(action: &str, cx: &App) -> Option<String> {
 /// The commands menus list with their built-in keys written out: those keys, and the command's action name.
 const MENU_KEYS: &[(&str, &str)] = &[
     ("Enter", "OpenSelected"),
+    ("Ctrl+X", "CutItems"),
     ("Ctrl+V", "PasteItems"),
     ("Ctrl+Shift+C", "CopyPath"),
     ("Ctrl+Alt+D", "DuplicateItems"),
