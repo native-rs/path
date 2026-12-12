@@ -250,9 +250,9 @@ impl Render for PathWindow {
                     )
                     .child(resize_handle(theme, Pane::Sidebar, self.sidebar_width))
                     .child(div().flex_1().min_w_0().h_full().child(if self.settings {
-                        self.settings_view(cx)
+                        self.settings_view(cx).into_any_element()
                     } else {
-                        self.directory(cx)
+                        self.directory(cx).into_any_element()
                     }))
                     .when(show_preview && inspector_width >= px(100.), |layout| {
                         layout
@@ -969,6 +969,30 @@ impl PathWindow {
                             format!("Выбрано {}", self.selection.len())
                         },
                     )
+                    .when_some(self.flow_badge.as_ref(), |bar, badge| {
+                        bar.child(
+                            button(theme, "flow-queue")
+                                .h(px(23.))
+                                .px_2()
+                                .flex_shrink_0()
+                                .text_size(px(11.))
+                                .gap_2()
+                                .child("Flow")
+                                .when_some(badge.percent, |b, percent| {
+                                    b.child(
+                                        div()
+                                            .w(px(52.))
+                                            .child(theme.progress(f32::from(percent) / 100.)),
+                                    )
+                                })
+                                .when(!badge.text.is_empty(), |b| b.child(badge.text.clone()))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if this.use_flow {
+                                        this.open_flow(cx);
+                                    }
+                                })),
+                        )
+                    })
                     .flex_shrink_0(),
             )
     }
@@ -1177,7 +1201,7 @@ impl PathWindow {
             })
     }
 
-    fn settings_view(&self, cx: &Context<Self>) -> Div {
+    fn settings_view(&self, cx: &Context<Self>) -> Stateful<Div> {
         let theme = self.theme;
         let status = match &self.release {
             update::State::Idle => "Проверьте наличие новой версии".into(),
@@ -1188,6 +1212,8 @@ impl PathWindow {
             update::State::Error(message) => message.clone(),
         };
         div()
+            .id("path-settings")
+            .overflow_y_scroll()
             .size_full()
             .bg(rgb(theme.tokens.colors.paper.hex()))
             .p_6()
@@ -1220,6 +1246,26 @@ impl PathWindow {
                                 cx.notify();
                             })),
                     ),
+            )
+            .child(
+                button(theme, "flow-setting")
+                    .justify_start()
+                    .child(if self.use_flow {
+                        "Передача файлов · Flow, если доступен"
+                    } else {
+                        "Передача файлов · Windows"
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.use_flow = !this.use_flow;
+                        if !this.use_flow {
+                            this.flow_badge = None;
+                        }
+                        let _ = this
+                            .flow_events
+                            .send(flow_link::Event::Enable(this.use_flow));
+                        this.save_preferences();
+                        cx.notify();
+                    })),
             )
             .child(
                 button(theme, "hidden")

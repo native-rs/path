@@ -1,3 +1,4 @@
+mod flow_link;
 mod input;
 mod selection;
 mod view;
@@ -94,6 +95,7 @@ struct Preferences {
     mica: bool,
     preview_on: bool,
     show_hidden: bool,
+    use_flow: bool,
     density: Density,
 }
 
@@ -117,6 +119,7 @@ impl Default for Preferences {
             mica: true,
             preview_on: true,
             show_hidden: false,
+            use_flow: true,
             density: Density::default(),
         }
     }
@@ -136,6 +139,9 @@ pub struct PathWindow {
     selection: Selection,
     density: Density,
     busy: bool,
+    use_flow: bool,
+    flow_events: std::sync::mpsc::Sender<flow_link::Event>,
+    flow_badge: Option<flow_link::Badge>,
     filter: Filter,
     listing: Option<Arc<AtomicBool>>,
     loading: bool,
@@ -256,6 +262,7 @@ impl PathWindow {
                 cx.notify();
             }),
         ];
+        let (flow_events, flow_updates) = flow_link::observe(defaults.use_flow);
         let mut this = Self {
             tabs: vec![Tab::new(
                 initial
@@ -269,6 +276,9 @@ impl PathWindow {
             selection: Selection::default(),
             density: defaults.density,
             busy: false,
+            use_flow: defaults.use_flow,
+            flow_events,
+            flow_badge: None,
             filter: Filter {
                 show_hidden: defaults.show_hidden,
                 ..Filter::default()
@@ -300,6 +310,35 @@ impl PathWindow {
         };
         this.reload(window, cx);
         this.refresh_drives(cx);
+        cx.spawn_in(window, async move |entity, cx| {
+            while let Ok(update) = flow_updates.recv().await {
+                if entity
+                    .update_in(cx, |this, window, cx| {
+                        if !this.use_flow {
+                            return;
+                        }
+                        this.flow_badge = update.badge;
+                        if let Some((_, _, message)) = update
+                            .completed
+                            .iter()
+                            .rev()
+                            .find(|(from, to, _)| this.path() == from || this.path() == to)
+                        {
+                            this.reload(window, cx);
+                            this.status = Some((*message).into());
+                        }
+                        if !update.completed.is_empty() {
+                            this.refresh_drives(cx);
+                        }
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
         cx.spawn_in(window, async move |this, cx| {
             while let Ok(path) = incoming.recv().await {
                 if this
@@ -675,8 +714,9 @@ impl PathWindow {
         let owner = file_ops::window_id(window);
         let (send, receive) = async_channel::bounded(1);
         let target = destination.clone();
+        let use_flow = self.use_flow;
         std::thread::spawn(move || {
-            let result = match submit_to_flow(operation, &paths, &target) {
+            let result = match submit_to_flow(use_flow, operation, &paths, &target) {
                 Ok(Some(id)) => Ok(TransferResult::Queued(id)),
                 Ok(None) => {
                     file_ops::run(owner, operation, &paths, &target).map(TransferResult::Local)
@@ -693,51 +733,20 @@ impl PathWindow {
             if let Ok(TransferResult::Queued(id)) = &result {
                 let _ = entity.update_in(cx, |this, _, cx| {
                     this.busy = false;
-                    this.status = Some("Задание добавлено в Flow".into());
+                    this.status = None;
+                    if this
+                        .flow_events
+                        .send(flow_link::Event::Track {
+                            id: id.clone(),
+                            origin,
+                            destination,
+                        })
+                        .is_err()
+                    {
+                        this.status = Some("Задание принято. Проверьте очередь Flow".into());
+                    }
                     cx.notify();
                 });
-                // Poll a small local snapshot. No process per progress update.
-                let id = id.clone();
-                let (done, finished) = async_channel::bounded(1);
-                std::thread::spawn(move || {
-                    let mut missing = 0;
-                    while !done.is_closed() {
-                        std::thread::sleep(std::time::Duration::from_secs(1));
-                        if let Ok(progress) = native_contracts::flow::progress(&id) {
-                            if progress.finished() {
-                                let _ = done.send_blocking(progress);
-                                break;
-                            }
-                            if progress.state == "paused" {
-                                break;
-                            }
-                            missing = 0;
-                        } else {
-                            missing += 1;
-                            if missing >= 5 {
-                                break;
-                            }
-                        }
-                    }
-                });
-                if let Ok(progress) = finished.recv().await {
-                    let _ = entity.update_in(cx, |this, window, cx| {
-                        if this.path() == destination || this.path() == origin {
-                            this.reload(window, cx);
-                            this.status = Some(
-                                match progress.state.as_str() {
-                                    "done" if progress.skipped == 0 => "Flow завершил операцию",
-                                    "done" => "Flow завершил операцию с пропусками",
-                                    "cancelled" => "Операция отменена в Flow",
-                                    _ => "Не удалось завершить операцию. Откройте Flow",
-                                }
-                                .into(),
-                            );
-                            this.refresh_drives(cx);
-                            cx.notify();
-                        }
-                    });
-                }
                 return;
             }
             let _ = entity.update_in(cx, |this, window, cx| {
@@ -894,6 +903,21 @@ impl PathWindow {
         cx.notify();
     }
 
+    fn open_flow(&mut self, cx: &mut Context<Self>) {
+        let task = cx.background_spawn(async { flow_link::open() });
+        cx.spawn(async move |entity, cx| {
+            if task.await.is_err() {
+                let _ = entity.update(cx, |this, cx| {
+                    this.flow_badge = None;
+                    this.status =
+                        Some("Не удалось открыть Flow. Проверьте установку и связь.".into());
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
     fn toggle_material(&mut self, window: &mut Window) {
         self.mica = !self.mica;
         apply_window_material(window, self.theme, self.mica);
@@ -907,6 +931,7 @@ impl PathWindow {
             mica: self.mica,
             preview_on: self.preview_on,
             show_hidden: self.filter.show_hidden,
+            use_flow: self.use_flow,
             density: self.density,
         };
         if writer.send.try_send(data).is_err() {
@@ -1075,6 +1100,7 @@ enum TransferResult {
 
 /// Only fall back before submission. A lost acknowledgement must not cause a second copy.
 fn submit_to_flow(
+    use_flow: bool,
     operation: file_ops::Operation,
     paths: &[PathBuf],
     target: &Path,
@@ -1083,6 +1109,9 @@ fn submit_to_flow(
         Action, ConflictPolicy, Status, TransferMode, flow,
         runtime::{Catalog, request},
     };
+    if !use_flow {
+        return Ok(None);
+    }
     let mode = match operation {
         file_ops::Operation::Copy => TransferMode::Copy,
         file_ops::Operation::Move => TransferMode::Move,
@@ -1091,11 +1120,7 @@ fn submit_to_flow(
     let Ok(catalog) = Catalog::current() else {
         return Ok(None);
     };
-    if !catalog.enabled("native.path")
-        || catalog
-            .resolve("native.flow", Some("flow.transfer.submit"))
-            .is_err()
-    {
+    if !flow_link::available(&catalog) {
         return Ok(None);
     }
     let Some(sources) = paths
@@ -1128,6 +1153,16 @@ fn submit_to_flow(
     }
     match flow::call(&catalog, &req) {
         Ok(r) if r.status == Status::Accepted => Ok(Some(id)),
+        // An explicit refusal or an absent binary cannot have queued this job.
+        Ok(r) if matches!(r.status, Status::Denied | Status::Unsupported) => Ok(None),
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
+            ) =>
+        {
+            Ok(None)
+        }
         Ok(_) => Err("Flow не принял задание. Проверьте очередь".into()),
         Err(_) => Err("Нет подтверждения от Flow. Проверьте очередь перед повтором".into()),
     }
