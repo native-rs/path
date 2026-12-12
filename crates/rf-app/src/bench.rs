@@ -1,10 +1,8 @@
-//! The speed test in Settings: rustyfiles against the other file managers on this machine, and
+//! The speed test in Settings: Path against the other file managers on this machine, and
 //! its own engines against Windows'. Blocking: run [`run`] on a background thread.
 //!
-//! Test folders live in `<app dir>/bench` and are kept between runs (making 100 000 files takes a
-//! while); copies and extractions go to a scratch folder that is emptied after each run.
-//! rustyfiles is measured as a fresh process with its own settings folder, the way the others
-//! start: the user's settings are neither read nor changed.
+//! Each run owns a temporary directory on the benchmark volume. The report and exported
+//! card live beside it. Path is measured in a fresh process with separate settings.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -133,16 +131,18 @@ pub enum Progress {
     Step { i: usize, n: usize, label: String },
 }
 
-/// `%LOCALAPPDATA%/rustyfiles/bench`: local, never the roaming settings folder (a roaming
-/// profile would carry 100 000 test files around).
+fn local_root() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA").filter(|p| !p.is_empty()).map_or_else(std::env::temp_dir, PathBuf::from)
+}
+
 pub fn bench_dir() -> PathBuf {
-    std::env::var_os("LOCALAPPDATA").map_or_else(std::env::temp_dir, PathBuf::from).join("rustyfiles").join("bench")
+    local_root().join("native").join("Path").join("bench")
 }
 
 /// rustyfiles itself, started fresh with its own settings folder.
 pub fn rustyfiles_app() -> App {
     let exe = std::env::current_exe().map(|exe| rf_win::package::file_manager_beside(&exe)).unwrap_or_default();
-    let cfg = bench_dir().join("rustyfiles-settings");
+    let cfg = bench_dir().join("path-settings");
     App {
         kind: AppKind::Rustyfiles,
         exe,
@@ -158,7 +158,14 @@ pub fn rustyfiles_app() -> App {
 
 const EXTS: [&str; 10] = ["txt", "pdf", "docx", "zip", "mp3", "rs", "md", "json", "csv", "log"];
 
-fn make_files(dir: &Path, n: usize, report: &dyn Fn(f32)) -> std::io::Result<()> {
+fn check_cancelled(cancel: &AtomicBool) -> std::io::Result<()> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "cancelled"));
+    }
+    Ok(())
+}
+
+fn make_files(dir: &Path, n: usize, report: &dyn Fn(f32), cancel: &AtomicBool) -> std::io::Result<()> {
     let done = dir.join(".rf-bench-done");
     if done.exists() {
         return Ok(());
@@ -167,6 +174,7 @@ fn make_files(dir: &Path, n: usize, report: &dyn Fn(f32)) -> std::io::Result<()>
     std::fs::create_dir_all(dir)?;
     let body = vec![b'x'; 600];
     for i in 0..n {
+        check_cancelled(cancel)?;
         // small enough to stay inside the file record: no clusters used
         let len = (i * 37) % 600;
         std::fs::write(dir.join(format!("file {i:06}.{}", EXTS[i % EXTS.len()])), &body[..len])?;
@@ -192,7 +200,7 @@ fn hide(p: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-fn make_images(dir: &Path, n: usize, report: &dyn Fn(f32)) -> anyhow::Result<()> {
+fn make_images(dir: &Path, n: usize, report: &dyn Fn(f32), cancel: &AtomicBool) -> anyhow::Result<()> {
     let done = dir.join(".rf-bench-done");
     if done.exists() {
         return Ok(());
@@ -200,6 +208,7 @@ fn make_images(dir: &Path, n: usize, report: &dyn Fn(f32)) -> anyhow::Result<()>
     let _ = std::fs::remove_dir_all(dir);
     std::fs::create_dir_all(dir)?;
     for i in 0..n {
+        check_cancelled(cancel)?;
         let (w, h) = (320u32, 240u32);
         let hue = (i * 47 % 360) as f32;
         let img = image::RgbImage::from_fn(w, h, |x, y| {
@@ -217,7 +226,7 @@ fn make_images(dir: &Path, n: usize, report: &dyn Fn(f32)) -> anyhow::Result<()>
 }
 
 /// 10 000 files of 4 KB in 100 folders, and one 1 GB file.
-fn make_copy_sources(root: &Path, report: &dyn Fn(f32)) -> std::io::Result<(PathBuf, PathBuf)> {
+fn make_copy_sources(root: &Path, report: &dyn Fn(f32), cancel: &AtomicBool) -> std::io::Result<(PathBuf, PathBuf)> {
     let small = root.join("copy small");
     let big = root.join("copy big.bin");
     let done = root.join(".rf-bench-copy-done");
@@ -226,6 +235,7 @@ fn make_copy_sources(root: &Path, report: &dyn Fn(f32)) -> std::io::Result<(Path
     }
     let _ = std::fs::remove_dir_all(&small);
     for d in 0..100 {
+        check_cancelled(cancel)?;
         let dir = small.join(format!("folder {d:03}"));
         std::fs::create_dir_all(&dir)?;
         for f in 0..100u32 {
@@ -238,6 +248,7 @@ fn make_copy_sources(root: &Path, report: &dyn Fn(f32)) -> std::io::Result<(Path
     let chunk: Vec<u8> = (0..(4u32 << 20)).map(|i| (i.wrapping_mul(2654435761) >> 24) as u8).collect();
     let mut f = std::io::BufWriter::new(std::fs::File::create(&big)?);
     for k in 0..256 {
+        check_cancelled(cancel)?;
         f.write_all(&chunk)?;
         if k % 16 == 0 {
             report(0.5 + k as f32 / 512.0);
@@ -250,19 +261,20 @@ fn make_copy_sources(root: &Path, report: &dyn Fn(f32)) -> std::io::Result<(Path
 
 /// Writes the benchmark instance's settings: nothing that would stay running or reach out.
 /// The folder an open test lists (empty, files, pictures), made afresh.
-fn make_open_folder(dir: &Path, t: OpenTest, report: &dyn Fn(f32)) -> anyhow::Result<()> {
+fn make_open_folder(dir: &Path, t: OpenTest, report: &dyn Fn(f32), cancel: &AtomicBool) -> anyhow::Result<()> {
+    check_cancelled(cancel)?;
     match t {
         OpenTest::Start => std::fs::create_dir_all(dir)?,
-        OpenTest::Files1k => make_files(dir, 1_000, report)?,
-        OpenTest::Files10k => make_files(dir, 10_000, report)?,
-        OpenTest::Files100k => make_files(dir, 100_000, report)?,
-        OpenTest::Images => make_images(dir, 2_000, report)?,
+        OpenTest::Files1k => make_files(dir, 1_000, report, cancel)?,
+        OpenTest::Files10k => make_files(dir, 10_000, report, cancel)?,
+        OpenTest::Files100k => make_files(dir, 100_000, report, cancel)?,
+        OpenTest::Images => make_images(dir, 2_000, report, cancel)?,
     }
     Ok(())
 }
 
 fn prepare_rustyfiles_settings() -> std::io::Result<()> {
-    let cfg = bench_dir().join("rustyfiles-settings");
+    let cfg = bench_dir().join("path-settings");
     std::fs::create_dir_all(&cfg)?;
     std::fs::write(
         cfg.join("settings.toml"),
@@ -270,10 +282,14 @@ fn prepare_rustyfiles_settings() -> std::io::Result<()> {
     )
 }
 
-/// Removes the test folders.
+/// A cleared report shadows the read-only legacy report on the next launch.
 pub fn delete_test_files() -> std::io::Result<()> {
-    let d = bench_dir();
-    if d.exists() { std::fs::remove_dir_all(d) } else { Ok(()) }
+    let dir = bench_dir();
+    match std::fs::remove_file(dir.join("Path-speed-test.png")) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    save_results(&dir, None)
 }
 
 fn free_space(p: &Path) -> u64 {
@@ -420,9 +436,12 @@ impl Drop for FilesSession {
 }
 
 pub fn run(plan: &Plan, progress: &dyn Fn(Progress), cancel: &AtomicBool) -> anyhow::Result<Results> {
+    check_cancelled(cancel)?;
     let _files_session = if plan.apps.iter().any(|a| a.kind == AppKind::Files) { FilesSession::begin() } else { None };
-    let root = bench_dir();
-    std::fs::create_dir_all(&root)?;
+    let output = bench_dir();
+    std::fs::create_dir_all(&output)?;
+    let work = tempfile::Builder::new().prefix("run-").tempdir_in(&output)?;
+    let root = work.path().to_owned();
     prepare_rustyfiles_settings()?;
     let machine = rf_win::bench::machine(&root);
 
@@ -431,14 +450,14 @@ pub fn run(plan: &Plan, progress: &dyn Fn(Progress), cancel: &AtomicBool) -> any
         let dir = root.join(t.folder());
         let label = t.folder().to_string();
         let report = |f: f32| progress(Progress::Preparing(label.clone(), f));
-        make_open_folder(&dir, *t, &report)?;
+        make_open_folder(&dir, *t, &report, cancel)?;
         if cancel.load(Ordering::Relaxed) {
             anyhow::bail!("cancelled");
         }
     }
     let copy_ok = plan.copy && free_space(&root) > 4 << 30;
-    let copy_src = if copy_ok || plan.engines {
-        Some(make_copy_sources(&root, &|f| progress(Progress::Preparing("copy".into(), f)))?)
+    let copy_src = if copy_ok {
+        Some(make_copy_sources(&root, &|f| progress(Progress::Preparing("copy".into(), f)), cancel)?)
     } else {
         None
     };
@@ -496,7 +515,7 @@ pub fn run(plan: &Plan, progress: &dyn Fn(Progress), cancel: &AtomicBool) -> any
     let scratch = root.join("scratch");
     let _ = std::fs::remove_dir_all(&scratch);
     std::fs::create_dir_all(&scratch)?;
-    if let (true, Some((small, big))) = (copy_ok, &copy_src) {
+    if let Some((small, big)) = &copy_src {
         step("copy: 10 000 small files".into());
         let s = [small.clone()];
         let mut v = versus(2, &scratch, &|d| our_copy(&s, d), &|d| rf_win::bench::shell_copy_quiet(&s, d), cancel);
@@ -513,9 +532,12 @@ pub fn run(plan: &Plan, progress: &dyn Fn(Progress), cancel: &AtomicBool) -> any
     if plan.engines && !cancel.load(Ordering::Relaxed) {
         step("ZIP".into());
         let src = root.join(OpenTest::Files10k.folder());
+        if !src.exists() {
+            make_open_folder(&src, OpenTest::Files10k, &|_| {}, cancel)?;
+        }
         let zip = root.join("rf-bench 10000.zip");
         if !zip.exists() && src.exists() {
-            let _ = rf_archive::compress(&[src.clone()], &zip, rf_archive::Format::Zip, 5, &mut |_| {}, &|| false);
+            let _ = rf_archive::compress(&[src.clone()], &zip, rf_archive::Format::Zip, 5, &mut |_| {}, &|| cancel.load(Ordering::Relaxed));
         }
         if zip.exists() {
             // Windows: copying out of the compressed folder (what Explorer's Extract does)
@@ -532,7 +554,7 @@ pub fn run(plan: &Plan, progress: &dyn Fn(Progress), cancel: &AtomicBool) -> any
         }
         step("search".into());
         let q = rf_win::search::SearchQuery { root: root.clone(), pattern: "file 0999".into(), include_hidden: false, max_results: 50_000 };
-        if let (Ok(s), cost) = rf_win::bench::measure_in_process(|| rf_win::search::search(&q, &|| false, &mut |_| {})) {
+        if let (Ok(s), cost) = rf_win::bench::measure_in_process(|| rf_win::search::search(&q, &|| cancel.load(Ordering::Relaxed), &mut |_| {})) {
             engines.search_ms = Some(cost.ms);
             engines.search_cpu_ms = Some(cost.cpu_ms);
             engines.search_mb = Some(cost.extra_mb);
@@ -543,25 +565,66 @@ pub fn run(plan: &Plan, progress: &dyn Fn(Progress), cancel: &AtomicBool) -> any
 
     let when = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
     let r = Results { when, version: crate::installer::version(), machine, open, engines };
-    let _ = std::fs::write(root.join("results.json"), serde_json::to_vec_pretty(&r).unwrap_or_default());
-    // the test folders (over a gigabyte) are not left behind: only the results stay; the next test makes them again
-    if let Ok(rd) = std::fs::read_dir(&root) {
-        for e in rd.flatten().filter(|e| e.file_name() != "results.json") {
-            let p = e.path();
-            let _ = if p.is_dir() { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) };
-        }
+    if cancel.load(Ordering::Relaxed) {
+        anyhow::bail!("cancelled");
     }
+    save_results(&output, Some(&r))?;
     Ok(r)
+}
+
+fn save_results(dir: &Path, results: Option<&Results>) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+    serde_json::to_writer(temp.as_file_mut(), &results)?;
+    temp.persist(dir.join("results.json"))?;
+    Ok(())
 }
 
 /// The last results, if a test was run before.
 pub fn last_results() -> Option<Results> {
-    serde_json::from_slice(&std::fs::read(bench_dir().join("results.json")).ok()?).ok()
+    load_results(&bench_dir(), &local_root().join("rustyfiles/bench"))
+}
+
+fn load_results(dir: &Path, legacy: &Path) -> Option<Results> {
+    let bytes = match std::fs::read(dir.join("results.json")) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound =>
+            std::fs::read(legacy.join("results.json")).ok()?,
+        Err(_) => return None,
+    };
+    serde_json::from_slice(&bytes).ok()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clearing_and_saving_results_leave_the_legacy_report_intact() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("path");
+        let legacy = root.path().join("legacy");
+        std::fs::create_dir(&legacy).unwrap();
+        let previous = br#"{"when":123,"version":"0.3.62","machine":{"cpu":"test","cores":4,"ram_gb":4,"windows":"11","disk":"SSD"},"open":[],"engines":{"search_entries":0}}"#;
+        std::fs::write(legacy.join("results.json"), previous).unwrap();
+        let mut r = load_results(&dir, &legacy).unwrap();
+        save_results(&dir, None).unwrap();
+        assert!(load_results(&dir, &legacy).is_none());
+        r.when = 456;
+        save_results(&dir, Some(&r)).unwrap();
+        assert_eq!(load_results(&dir, &legacy).unwrap().when, 456);
+        assert_eq!(std::fs::read(legacy.join("results.json")).unwrap(), previous);
+    }
+
+    #[test]
+    fn cancellation_stops_file_preparation_before_the_next_batch() {
+        let dir = tempfile::tempdir().unwrap();
+        let cancel = AtomicBool::new(false);
+        let folder = dir.path().join("files");
+        let error = make_files(&folder, 10_000, &|_| cancel.store(true, Ordering::Relaxed), &cancel).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::Interrupted);
+        assert_eq!(std::fs::read_dir(folder).unwrap().count(), 1);
+    }
 
     /// The engine comparison reports what each side cost: a real copy of 300 small files with
     /// our engine and with Windows' (in this process), both measured.
@@ -755,7 +818,7 @@ directlook_enabled = false
             let dir = super::bench_dir().join(t.folder());
             // (Settings › Speed test removes its folders when it is done: they are made again here)
             if !dir.is_dir() {
-                super::make_open_folder(&dir, t, &|_| {}).unwrap();
+                super::make_open_folder(&dir, t, &|_| {}, &cancel).unwrap();
             }
             let mut runs: Vec<Vec<rf_win::bench::OpenResult>> = vec![Vec::new(); names.len()];
             for round in 0..=super::RUNS {
@@ -884,7 +947,7 @@ mod live_all {
             let dir = super::bench_dir().join(t.folder());
             // (Settings › Speed test removes its folders when it is done: they are made again here)
             if !dir.is_dir() {
-                super::make_open_folder(&dir, t, &|_| {}).unwrap();
+                super::make_open_folder(&dir, t, &|_| {}, &cancel).unwrap();
             }
             let mut runs: Vec<Vec<OpenResult>> = vec![Vec::new(); entries.len()];
             let mut errors: Vec<Option<String>> = vec![None; entries.len()];
