@@ -38,6 +38,7 @@ use crate::theme::{self, Palette};
 mod library;
 mod summary;
 pub(crate) use library::open as open_library;
+pub(crate) use summary::ftp::open_directory as open_ftp_directory;
 pub(crate) use summary::{open_recycled, open_shell, open_system};
 
 const READONLY: u32 = 0x1;
@@ -88,6 +89,10 @@ fn open_on(paths: Vec<PathBuf>, images: Entity<ImageCache>, locked: bool, start:
 /// `may_wait`: the window in front may be asked for its display later, once it is free (see below).
 fn open_on_display(paths: Vec<PathBuf>, images: Entity<ImageCache>, locked: bool, start: Page, may_wait: bool, cx: &mut App) {
     if paths.is_empty() {
+        return;
+    }
+    if paths.iter().all(|p| rf_win::ftp::is_ftp(p)) {
+        summary::ftp::open_paths(paths, cx);
         return;
     }
     if !locked && start == Page::General && let [file] = paths.as_slice()
@@ -152,7 +157,11 @@ fn open_on_display(paths: Vec<PathBuf>, images: Entity<ImageCache>, locked: bool
 
 /// Opens Properties for one file on its Hashes page: the preview pane's "Calculate hash" (Discord, 2026-12-01: the hashes squeezed
 /// the preview; Files keeps them in Properties too). A Properties window of the file that is open already is brought forward.
-pub fn open_hashes(path: PathBuf, images: Entity<ImageCache>, cx: &mut App) {
+pub fn open_hashes(path: PathBuf, size: u64, images: Entity<ImageCache>, cx: &mut App) {
+    if rf_win::ftp::is_ftp(&path) {
+        summary::ftp::open_hashes(path, size, cx);
+        return;
+    }
     open_on(vec![path], images, false, Page::Hashes, cx);
 }
 

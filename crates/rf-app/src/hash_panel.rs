@@ -43,6 +43,7 @@ enum Ev {
 pub struct HashPanel {
     path: PathBuf,
     phase: Phase,
+    ftp_size: Option<u64>,
     done: u64,
     total: u64,
     hashes: Option<Hashes>,
@@ -62,9 +63,14 @@ impl Drop for HashPanel {
 
 impl HashPanel {
     pub fn new(path: PathBuf, cx: &mut Context<Self>) -> Self {
+        Self::with_ftp_size(path, None, cx)
+    }
+
+    pub(crate) fn with_ftp_size(path: PathBuf, ftp_size: Option<u64>, cx: &mut Context<Self>) -> Self {
         let mut this = Self {
             path: PathBuf::new(),
             phase: Phase::Running,
+            ftp_size,
             done: 0,
             total: 0,
             hashes: None,
@@ -75,7 +81,7 @@ impl HashPanel {
             _task: None,
             _copy_task: None,
         };
-        this.set_path(path, cx);
+        this.start(path, ftp_size, cx);
         this
     }
 
@@ -85,13 +91,18 @@ impl HashPanel {
 
     /// Cancels the running computation (if any) and starts hashing `path`.
     pub fn set_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.start(path, None, cx);
+    }
+
+    fn start(&mut self, path: PathBuf, ftp_size: Option<u64>, cx: &mut Context<Self>) {
+        self.ftp_size = ftp_size;
         self.cancel.store(true, Ordering::Relaxed);
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancel = cancel.clone();
         self.path = path.clone();
         self.phase = Phase::Running;
         self.done = 0;
-        self.total = 0; // filled in by the first progress event (no stat on the UI thread)
+        self.total = ftp_size.unwrap_or(0);
         self.hashes = None;
         self.copied = None;
         // Reset compare fields (created lazily on first render).
@@ -105,16 +116,17 @@ impl HashPanel {
                 let last = std::cell::Cell::new(Instant::now() - Duration::from_secs(1));
                 let ptx = tx.clone();
                 let c2 = cancel.clone();
-                let r = rf_win::hash::compute(
-                    &path,
-                    &mut |d, t| {
-                        if last.get().elapsed() >= Duration::from_millis(80) || d >= t {
-                            last.set(Instant::now());
-                            let _ = ptx.unbounded_send(Ev::Progress(d, t));
-                        }
-                    },
-                    &move || c2.load(Ordering::Relaxed),
-                );
+                let mut progress = |d, t| {
+                    if last.get().elapsed() >= Duration::from_millis(80) || d >= t {
+                        last.set(Instant::now());
+                        let _ = ptx.unbounded_send(Ev::Progress(d, t));
+                    }
+                };
+                let cancelled = || c2.load(Ordering::Relaxed);
+                let r = match ftp_size {
+                    Some(size) => rf_win::ftp::hashes(&path.to_string_lossy(), size, &mut progress, &cancelled),
+                    None => rf_win::hash::compute(&path, &mut progress, &cancelled),
+                };
                 let (res, cancelled) = match r {
                     Ok(h) => (Ok(h), false),
                     Err(e) if e.downcast_ref::<Cancelled>().is_some() => (Err(String::new()), true),
@@ -287,7 +299,7 @@ impl Render for HashPanel {
                 .cursor_pointer()
                 .on_click(cx.listener(|this, _, _, cx| {
                     let path = this.path.clone();
-                    this.set_path(path, cx);
+                    this.start(path, this.ftp_size, cx);
                 }))
                 .into_any_element(),
             Phase::Failed(m) => h_flex()

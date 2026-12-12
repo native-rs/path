@@ -26,6 +26,11 @@ fn verified_cut() {
     rf_win::ftp::upload(&original, &dir).unwrap();
     assert_eq!(rf_win::ftp::list(&dir).unwrap()[0].name.to_string(), name);
     let src = rf_win::ftp::child_url(&dir, name);
+    let digest = rf_win::ftp::hashes(&src, 10, &mut |_, _| {}, &|| false).unwrap();
+    assert_eq!(digest.size, 10);
+    assert_eq!(digest.sha256, "dcdd22226bc947f5071f8796d4769af5c2302717c477f1c2baed1a1f06db0675");
+    let cancelled = rf_win::ftp::hashes(&src, 10, &mut |_, _| {}, &|| true).unwrap_err();
+    assert!(cancelled.downcast_ref::<rf_win::hash::Cancelled>().is_some());
     let dest = fixture.join("Результат.txt");
     rf_win::ftp::download(&src, &dest).unwrap();
     assert_eq!(fs::read(&dest).unwrap(), b"round trip");

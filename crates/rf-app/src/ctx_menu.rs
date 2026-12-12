@@ -139,7 +139,7 @@ impl FolderView {
         }
         // Shift held: our menu with every command (issue 833: the settings promised that, and Shift opened Windows' classic menu
         // instead), or the classic menu by Settings › Menu › "Shift+right-click opens Windows' classic menu"; always, by the other setting
-        if classic {
+        if classic && !self.location().path().is_some_and(|p| rf_win::ftp::is_ftp(p)) {
             self.show_native_menu(background, window, cx);
             return;
         }
@@ -890,7 +890,11 @@ impl FolderView {
     /// Properties of the current folder (background menu).
     pub(crate) fn folder_properties(&self, cx: &mut App) {
         let Some(dir) = self.current_dir() else { return };
-        crate::properties_view::open(vec![dir], self.images.clone(), cx);
+        if rf_win::ftp::is_ftp(&dir) {
+            crate::properties_view::open_ftp_directory(&dir, std::iter::empty(), cx);
+        } else {
+            crate::properties_view::open(vec![dir], self.images.clone(), cx);
+        }
     }
 }
 

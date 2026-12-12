@@ -211,6 +211,7 @@ impl Preview {
         if e.is_dir() {
             return None;
         }
+        let size = e.size;
         let path2 = path.to_path_buf();
         Some(
             div()
@@ -223,7 +224,7 @@ impl Preview {
                 .cursor_pointer()
                 .text_sm()
                 .child(t!("Hash hesapla (MD5, SHA…)"))
-                .on_click(cx.listener(move |this, _, _, cx| crate::properties_view::open_hashes(path2.clone(), this.images.clone(), cx)))
+                .on_click(cx.listener(move |this, _, _, cx| crate::properties_view::open_hashes(path2.clone(), size, this.images.clone(), cx)))
                 .into_any_element(),
         )
     }

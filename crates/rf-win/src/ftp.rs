@@ -445,6 +445,24 @@ impl RemoteFile {
     }
 }
 
+impl Read for RemoteFile {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = buf.len().min(64 * 1024);
+        self.read_chunk(&mut buf[..n])
+    }
+}
+
+/// Compute all requested digests in one binary transfer, without writing the remote file to disk.
+pub fn hashes(
+    url: &str, listed_size: u64, progress: &mut dyn FnMut(u64, u64), cancelled: &dyn Fn() -> bool,
+) -> anyhow::Result<crate::hash::Hashes> {
+    if cancelled() { return Err(crate::hash::Cancelled.into()); }
+    let file = parsed(url)?;
+    let (_session, conn) = connect(&file)?;
+    let mut stream = RemoteFile::open(&conn, &file.path)?;
+    crate::hash::compute_reader(&mut stream, listed_size, progress, cancelled)
+}
+
 fn download_file(conn: &Connection, path: &str, local: &Path, exclusive: bool, cancel: &AtomicBool) -> std::io::Result<()> {
     let remote = RemoteFile::open(conn, path)?;
     let mut file = std::fs::OpenOptions::new().write(true).create(true).create_new(exclusive).truncate(true).open(local)?;

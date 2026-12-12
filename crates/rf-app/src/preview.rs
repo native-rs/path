@@ -997,10 +997,15 @@ pub(crate) fn item_property_rows(
     for (label, value) in media {
         rows.push((crate::i18n::t(label), value.clone()));
     }
-    rows.push((t!("Değiştirilme"), format::datetime(e.modified_ms)));
-    rows.push((t!("Oluşturulma"), format::datetime(e.created_ms)));
+    if e.modified_ms != 0 { rows.push((t!("Değiştirilme"), format::datetime(e.modified_ms))); }
+    if e.created_ms != 0 { rows.push((t!("Oluşturulma"), format::datetime(e.created_ms))); }
     // zero-width space after each separator: long paths wrap at folder boundaries
-    rows.push((t!("Konum"), dir.to_string_lossy().replace('\\', "\\\u{200B}")));
+    let location = if rf_win::ftp::is_ftp(path) {
+        rf_core::history::redact_credentials(&dir.to_string_lossy().replace('\\', "/"))
+    } else {
+        dir.to_string_lossy().replace('\\', "\\\u{200B}")
+    };
+    rows.push((t!("Konum"), location));
     let mut flags = Vec::new();
     if e.is_hidden() {
         flags.push(t!("Gizli"));
@@ -1269,6 +1274,7 @@ impl Render for Preview {
                     .into_any_element()
             })
         } else {
+            let size = e.size;
             let path2 = path.clone();
             Some(
                 div()
@@ -1282,7 +1288,7 @@ impl Render for Preview {
                     .text_sm()
                     .child(t!("Hash hesapla (MD5, SHA…)"))
                     // (the hashes open in Properties, on their own page: in the pane they squeezed the preview)
-                    .on_click(cx.listener(move |this, _, _, cx| crate::properties_view::open_hashes(path2.clone(), this.images.clone(), cx)))
+                    .on_click(cx.listener(move |this, _, _, cx| crate::properties_view::open_hashes(path2.clone(), size, this.images.clone(), cx)))
                     .into_any_element(),
             )
         };
@@ -1315,7 +1321,11 @@ pub(crate) fn size_and_bytes(n: u64) -> String {
 
 /// 1234567 → "1.234.567"
 pub(crate) fn group(n: u64) -> String {
-    let sep = if crate::i18n::is_tr() { '.' } else { ',' };
+    let sep = match crate::i18n::active().code() {
+        "tr" => '.',
+        "ru-RU" | "ru" => '\u{202F}',
+        _ => ',',
+    };
     let s = n.to_string();
     let mut out = String::new();
     for (i, c) in s.chars().enumerate() {
@@ -1524,11 +1534,21 @@ mod tests {
         let entry = Entry::new("folder", EntryKind::Dir, 0, 0, 0, 0);
         let path = Path::new(r"C:\parent\folder");
         let rows = item_property_rows(path, &entry, None, &[]);
-        assert_eq!(rows.len(), 4);
+        assert!(!rows.iter().any(|(label, _)| *label == crate::t!("Boyut")));
+        assert!(!rows.iter().any(|(label, _)| *label == crate::t!("Oluşturulma") || *label == crate::t!("Değiştirilme")));
 
         let rows = item_property_rows(path, &entry, Some("measured size".into()), &[]);
-        assert_eq!(rows.len(), 5);
-        assert!(rows.iter().any(|(_, value)| value == "measured size"));
+        assert!(rows.iter().any(|(label, value)| *label == crate::t!("Boyut") && value == "measured size"));
+    }
+
+    #[test]
+    fn ftp_preview_keeps_the_parent_address_and_hides_the_password() {
+        let path = Path::new("ftp://reader:password@example.test/reports/summary.txt");
+        let entry = Entry::new("summary.txt", EntryKind::File, 0, 1000, 0, 0);
+        let rows = item_property_rows(path, &entry, None, &[]);
+        assert!(rows.iter().any(|(_, value)| value == "ftp://reader@example.test/reports"));
+        assert!(!rows.iter().any(|(_, value)| value.contains("password")));
+        assert!(rows.iter().any(|(label, _)| *label == crate::t!("Değiştirilme")));
     }
 
     #[test]
@@ -1536,7 +1556,7 @@ mod tests {
         let entry = Entry::new("photo.jpg", EntryKind::File, 1024, 0, 0, 0);
         let media = [("Dimensions", "1920 x 1080".to_string())];
         let rows = item_property_rows(Path::new(r"C:\parent\photo.jpg"), &entry, None, &media);
-        assert_eq!(rows.len(), 6);
+        assert!(rows.iter().any(|(label, _)| *label == crate::t!("Boyut")));
         assert!(rows.iter().any(|(_, value)| value == "1920 x 1080"));
     }
 }

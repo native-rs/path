@@ -1,3 +1,5 @@
+pub(super) mod ftp;
+
 use gpui_kit::assets::IconName as L;
 use gpui_kit::component::{Icon, TitleBar, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -16,6 +18,7 @@ struct Item {
     key: String,
     name: String,
     folder: bool,
+    type_label: Option<String>,
     network_kind: Option<NetworkKind>,
     size: Option<u64>,
     location: Option<String>,
@@ -29,6 +32,7 @@ pub(crate) fn open_recycled(items: Vec<RecycleItem>, cx: &mut App) {
         key: format!("bin:{}:{}:{}:{}", item.parsing_path, item.original_location, item.name, item.deleted_ms),
         name: item.name,
         folder: item.is_dir,
+        type_label: None,
         network_kind: None,
         size: (!item.is_dir || item.size != 0).then_some(item.size),
         location: (!item.original_location.is_empty()).then_some(item.original_location),
@@ -66,6 +70,7 @@ pub(crate) fn open_shell(
             key: format!("shell:{folder_parsing}"),
             name: folder_name,
             folder: true,
+            type_label: None,
             network_kind: None,
             size: None,
             location: None,
@@ -78,6 +83,7 @@ pub(crate) fn open_shell(
             key: format!("shell:{}", item.parsing),
             name: item.name,
             folder: item.is_folder,
+            type_label: None,
             network_kind: item.network_kind,
             size: item.size,
             location: item.fs_path.as_deref().and_then(std::path::Path::parent)
@@ -99,7 +105,7 @@ pub(crate) fn open_system(kind: VirtualKind, cx: &mut App) {
     open_summary(
         vec![format!("shell:{}", kind.parsing_name())],
         Summary { name: name.into(), icon, rows: vec![(t!("Durum"), t!("Yükleniyor…").into())] },
-        Some((kind, settings)),
+        Some(Detail::System(kind, settings)),
         true,
         cx,
     );
@@ -154,8 +160,13 @@ fn open(items: Vec<Item>, may_wait: bool, cx: &mut App) {
     open_summary(keys, Summary::from_items(&items), None, may_wait, cx);
 }
 
+enum Detail {
+    System(VirtualKind, &'static str),
+    Hashes(std::path::PathBuf, u64),
+}
+
 fn open_summary(
-    mut keys: Vec<String>, info: Summary, system: Option<(VirtualKind, &'static str)>, may_wait: bool, cx: &mut App,
+    mut keys: Vec<String>, info: Summary, extra: Option<Detail>, may_wait: bool, cx: &mut App,
 ) {
     keys.sort();
     keys.dedup();
@@ -168,7 +179,7 @@ fn open_summary(
     let display = match cx.active_window().map(|w| w.update(cx, |_, w, cx| w.display(cx).map(|d| d.id()))) {
         Some(Ok(display)) => display,
         Some(Err(_)) if may_wait => {
-            cx.defer(move |cx| open_summary(keys, info, system, false, cx));
+            cx.defer(move |cx| open_summary(keys, info, extra, false, cx));
             return;
         }
         _ => None,
@@ -186,7 +197,12 @@ fn open_summary(
         crate::glass::keep_out_of_capture(crate::look::window::hwnd_of(window));
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        let view = cx.new(|_| SummaryView { info, focus, settings: system.map(|(_, settings)| settings) });
+        let (system, hash) = match extra {
+            Some(Detail::System(kind, uri)) => (Some((kind, uri)), None),
+            Some(Detail::Hashes(path, size)) => (None, Some(cx.new(|cx| crate::hash_panel::HashPanel::with_ftp_size(path, Some(size), cx)))),
+            None => (None, None),
+        };
+        let view = cx.new(|_| SummaryView { info, focus, settings: system.map(|(_, uri)| uri), hash });
         if let Some((kind, _)) = system {
             let work = cx.background_spawn(async move { system_rows(kind) });
             let weak = view.downgrade();
@@ -223,7 +239,7 @@ impl Summary {
                     None if item.folder => (t!("Klasör"), L::Folder),
                     None => (t!("Dosya"), L::File),
                 };
-                let mut rows = vec![(t!("Tür"), kind.to_owned())];
+                let mut rows = vec![(t!("Tür"), item.type_label.clone().unwrap_or_else(|| kind.to_owned()))];
                 if let Some(location) = item.location.as_ref().filter(|location| !location.is_empty()) {
                     let label = if item.deleted.is_some() || item.key.starts_with("bin:") {
                         t!("Özgün konum")
@@ -233,7 +249,7 @@ impl Summary {
                     rows.push((label, location.clone()));
                 }
                 if let Some(bytes) = item.size {
-                    rows.push((t!("Boyut"), format::size(bytes)));
+                    rows.push((t!("Boyut"), crate::preview::size_and_bytes(bytes)));
                 }
                 for (label, timestamp) in [
                     (t!("Silinme tarihi"), item.deleted),
@@ -256,7 +272,7 @@ impl Summary {
                     vec![(t!("Dosyalar"), (many.len() - folders).to_string()), (t!("Klasörler"), folders.to_string())]
                 };
                 if let Some(size) = many.iter().try_fold(0_u64, |sum, item| sum.checked_add(item.size?)) {
-                    rows.push((t!("Boyut"), format::size(size)));
+                    rows.push((t!("Boyut"), crate::preview::size_and_bytes(size)));
                 }
                 if let Some(location) = many.first().and_then(|item| item.location.as_ref())
                     && many.iter().all(|item| item.location.as_ref() == Some(location))
@@ -273,6 +289,7 @@ struct SummaryView {
     info: Summary,
     focus: FocusHandle,
     settings: Option<&'static str>,
+    hash: Option<Entity<crate::hash_panel::HashPanel>>,
 }
 
 impl Render for SummaryView {
@@ -293,10 +310,11 @@ impl Render for SummaryView {
             })
             .child(TitleBar::new().h(theme::TITLEBAR_H).bg(p.titlebar_bg)
                 .child(div().max_w(px(252.)).truncate().text_xs().child(title)))
-            .child(h_flex().flex_shrink_0().gap_3().px_5().py_4()
+            .when(self.hash.is_none(), |view| view.child(h_flex().flex_shrink_0().gap_3().px_5().py_4()
                 .child(Icon::new(self.info.icon).size(px(38.)).text_color(p.text_secondary))
-                .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(self.info.name.clone())))
+                .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(self.info.name.clone()))))
             .child(v_flex().id("summary-properties").flex_1().min_h_0().overflow_y_scroll().px_5().pb_4()
+                .children(self.hash.clone())
                 .when(!self.info.rows.is_empty(), |body| {
                     body.child(card(&p, self.info.rows.iter().map(|(label, value)| row(&p, label, value.clone())).collect()))
                 }))

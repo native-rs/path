@@ -57,12 +57,10 @@ pub fn compute_reader(
     let mut buf = vec![0u8; BUF];
     let mut done = 0u64;
     loop {
-        if cancelled() {
-            return Err(Cancelled.into());
-        }
         // Fill the whole buffer where possible so chunk size is a stable 1 MiB.
         let mut n = 0;
         while n < BUF {
+            if cancelled() { return Err(Cancelled.into()); }
             let k = r.read(&mut buf[n..])?;
             if k == 0 {
                 break;
