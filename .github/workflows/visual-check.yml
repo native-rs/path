@@ -1,0 +1,43 @@
+name: Preview window
+on:
+  push:
+    branches: [audit/preview-window]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  preview:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 48757217433
+          name: path-windows-x64
+          path: output
+      - name: Install, open the test folder and uninstall Path Preview
+        shell: powershell
+        run: |
+          $file = Get-Item -LiteralPath 'output/Path Preview-Setup-0.3.0.exe'
+          $digest = (Get-Content -LiteralPath ($file.FullName + '.sha256')).Split(' ')[0]
+          if ((Get-FileHash -LiteralPath $file.FullName).Hash -ne $digest) { throw 'Setup hash mismatch' }
+          $dir = Join-Path $env:RUNNER_TEMP 'path-visual-check'
+          $setup = Start-Process $file.FullName -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/DIR=`"$dir`"") -PassThru -Wait
+          if ($setup.ExitCode) { throw "Setup failed $($setup.ExitCode)" }
+          try {
+            if ((Get-Content "$dir/installed.path") -ne 'native.Path.Preview') { throw 'Unexpected installation mode' }
+            ./scripts/preview-window.ps1 -Executable "$dir/Path.exe" -Output "$pwd/previews" -Folder
+          } finally {
+            $remove = Start-Process "$dir/unins000.exe" -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -PassThru -Wait
+            if ($remove.ExitCode -or (Test-Path "$dir/Path.exe")) { throw 'Uninstall failed' }
+          }
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: path-preview-window
+          path: previews/
+          if-no-files-found: error
