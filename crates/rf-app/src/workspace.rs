@@ -6368,18 +6368,17 @@ impl Workspace {
         for (i, d) in drives.into_iter().enumerate() {
             let loc = Location::Path(d.root.clone());
             let active = cur == loc;
-            let frac = d.used_fraction();
             // (the bar can be switched off, discussion 830; the numbers then stand alone under the name)
-            let bar = (d.total > 0 && (bars || space_numbers)).then(|| {
-                let line = sidebar_drive_meter(frac, p).mt(px(5.));
+            let bar = d.space.filter(|space| (bars && space.total_bytes > 0) || space_numbers).map(|space| {
+                let line = crate::path_controls::drive_meter(space.used_fraction(), p).mt(px(5.));
                 if !space_numbers {
                     return line.into_any_element();
                 }
                 // (issue 167: "together with the visual size and usage bars, also numbers (example "238/500 GB")")
                 v_flex()
                     .w_full()
-                    .when(bars, |c| c.child(line))
-                    .child(div().mt(px(2.)).text_xs().text_color(p.text_tertiary).whitespace_nowrap().child(drive_space_text(d.total, d.free, free_numbers)))
+                    .when(bars && space.total_bytes > 0, |c| c.child(line))
+                    .child(div().mt(px(2.)).text_xs().text_color(p.text_tertiary).whitespace_nowrap().child(crate::path_controls::drive_space_text(space, free_numbers)))
                     .into_any_element()
             });
             let row = self.sidebar_item(
@@ -9210,24 +9209,6 @@ mod pane_tests {
         assert_eq!(next_pane(Pane::Name, true, false, true), Pane::Address, "the box is the last stop: it goes round");
         assert_eq!(next_pane(Pane::Address, false, true, true), Pane::Name);
     }
-}
-
-/// A drive's used and total space as the sidebar says it under the drive's bar: "238 GB / 500 GB".
-pub(crate) fn sidebar_drive_meter(used: f32, palette: &Palette) -> Div {
-    div()
-        .h(px(2.))
-        .w_full()
-        .rounded_full()
-        .bg(palette.pressed)
-        .child(div().h_full().rounded_full().bg(if used > 0.9 { palette.danger } else { palette.accent }).w(relative(used)))
-}
-
-pub(crate) fn drive_space_text(total: u64, free: u64, free_of_total: bool) -> String {
-    if free_of_total {
-        // (worded as Home's drive cards word it)
-        return format!("{} {} / {}", rf_core::format::size(free), t!("boş"), rf_core::format::size(total));
-    }
-    format!("{} / {}", rf_core::format::size(total.saturating_sub(free)), rf_core::format::size(total))
 }
 
 /// The cloud and WSL places that are not hidden one by one (`Settings::hidden_places`, paths compared without regard to case).

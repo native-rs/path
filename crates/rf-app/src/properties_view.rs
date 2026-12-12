@@ -1328,12 +1328,7 @@ impl PropsView {
             DriveKind::Optical => t!("CD/DVD sürücüsü"),
             _ => t!("Yerel Disk"),
         };
-        let used = d.total.saturating_sub(d.free);
-        let frac = d.used_fraction().clamp(0.0, 1.0);
-        let bytes = |n: u64| crate::preview::size_and_bytes(n);
         let swatch = |c: Hsla| div().size(px(12.)).rounded(px(3.)).bg(c).flex_shrink_0();
-        let full = frac > 0.9;
-        let used_color = if full { p.danger } else { p.accent };
         let mut out = vec![card(
             p,
             vec![
@@ -1353,28 +1348,25 @@ impl PropsView {
                 },
             ],
         )];
-        out.push(card(
-            p,
-            vec![
+        if let Some(space) = d.space {
+            let frac = space.used_fraction();
+            let used = space.total_bytes.saturating_sub(space.available_bytes);
+            let used_color = if frac > 0.9 { p.danger } else { p.accent };
+            let bytes = crate::preview::size_and_bytes;
+            let mut rows = vec![
                 h_flex().gap_3().py(px(7.)).text_sm().items_center().child(swatch(used_color)).child(div().w(px(120.)).text_color(p.text_secondary).child(t!("Kullanılan alan"))).child(bytes(used)).into_any_element(),
-                h_flex().gap_3().py(px(7.)).text_sm().items_center().child(swatch(p.hover)).child(div().w(px(120.)).text_color(p.text_secondary).child(t!("Boş alan"))).child(bytes(d.free)).into_any_element(),
+                h_flex().gap_3().py(px(7.)).text_sm().items_center().child(swatch(p.hover)).child(div().w(px(120.)).text_color(p.text_secondary).child(t!("Boş alan"))).child(bytes(space.available_bytes)).into_any_element(),
                 div().h(px(1.)).my_1().bg(p.divider).into_any_element(),
-                h_flex().gap_3().py(px(7.)).text_sm().items_center().child(div().size(px(12.))).child(div().w(px(120.)).text_color(p.text_secondary).child(t!("Kapasite"))).child(bytes(d.total)).into_any_element(),
-                // how full: a bar like the sidebar's, larger
-                div()
-                    .mt_2()
-                    .mb_1()
-                    .h(px(14.))
-                    .w_full()
-                    .rounded(px(7.))
-                    .bg(p.hover)
-                    .border_1()
-                    .border_color(p.border)
-                    .child(div().h_full().rounded(px(7.)).bg(used_color).w(relative(frac)))
-                    .into_any_element(),
-                div().text_xs().text_color(p.text_secondary).child(format!("{} {}", t!("Dolu:"), crate::i18n::pct(frac * 100.0))).into_any_element(),
-            ],
-        ));
+                h_flex().gap_3().py(px(7.)).text_sm().items_center().child(div().size(px(12.))).child(div().w(px(120.)).text_color(p.text_secondary).child(t!("Kapasite"))).child(bytes(space.total_bytes)).into_any_element(),
+            ];
+            if let Some(percent) = crate::path_controls::drive_percent(space) {
+                rows.push(crate::path_controls::drive_meter(frac, p).mt_2().mb_1().into_any_element());
+                rows.push(div().text_xs().text_color(p.text_secondary).child(format!("{} {percent}", t!("Dolu:"))).into_any_element());
+            }
+            out.push(card(p, rows));
+        } else {
+            out.push(card(p, vec![row(p, t!("Kapasite"), t!("Bilinmiyor").to_owned())]));
+        }
         if d.kind != DriveKind::Network && d.kind != DriveKind::Optical {
             let letter = d.letter;
             out.push(

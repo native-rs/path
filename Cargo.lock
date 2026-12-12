@@ -5151,6 +5151,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "native-fs"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
+ "thiserror 2.0.21",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "native-ui"
 version = "0.1.0"
 dependencies = [
@@ -7012,6 +7021,7 @@ dependencies = [
  "kamadak-exif",
  "log",
  "md-5",
+ "native-fs",
  "notify",
  "parking_lot",
  "png 0.18.1",

@@ -898,12 +898,12 @@ impl SidebarTree {
             })
         })
         .flatten();
-        let drive = root.and_then(|_| self.places.read(cx).drives.iter().find(|drive| drive.root == info.path))
-            .filter(|drive| drive.total > 0);
+        let space = root.and_then(|_| self.places.read(cx).drives.iter().find(|drive| drive.root == info.path))
+            .and_then(|drive| drive.space);
         let settings = cx.global::<crate::settings::Settings>();
-        let drive_meter = drive.filter(|_| settings.sidebar_drive_bars).map(|d| d.used_fraction());
-        let drive_size = drive.filter(|_| settings.sidebar_drive_space)
-            .map(|d| crate::workspace::drive_space_text(d.total, d.free, settings.sidebar_drive_free));
+        let drive_meter = space.filter(|s| settings.sidebar_drive_bars && s.total_bytes > 0).map(|d| d.used_fraction());
+        let drive_size = space.filter(|_| settings.sidebar_drive_space)
+            .map(|d| crate::path_controls::drive_space_text(d, settings.sidebar_drive_free));
         let icon_color = match root {
             Some(RootKind::Profile) => p.accent,
             Some(_) => p.text_secondary,
@@ -1009,7 +1009,7 @@ impl SidebarTree {
                         .overflow_hidden().text_ellipsis().whitespace_nowrap()
                         .when(hidden, |d| d.opacity(0.7))
                         .child(crate::rtl::display_text(&info.label)))
-                    .when_some(drive_meter, |d, used| d.child(crate::workspace::sidebar_drive_meter(used, p))),
+                    .when_some(drive_meter, |d, used| d.child(crate::path_controls::drive_meter(used, p))),
             )
             .when_some(eject_letter, |d, letter| {
                 d.child(

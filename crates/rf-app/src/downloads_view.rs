@@ -163,10 +163,7 @@ fn fetch(rpc: &Option<Rpc>) -> (Option<Rpc>, Option<Vec<Live>>) {
 /// What the finished list needs from the disk: whether each file is still there, and the Downloads folder's free space.
 fn look_at_disk(list: &[Entry]) -> (Vec<bool>, Option<u64>) {
     let there = list.iter().map(|e| e.path.exists()).collect();
-    let free = dirs::download_dir().and_then(|d| {
-        let root: PathBuf = d.components().take(1).collect::<PathBuf>().join("\\");
-        rf_win::volume::volume_info(&root).ok().map(|v| v.free)
-    });
+    let free = dirs::download_dir().and_then(|dir| rf_win::volume::volume_space(&dir).ok()).map(|space| space.available_bytes);
     (there, free)
 }
 

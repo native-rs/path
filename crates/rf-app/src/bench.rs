@@ -277,13 +277,7 @@ pub fn delete_test_files() -> std::io::Result<()> {
 }
 
 fn free_space(p: &Path) -> u64 {
-    use std::os::windows::ffi::OsStrExt;
-    let w: Vec<u16> = p.as_os_str().encode_wide().chain([0]).collect();
-    let mut free = 0u64;
-    unsafe {
-        let _ = windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(windows::core::PCWSTR(w.as_ptr()), Some(&mut free), None, None);
-    }
-    free
+    rf_win::volume::volume_space(p).map_or(0, |space| space.available_bytes)
 }
 
 // ------------------------------------------------------------------ running

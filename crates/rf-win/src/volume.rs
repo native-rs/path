@@ -3,12 +3,14 @@
 use std::path::{Path, PathBuf};
 
 use windows::Win32::Foundation::HWND;
-use windows::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW, GetVolumeInformationW};
+use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetVolumeInformationW};
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{CMF_NORMAL, CMINVOKECOMMANDINFO, IContextMenu, IShellFolder, SHBindToParent, SHParseDisplayName};
 use windows::Win32::UI::WindowsAndMessaging::{CreatePopupMenu, DestroyMenu, SW_SHOWNORMAL};
 use windows::core::{PCSTR, PCWSTR, s};
+
+pub use native_fs::{VolumeSpace, volume_space};
 
 use crate::shell::ensure_com;
 use crate::wide::{from_wide, wide};
@@ -19,8 +21,7 @@ pub struct VolumeInfo {
     pub label: String,
     pub filesystem: String,
     pub serial: u32,
-    pub total: u64,
-    pub free: u64,
+    pub space: Option<VolumeSpace>,
     /// Turkish, e.g. "Yerel Disk".
     pub drive_type: String,
 }
@@ -45,7 +46,7 @@ pub fn drive_type_name(t: u32) -> &'static str {
     }
 }
 
-/// Details of the volume at `root` (e.g. `C:\`). Size fields stay 0 when the media is missing.
+/// Details of the volume at `root` (e.g. `C:\`). Capacity is absent when the media cannot be queried.
 pub fn volume_info(root: &Path) -> anyhow::Result<VolumeInfo> {
     let mut r = root.to_string_lossy().to_string();
     if !r.ends_with('\\') {
@@ -59,21 +60,18 @@ pub fn volume_info(root: &Path) -> anyhow::Result<VolumeInfo> {
     let has_vol = unsafe {
         GetVolumeInformationW(PCWSTR(w.as_ptr()), Some(&mut label), Some(&mut serial), None, None, Some(&mut fs))
     };
-    let (mut free, mut total) = (0u64, 0u64);
-    if has_vol.is_ok() {
-        unsafe {
-            let _ = GetDiskFreeSpaceExW(PCWSTR(w.as_ptr()), Some(&mut free), Some(&mut total), None);
-        }
-    } else if drive_type != "Optik Sürücü (CD/DVD)" {
-        has_vol?; // media-less optical drives are reported with empty details instead of failing
-    }
+    let root = PathBuf::from(r);
+    let space = match has_vol {
+        Ok(()) => volume_space(&root).ok(),
+        Err(_) if drive_type == "Optik Sürücü (CD/DVD)" => None,
+        Err(error) => return Err(error.into()),
+    };
     Ok(VolumeInfo {
-        root: PathBuf::from(r),
+        root,
         label: from_wide(&label),
         filesystem: from_wide(&fs),
         serial,
-        total,
-        free,
+        space,
         drive_type,
     })
 }
@@ -212,7 +210,8 @@ mod tests {
     fn c_drive_info() {
         let v = volume_info(Path::new("C:\\")).unwrap();
         assert_eq!(v.drive_type, "Yerel Disk");
-        assert!(v.total > 0 && v.free <= v.total);
+        let space = v.space.expect("system drive capacity");
+        assert!(space.total_bytes > 0 && space.available_bytes <= space.total_bytes);
         assert!(!v.filesystem.is_empty());
         assert_eq!(v.serial_string().len(), 9);
     }

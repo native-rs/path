@@ -69,7 +69,7 @@ pub struct InfoView {
     /// Klasör: (dosya, klasör, bayt, bitti mi).
     folder: Option<(u64, u64, u64, bool)>,
     /// Sürücü kökü: (boş, toplam, etiket).
-    drive: Option<(u64, u64, String)>,
+    drive: Option<rf_win::volume::VolumeInfo>,
     /// Programs and libraries: version resource and architecture.
     pe: Option<rf_win::pe::PeInfo>,
     /// Certificate files: subject, issuer, validity.
@@ -127,7 +127,7 @@ impl InfoView {
             cx.spawn(async move |this, cx| {
                 if let Some(i) = task.await {
                     let _ = this.update(cx, |v, cx| {
-                        v.drive = Some((i.free, i.total, i.label));
+                        v.drive = Some(i);
                         cx.notify();
                     });
                 }
@@ -252,11 +252,14 @@ impl Render for InfoView {
         if !self.exists && !self.path.to_string_lossy().starts_with("::") {
             lines.push(div().text_sm().text_color(p.danger).child(t!("Dosya bulunamadı")).into_any_element());
         }
-        if let Some((free, total, label)) = &self.drive {
-            if !label.is_empty() {
-                lines.push(line(&p, t!("Etiket"), label.clone()));
+        if let Some(drive) = &self.drive {
+            if !drive.label.is_empty() {
+                lines.push(line(&p, t!("Etiket"), drive.label.clone()));
             }
-            lines.push(line(&p, t!("Boş"), format!("{} / {}", format::size(*free), format::size(*total))));
+            let capacity = drive.space.map_or_else(|| t!("Bilinmiyor").to_owned(), |space| {
+                format!("{} / {}", format::size(space.available_bytes), format::size(space.total_bytes))
+            });
+            lines.push(line(&p, t!("Boş"), capacity));
         } else if let Some((files, dirs, bytes, done)) = self.folder {
             let more = if done { String::new() } else { format!(" — {}", t!("hesaplanıyor…")) };
             lines.push(line(&p, t!("Boyut"), format!("{}{more}", format::size(bytes))));

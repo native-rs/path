@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use windows::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW};
+use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW};
 use windows::core::PCWSTR;
 
 use crate::wide::{from_wide, wide};
@@ -22,8 +22,7 @@ pub struct Drive {
     pub letter: char,
     pub label: String,
     pub kind: DriveKind,
-    pub total: u64,
-    pub free: u64,
+    pub space: Option<native_fs::VolumeSpace>,
     pub fs: String,
     /// A fixed disk on an outside bus (USB, FireWire, SD): an external hard disk or SSD. Windows calls it fixed, not removable, and
     /// File Explorer still offers to eject it (discussion 762: the eject button was missing for external hard disks).
@@ -47,9 +46,7 @@ impl Drive {
         };
         format!("{label} ({}:)", self.letter)
     }
-    pub fn used_fraction(&self) -> f32 {
-        if self.total == 0 { 0.0 } else { 1.0 - self.free as f32 / self.total as f32 }
-    }
+
 }
 
 // ---------------------------------------------------------------- drives that are not listed
@@ -148,7 +145,7 @@ fn list_drives_except(skip: u32) -> Vec<Drive> {
                 if kind == DriveKind::Network {
                     log::info!("drives: {letter}: did not answer in time (a network drive whose server is away?), listed without its name");
                 }
-                Drive { root: PathBuf::from(format!("{letter}:\\")), letter, label: String::new(), kind, total: 0, free: 0, fs: String::new(), external: false, no_media: false }
+                Drive { root: PathBuf::from(format!("{letter}:\\")), letter, label: String::new(), kind, space: None, fs: String::new(), external: false, no_media: false }
             })
         })
         .collect();
@@ -260,14 +257,10 @@ fn volume_of(letter: char, kind: DriveKind) -> Drive {
     let has_vol = asked.is_ok();
     // (only "not ready" is an empty slot: a card that can't be read, unformatted say, is listed so that it can be formatted)
     let no_media = kind == DriveKind::Removable && asked.is_err_and(|e| e.code() == windows::Win32::Foundation::ERROR_NOT_READY.to_hresult());
-    let (mut free, mut total) = (0u64, 0u64);
-    if has_vol {
-        unsafe {
-            let _ = GetDiskFreeSpaceExW(PCWSTR(w.as_ptr()), Some(&mut free), Some(&mut total), None);
-        }
-    }
+    let root = PathBuf::from(root);
+    let space = if has_vol { native_fs::volume_space(&root).ok() } else { None };
     let external = kind == DriveKind::Fixed && external_bus(letter);
-    Drive { root: PathBuf::from(root), letter, label: from_wide(&label), kind, total, free, fs: from_wide(&fs), external, no_media }
+    Drive { root, letter, label: from_wide(&label), kind, space, fs: from_wide(&fs), external, no_media }
 }
 
 /// Whether drive `letter`'s disk sits on an outside bus: USB (7), IEEE 1394 (4), SD (12) or MMC (13). One query of the volume,
@@ -323,7 +316,8 @@ mod tests {
     fn has_c_drive() {
         let d = super::list_drives();
         let c = d.iter().find(|d| d.letter == 'C').expect("C: exists");
-        assert!(c.total > 0 && c.free <= c.total);
+        let space = c.space.expect("system drive capacity");
+        assert!(space.total_bytes > 0 && space.available_bytes <= space.total_bytes);
     }
 }
 

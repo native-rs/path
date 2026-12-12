@@ -23,7 +23,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use rf_core::organize::safety::{ProtectedPaths, is_inside, is_partial_download, norm};
 use rf_core::organize::{Dest, FileFact, FileKind, Step, numbered_name};
 use rf_core::{Entry, attrs};
-use windows::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW, GetVolumeNameForVolumeMountPointW, MoveFileExW};
+use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetVolumeNameForVolumeMountPointW, MoveFileExW};
 use windows::core::PCWSTR;
 
 use crate::wide::{long_path, wide};
@@ -233,12 +233,9 @@ pub fn bin_settings(path: &Path) -> BinSettings {
     if b.len() < 3 || !b[0].is_ascii_alphabetic() {
         return out;
     }
-    let root = wide(format!("{}:\\", b[0] as char));
-    let (mut free, mut total) = (0u64, 0u64);
-    unsafe {
-        let _ = GetDiskFreeSpaceExW(PCWSTR(root.as_ptr()), Some(&mut free), Some(&mut total), None);
-    }
-    out.drive_bytes = total;
+    let root_path = format!("{}:\\", b[0] as char);
+    out.drive_bytes = native_fs::volume_space(Path::new(&root_path)).map_or(0, |space| space.total_bytes);
+    let root = wide(root_path);
     // the group policy "Do not move deleted files to the Recycle Bin"
     const POLICY: &str = r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer";
     let policy_on = |k: windows_registry::Key| k.get_u32("NoRecycleFiles").is_ok_and(|v| v != 0);

@@ -8776,8 +8776,6 @@ impl FolderView {
             } else {
                 None
             };
-            let frac = d.used_fraction();
-            let bar_color = if frac > 0.9 { p.danger } else { p.accent };
             let menu_root = root.clone();
             drive_cards[slot].push(
                 card(("drive", i).into())
@@ -8808,27 +8806,15 @@ impl FolderView {
                                             .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
                                             .child(full)
                                     })
-                                    .child(
-                                        div()
-                                            .h(px(6.))
-                                            .w_full()
-                                            .rounded_full()
-                                            .bg(p.pressed)
-                                            .child(div().h_full().rounded_full().bg(bar_color).w(relative(frac))),
-                                    )
-                                    // free of total, and how full in per cent at the right (a Discord request: the card had room for it)
-                                    .child(
-                                        h_flex()
-                                            .justify_between()
-                                            .gap_2()
-                                            .min_w_0()
-                                            .overflow_hidden()
-                                            .whitespace_nowrap()
-                                            .text_xs()
-                                            .text_color(p.text_secondary)
-                                            .child(div().min_w_0().overflow_hidden().text_ellipsis().child(if d.total > 0 { format!("{} {} / {}", format::size(d.free), t!("boş"), format::size(d.total)) } else { String::new() }))
-                                            .when(d.total > 0, |r| r.child(div().flex_shrink_0().child(format!("{}%", (frac * 100.).round() as u32)))),
-                                    ),
+                                    .when_some(d.space, |details, space| {
+                                        let used = space.used_fraction();
+                                        details.when(space.total_bytes > 0, |d| d.child(crate::path_controls::drive_meter(used, p))).child(
+                                            h_flex().justify_between().gap_2().min_w_0().overflow_hidden().whitespace_nowrap()
+                                                .text_xs().text_color(p.text_secondary)
+                                                .child(div().min_w_0().overflow_hidden().text_ellipsis().child(crate::path_controls::drive_space_text(space, true)))
+                                                .when_some(crate::path_controls::drive_percent(space), |row, text| row.child(div().flex_shrink_0().child(text))),
+                                        )
+                                    })
                             )
                             // where the space goes, as its own tab (the card itself opens the drive)
                             .child(
