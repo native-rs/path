@@ -253,9 +253,10 @@ fn is_pick_pipe(pipe: &str) -> bool {
 }
 
 /// `--pick <pipe>` (or the same message from a second launch): read the request, open the window.
-pub fn begin(pipe: String, cx: &mut App) {
+pub fn begin(pipe: String, standalone: bool, cx: &mut App) {
     if !is_pick_pipe(&pipe) {
         log::warn!("picker request: not a dialog's pipe, ignored: {pipe:?}");
+        if standalone { cx.quit(); }
         return;
     }
     let task = cx.background_spawn(async move {
@@ -265,9 +266,12 @@ pub fn begin(pipe: String, cx: &mut App) {
     });
     cx.spawn(async move |cx| match task.await {
         Ok((f, req)) => {
-            cx.update(|cx| open_window(f, req, cx));
+            cx.update(|cx| open_window(f, req, standalone, cx));
         }
-        Err(e) => log::warn!("picker request: {e}"),
+        Err(e) => {
+            log::warn!("picker request: {e}");
+            if standalone { cx.update(|cx| cx.quit()); }
+        }
     })
     .detach();
 }
@@ -577,7 +581,7 @@ fn finished_folder(mode: Mode, paths: &[PathBuf]) -> Option<PathBuf> {
     if mode == Mode::Folder || first.is_dir() { Some(first.clone()) } else { first.parent().map(Path::to_path_buf) }
 }
 
-fn open_window(pipe: File, req: Request, cx: &mut App) {
+fn open_window(pipe: File, req: Request, standalone: bool, cx: &mut App) {
     crate::preview_trace::process_facts("picker: window requested");
     // (bounded: a folder on a place that has to wake up first, a WSL distribution, must not hold the dialog's window back)
     let (pinned, last) = cx.try_global::<crate::settings::Settings>().map_or((None, None), |s| {
@@ -795,9 +799,21 @@ fn open_window(pipe: File, req: Request, cx: &mut App) {
         Ok(picker) => picker,
         Err(e) => {
             log::error!("picker window: {e:#}");
+            if standalone { cx.quit(); }
             return;
         }
     };
+    if standalone {
+        let dialog = picker.0.window_id();
+        cx.on_window_closed(move |cx, id| {
+            if id == dialog {
+                // The caller already has its answer. Finish saving the last folder or pin
+                // before ending this process, even if the background save is still queued.
+                cx.global::<crate::settings::Settings>().save();
+                cx.quit();
+            }
+        }).detach();
+    }
     // The app that asked can go away while its dialog is up (it crashed, or was ended): its window goes with it, and the dialog
     // stayed on the screen with nobody left to answer (seen on 2026-12-04, with a test program closed under its Open dialog: two
     // such windows were still there minutes later). Windows closes a dialog with its owner; ours belongs to another process, so
