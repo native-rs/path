@@ -1,3 +1,4 @@
+pub(super) mod archive;
 pub(super) mod ftp;
 
 use gpui_kit::assets::IconName as L;
@@ -166,6 +167,7 @@ fn open(items: Vec<Item>, may_wait: bool, cx: &mut App) {
 }
 
 enum Detail {
+    Archive(std::path::PathBuf, Vec<std::path::PathBuf>),
     System(VirtualKind, &'static str),
     Hashes(std::path::PathBuf, u64),
 }
@@ -202,12 +204,25 @@ fn open_summary(
         crate::glass::keep_out_of_capture(crate::look::window::hwnd_of(window));
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        let (system, hash) = match extra {
-            Some(Detail::System(kind, uri)) => (Some((kind, uri)), None),
-            Some(Detail::Hashes(path, size)) => (None, Some(cx.new(|cx| crate::hash_panel::HashPanel::with_ftp_size(path, Some(size), cx)))),
-            None => (None, None),
+        let (system, hash, archive) = match extra {
+            Some(Detail::System(kind, uri)) => (Some((kind, uri)), None, None),
+            Some(Detail::Hashes(path, size)) => (None, Some(cx.new(|cx| crate::hash_panel::HashPanel::with_ftp_size(path, Some(size), cx))), None),
+            Some(Detail::Archive(archive, paths)) => (None, None, Some((archive, paths))),
+            None => (None, None, None),
         };
         let view = cx.new(|_| SummaryView { info, focus, settings: system.map(|(_, uri)| uri), hash });
+        if let Some((archive, paths)) = archive {
+            let work = cx.background_spawn(async move { archive::details(&archive, &paths) });
+            let weak = view.downgrade();
+            cx.spawn(async move |cx| {
+                let (icon, rows) = work.await;
+                let _ = weak.update(cx, |view, cx| {
+                    view.info.icon = icon;
+                    view.info.rows = rows;
+                    cx.notify();
+                });
+            }).detach();
+        }
         if let Some((kind, _)) = system {
             let work = cx.background_spawn(async move { system_rows(kind) });
             let weak = view.downgrade();

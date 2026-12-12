@@ -338,7 +338,7 @@ fn mtime_ms(p: &Path) -> i64 {
         .unwrap_or(0)
 }
 
-fn listing(archive: &Path) -> anyhow::Result<Listing> {
+pub(crate) fn listing(archive: &Path) -> anyhow::Result<Listing> {
     let m = mtime_ms(archive);
     {
         let g = LISTINGS.lock().unwrap();

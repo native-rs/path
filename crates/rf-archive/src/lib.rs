@@ -46,6 +46,7 @@
 //! * File modification times are restored; directory times are not.
 
 mod names;
+pub mod selection;
 mod timeconv;
 mod edit;
 mod iso;

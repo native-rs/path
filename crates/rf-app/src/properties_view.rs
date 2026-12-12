@@ -78,7 +78,11 @@ pub fn open(paths: Vec<PathBuf>, images: Entity<ImageCache>, cx: &mut App) {
 /// the compatibility settings ... are all applied in one place, [`PropsView::apply`], which refuses). The desktop preview uses it
 /// for files it is not allowed to change.
 pub fn open_with(paths: Vec<PathBuf>, images: Entity<ImageCache>, locked: bool, cx: &mut App) {
-    open_on(paths, images, locked, Page::General, cx)
+    if paths.first().is_some_and(|p| !rf_win::ftp::is_ftp(p) && p.parent().is_some_and(crate::archive_view::is_browsable_path_by_name)) {
+        summary::archive::open_or_filesystem(paths, images, locked, cx);
+    } else {
+        open_on(paths, images, locked, Page::General, cx);
+    }
 }
 
 /// [`open_with`] on page `start` (General, or the Hashes of one file).
