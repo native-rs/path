@@ -2087,18 +2087,6 @@ pub fn follow_core(cx: &mut App) {
     .detach();
 }
 
-#[cfg(test)]
-#[test]
-fn core_only_supplies_system_default() {
-    assert_eq!(resolve_theme(ThemePref::System, 0), ThemePref::System);
-    assert_eq!(resolve_theme(ThemePref::System, 1), ThemePref::Light);
-    assert_eq!(resolve_theme(ThemePref::System, 2), ThemePref::Dark);
-    for explicit in [ThemePref::Light, ThemePref::Dark, ThemePref::Black] {
-        assert_eq!(resolve_theme(explicit, 1), explicit);
-        assert_eq!(resolve_theme(explicit, 2), explicit);
-    }
-}
-
 static THEME: AtomicU8 = AtomicU8::new(0);
 static WINDOWS_FILE_EXPLORER_THEME: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static COMPACT_WINDOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -2834,7 +2822,18 @@ mod tests {
         assert_eq!(s.default_view, super::DefaultView::Grid);
     }
 
-    use super::{Settings, ThemePref};
+    use super::{Settings, ThemePref, resolve_theme};
+
+    #[test]
+    fn core_only_supplies_system_default() {
+        assert_eq!(resolve_theme(ThemePref::System, 0), ThemePref::System);
+        assert_eq!(resolve_theme(ThemePref::System, 1), ThemePref::Light);
+        assert_eq!(resolve_theme(ThemePref::System, 2), ThemePref::Dark);
+        for explicit in [ThemePref::Light, ThemePref::Dark, ThemePref::Black] {
+            assert_eq!(resolve_theme(explicit, 1), explicit);
+            assert_eq!(resolve_theme(explicit, 2), explicit);
+        }
+    }
 
     #[test]
     fn sidebar_icons_preserve_legacy_preferences_until_overridden() {

@@ -2629,8 +2629,8 @@ impl Workspace {
         use path_integrations::Companion;
         let tab = self.active_tab().read(cx);
         let target = match tool {
-            Companion::Peek => tab.preview_target().filter(|(p, e)| !e.is_dir() && crate::archive_view::split_inside(p).is_none()).map(|(p, _)| p),
-            Companion::Find | Companion::Disk => tab.location().path().filter(|p| crate::archive_view::split_inside(p).is_none()).map(Path::to_owned),
+            Companion::Peek => tab.preview_target().filter(|(_, entry)| !entry.is_dir()).map(|(path, _)| path),
+            Companion::Find | Companion::Disk => tab.location().path().map(Path::to_owned),
         };
         let Some(path) = target else {
             let hint = if tool == Companion::Peek { crate::t!("Önizlemek için bir dosya seçin.") } else { crate::t!("Önce bir dosya sistemi klasörü açın.") };
