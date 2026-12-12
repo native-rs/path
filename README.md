@@ -5,7 +5,7 @@
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="media/logo-dark.svg"><img src="media/logo-light.svg" width="24" height="24" alt=""></picture> **Path** — файловый менеджер native. для Windows 11 x64. Открывай папки во вкладках, сравнивай их в двух панелях и просматривай файлы прямо в окне.
 
-**[Скачать Path Rebuilt для Windows](https://github.com/native-rs/path/releases/tag/v0.3.60)** · [Лёгкий Path, Peek, Find и Disk](https://github.com/native-rs/path/releases/tag/v0.3.5) · [Все версии](https://github.com/native-rs/path/releases)
+**[Установщики Path Rebuilt для Windows](https://github.com/native-rs/path/releases?q=%22Path+Rebuilt%22)** · [Лёгкий Path, Peek, Find и Disk](https://github.com/native-rs/path/releases?q=Peek) · [Все версии](https://github.com/native-rs/path/releases)
 
 [Собрать установщик](#локальная-сборка-preview) · [Предложить сценарий](https://github.com/native-rs/path/issues/new)
 
