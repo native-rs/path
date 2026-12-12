@@ -2913,7 +2913,7 @@ impl FolderView {
         let location = self.location();
         let Location::Shell { parsing, .. } = location else { return };
         let parsing = parsing.clone();
-        let folder_name = location.title();
+        let folder_name = crate::i18n::location_title(location);
         let selection = if background { Vec::new() } else { self.shell_menu_selection() };
         let items: Vec<PathBuf> = selection.iter().map(|item| PathBuf::from(&item.parsing)).collect();
         let background = selection.is_empty();

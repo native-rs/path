@@ -68,6 +68,15 @@ mod pin_label_tests {
         assert_eq!(super::pin_labels(&roots), ["D:", "D:"]);
     }
 
+    #[test]
+    fn a_pin_name_can_equal_a_translation_key() {
+        use super::PlaceTitle;
+
+        crate::i18n::set(crate::i18n::Lang::from_code("ru-RU"));
+        assert_eq!(PlaceTitle::Label("Belgeler").display(), "Документы");
+        assert_eq!(PlaceTitle::Name("Belgeler".into()).display(), "Belgeler");
+    }
+
     /// The sidebar's user folders section lists them in the alphabetical order of their names, as "This PC" did (accents aside).
     #[test]
     fn user_folders_are_in_the_order_of_their_names() {
@@ -105,8 +114,30 @@ pub fn drive_icon_names(kind: DriveKind) -> &'static [&'static str] {
 }
 
 #[derive(Clone)]
+pub enum PlaceTitle {
+    Label(&'static str),
+    Name(String),
+}
+
+impl PlaceTitle {
+    fn source(&self) -> &str {
+        match self {
+            Self::Label(key) => key,
+            Self::Name(name) => name,
+        }
+    }
+
+    pub fn display(&self) -> &str {
+        match self {
+            Self::Label(key) => crate::i18n::t(key),
+            Self::Name(name) => name,
+        }
+    }
+}
+
+#[derive(Clone)]
 pub struct Pinned {
-    pub title: String,
+    pub title: PlaceTitle,
     pub path: PathBuf,
     pub icon: L,
 }
@@ -348,7 +379,7 @@ fn same_folder(a: &std::path::Path, b: &std::path::Path) -> bool {
 /// Cloud folders (OneDrive, Dropbox, iCloud, Google Drive) and WSL distributions.
 fn load_cloud_and_wsl() -> Vec<Pinned> {
     let mut out = Vec::new();
-    let mut add = |title: String, path: PathBuf, icon: L| {
+    let mut add = |title: PlaceTitle, path: PathBuf, icon: L| {
         // (one folder written two ways is one row: issue 987, Nextcloud registers each account twice, once with a trailing
         // separator; both rows were listed and both lit up when one was open)
         if !path.is_dir() {
@@ -356,19 +387,23 @@ fn load_cloud_and_wsl() -> Vec<Pinned> {
         }
         match out.iter_mut().find(|p: &&mut Pinned| same_folder(&p.path, &path)) {
             // (the longer name says more: "Nextcloud - cloud.example.com - User" over a bare "Nextcloud")
-            Some(known) if title.chars().count() > known.title.chars().count() => known.title = title,
+            Some(known) if title.source().chars().count() > known.title.source().chars().count() => known.title = title,
             Some(_) => {}
             None => out.push(Pinned { title, path, icon }),
         }
     };
-    for (var, title) in [("OneDriveConsumer", "OneDrive"), ("OneDriveCommercial", "OneDrive (İş)"), ("OneDrive", "OneDrive")] {
+    for (var, title) in [
+        ("OneDriveConsumer", PlaceTitle::Name("OneDrive".into())),
+        ("OneDriveCommercial", PlaceTitle::Label("OneDrive (İş)")),
+        ("OneDrive", PlaceTitle::Name("OneDrive".into())),
+    ] {
         if let Some(v) = std::env::var_os(var) {
-            add(title.into(), PathBuf::from(v), L::Cloud);
+            add(title, PathBuf::from(v), L::Cloud);
         }
     }
     if let Some(home) = dirs::home_dir() {
-        add("iCloud Drive".into(), home.join("iCloudDrive"), L::Cloud);
-        add("Dropbox".into(), home.join("Dropbox"), L::Cloud);
+        add(PlaceTitle::Name("iCloud Drive".into()), home.join("iCloudDrive"), L::Cloud);
+        add(PlaceTitle::Name("Dropbox".into()), home.join("Dropbox"), L::Cloud);
     }
     if let Some(local) = dirs::data_local_dir() {
         // Dropbox records its real location in info.json
@@ -376,22 +411,22 @@ fn load_cloud_and_wsl() -> Vec<Pinned> {
             if let Some(i) = t.find("\"path\": \"") {
                 let rest = &t[i + 9..];
                 if let Some(j) = rest.find('"') {
-                    add("Dropbox".into(), PathBuf::from(rest[..j].replace("\\\\", "\\")), L::Cloud);
+                    add(PlaceTitle::Name("Dropbox".into()), PathBuf::from(rest[..j].replace("\\\\", "\\")), L::Cloud);
                 }
             }
         }
     }
     for letter in ['G', 'H'] {
-        add("Google Drive".into(), PathBuf::from(format!("{letter}:\\My Drive")), L::Cloud);
+        add(PlaceTitle::Name("Google Drive".into()), PathBuf::from(format!("{letter}:\\My Drive")), L::Cloud);
     }
     // every other sync root Windows knows (issue 141: Proton Drive, pCloud, Nextcloud, Box, MEGA ...), as Explorer lists them; one
     // that is already in the list above (OneDrive) stays as it is
     for r in rf_win::syncroots::list() {
-        add(r.name, r.path, L::Cloud);
+        add(PlaceTitle::Name(r.name), r.path, L::Cloud);
     }
     // and the folders a client pins to Explorer's navigation pane itself (MEGA's sync folders)
     for r in rf_win::syncroots::pinned_folders() {
-        add(r.name, r.path, L::Cloud);
+        add(PlaceTitle::Name(r.name), r.path, L::Cloud);
     }
     // WSL distributions registered for this user
     if let Ok(lxss) = windows_registry::CURRENT_USER.open(r"Software\Microsoft\Windows\CurrentVersion\Lxss") {
@@ -400,7 +435,7 @@ fn load_cloud_and_wsl() -> Vec<Pinned> {
                 if let Ok(d) = lxss.open(&k) {
                     if let Ok(name) = d.get_string("DistributionName") {
                         let path = PathBuf::from(format!(r"\\wsl.localhost\{name}"));
-                        out.push(Pinned { title: format!("WSL: {name}"), path, icon: L::SquareTerminal });
+                        out.push(Pinned { title: PlaceTitle::Name(format!("WSL: {name}")), path, icon: L::SquareTerminal });
                     }
                 }
             }
@@ -635,18 +670,18 @@ impl Places {
             let known = rf_win::known_folders();
             // (SHGetKnownFolderPath: a folder moved to another drive or into a sync folder is found where it is now)
             let user_folders: Vec<(KnownFolder, Pinned)> =
-                known.iter().map(|(k, path)| (*k, Pinned { title: k.title().to_string(), path: path.clone(), icon: known_icon(*k) })).collect();
+                known.iter().map(|(k, path)| (*k, Pinned { title: PlaceTitle::Label(k.title()), path: path.clone(), icon: known_icon(*k) })).collect();
             let pinned = match user_pins {
                 None => known
                     .into_iter()
-                    .map(|(k, path)| Pinned { title: k.title().to_string(), path, icon: known_icon(k) })
+                    .map(|(k, path)| Pinned { title: PlaceTitle::Label(k.title()), path, icon: known_icon(k) })
                     .collect::<Vec<_>>(),
                 Some(paths) => paths
                     .into_iter()
                     .map(|path| match known.iter().find(|(_, p)| *p == path) {
-                        Some((k, _)) => Pinned { title: k.title().to_string(), path, icon: known_icon(*k) },
+                        Some((k, _)) => Pinned { title: PlaceTitle::Label(k.title()), path, icon: known_icon(*k) },
                         None => Pinned {
-                            title: rf_core::history::pin_name(&path),
+                            title: PlaceTitle::Name(rf_core::history::pin_name(&path)),
                             path,
                             icon: L::Folder,
                         },

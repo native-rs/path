@@ -425,6 +425,20 @@ pub fn td(s: &str) -> String {
     s.to_string()
 }
 
+/// Translates the app's locations and leaves file, library and device names intact.
+pub fn location_title(location: &rf_core::Location) -> String {
+    use rf_core::Location;
+
+    match location {
+        Location::Home => t("Ana Sayfa").into(),
+        Location::RecycleBin => t("Geri Dönüşüm Kutusu").into(),
+        Location::Settings => t("Ayarlar").into(),
+        Location::Tag(_) => t("Etiket").into(),
+        Location::Shell { parsing, .. } if parsing.eq_ignore_ascii_case(rf_win::shellfolder::NETWORK) => t("Ağ").into(),
+        _ => location.title(),
+    }
+}
+
 /// A counted / templated text of a non-Turkish, non-English language ("@items_one"...).
 fn template(key: &str) -> Option<&'static str> {
     match active() {
@@ -442,24 +456,36 @@ pub fn pct(v: f32) -> String {
     }
 }
 
-fn counted(n: usize, tr: &str, one: &str, other: &str, en_one: &str, en_other: &str) -> String {
+fn counted(n: usize, tr: &str, [one, few, other]: [&str; 3], en_one: &str, en_other: &str) -> String {
     match active() {
         Lang::Tr | Lang::System => tr.replace("{n}", &n.to_string()),
-        _ => {
+        language => {
+            let key = if language.code() == "ru-RU" {
+                match (n % 10, n % 100) {
+                    (_, 11..=14) => other,
+                    (1, _) => one,
+                    (2..=4, _) => few,
+                    _ => other,
+                }
+            } else if n == 1 {
+                one
+            } else {
+                other
+            };
             let fallback = if n == 1 { en_one } else { en_other };
-            template(if n == 1 { one } else { other }).unwrap_or(fallback).replace("{n}", &n.to_string())
+            template(key).unwrap_or(fallback).replace("{n}", &n.to_string())
         }
     }
 }
 
 /// "1 öğe" / "5 öğe" (Tr), "1 item" / "5 items" (En).
 pub fn items(n: usize) -> String {
-    counted(n, "{n} öğe", "@items_one", "@items_other", "{n} item", "{n} items")
+    counted(n, "{n} öğe", ["@items_one", "@items_few", "@items_other"], "{n} item", "{n} items")
 }
 
 /// "3 öğe seçildi" / "3 items selected".
 pub fn items_selected(n: usize) -> String {
-    counted(n, "{n} öğe seçildi", "@selected_one", "@selected_other", "{n} item selected", "{n} items selected")
+    counted(n, "{n} öğe seçildi", ["@selected_one", "@selected_few", "@selected_other"], "{n} item selected", "{n} items selected")
 }
 
 #[macro_export]
@@ -487,6 +513,38 @@ mod tests {
     fn ids_match_the_tools() {
         // python: fnv1a32("Aranacak metin") in scripts → 29b4f21c
         assert_eq!(format!("{:08x}", key_id("Aranacak metin")), "29b4f21c");
+    }
+
+    #[test]
+    fn russian_item_counts_use_the_right_forms() {
+        set(Lang::from_code("ru-RU"));
+        for (n, count, selection) in [
+            (0, "0 элементов", "Выбрано 0 элементов"),
+            (1, "1 элемент", "Выбран 1 элемент"),
+            (2, "2 элемента", "Выбрано 2 элемента"),
+            (4, "4 элемента", "Выбрано 4 элемента"),
+            (5, "5 элементов", "Выбрано 5 элементов"),
+            (11, "11 элементов", "Выбрано 11 элементов"),
+            (12, "12 элементов", "Выбрано 12 элементов"),
+            (21, "21 элемент", "Выбран 21 элемент"),
+            (22, "22 элемента", "Выбрано 22 элемента"),
+            (111, "111 элементов", "Выбрано 111 элементов"),
+        ] {
+            assert_eq!(items(n), count);
+            assert_eq!(items_selected(n), selection);
+        }
+    }
+
+    #[test]
+    fn russian_location_titles_keep_user_and_shell_names() {
+        use rf_core::Location;
+
+        set(Lang::from_code("ru-RU"));
+        assert_eq!(location_title(&Location::Home), "Главная");
+        assert_eq!(location_title(&Location::Path(r"C:\QA\Belgeler".into())), "Belgeler");
+        assert_eq!(location_title(&Location::Library { file: "x.library-ms".into(), name: "Belgeler".into() }), "Belgeler");
+        assert_eq!(location_title(&Location::Shell { parsing: "device".into(), name: "Aç".into() }), "Aç");
+        assert_eq!(location_title(&Location::Search { root: r"C:\QA".into(), query: "Belgeler".into() }), "Поиск: Belgeler");
     }
 
     #[test]

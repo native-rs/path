@@ -3101,4 +3101,5 @@ pub const EN: &[(&str, &str)] = &[
     ("Genel öğeler", "General items"),
     ("Klasör ekle", "Add folder"),
     ("Uygulamanın klasörleri", "App folders"),
+    ("Özel", "Custom type"),
 ];

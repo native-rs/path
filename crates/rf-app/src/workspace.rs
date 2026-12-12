@@ -354,8 +354,7 @@ fn update_jump_list(places: &crate::places::Places) {
     if !places.loaded || !places.extras_loaded || std::env::var_os("RUSTYFILES_MULTI_INSTANCE").is_some() || std::env::var_os("RUSTYFILES_INSTANCE").is_some() {
         return;
     }
-    // in the UI language, as the sidebar shows them (a default pin's title is its Turkish name)
-    let pins: Vec<(String, PathBuf)> = places.pinned.iter().map(|p| (crate::i18n::td(&p.title), p.path.clone())).collect();
+    let pins: Vec<(String, PathBuf)> = places.pinned.iter().map(|p| (p.title.display().to_owned(), p.path.clone())).collect();
     // the folders used last (Windows' recent items), without the pinned ones
     let recent: Vec<(String, PathBuf)> = places
         .recent
@@ -2654,7 +2653,7 @@ impl Workspace {
                 TabEntry { label: v.title(cx), detail, closed: false, id: i }
             });
             let closed = self.closed.iter().enumerate().rev().take(30).map(|(i, loc)| TabEntry {
-                label: loc.title(),
+                label: crate::i18n::location_title(loc),
                 detail: loc.path().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
                 closed: true,
                 id: i,
@@ -4524,7 +4523,7 @@ impl Workspace {
                 .map(|l| match l {
                     Location::Path(p) => p.to_string_lossy().into_owned(),
                     Location::DiskUsage(p) => crate::disk_usage::title(p),
-                    other => crate::i18n::td(&other.title()),
+                    other => crate::i18n::location_title(other),
                 })
                 .collect()
         };
@@ -4665,7 +4664,7 @@ impl Workspace {
             // (one group named for what it is now: the address, whose path is its description, or the search box)
             .role(Role::Group)
             .aria_label(if searching { accessible_name(t!("Ara  (Ctrl+F)")) } else { t!("Adres").into() })
-            .when(!searching, |d| d.aria_description(loc.path().map(|p| p.display().to_string()).unwrap_or_else(|| crate::i18n::td(&loc.title()).to_string())))
+            .when(!searching, |d| d.aria_description(loc.path().map(|p| p.display().to_string()).unwrap_or_else(|| crate::i18n::location_title(&loc))))
             .flex_1()
             .min_w(px(160.))
             .h(px(if flat_chrome { 32. } else if explorer_look { 40. } else { 36. }))
@@ -5458,7 +5457,7 @@ impl Workspace {
             Location::DiskUsage(path) => vec![(crate::disk_usage::title(path), loc.clone())],
             // the tag's own name, as the tab says it ("Tag: Red"), not the bare word (a Discord report: the address bar said "Tag")
             Location::Tag(_) => vec![(self.active_tab().read(cx).title(cx), loc.clone())],
-            other => vec![(crate::i18n::td(&other.title()), other.clone())],
+            other => vec![(crate::i18n::location_title(other), other.clone())],
         };
         // Too long for the address box: hide leading segments after the drive behind "…"
         // (the current folder must stay visible). Widths are estimated from text length.
@@ -5475,7 +5474,7 @@ impl Workspace {
         let home_icon = div()
             .id("crumb-home")
             .role(Role::Button)
-            .aria_label(crate::i18n::td(&Location::Home.title()).to_string())
+            .aria_label(t!("Ana Sayfa"))
             // every part of the path is as tall as the row's text parts, so the whole of what lights up can be clicked
             .h(px(CRUMB_H))
             .flex()
@@ -6223,7 +6222,7 @@ impl Workspace {
         // the open folder is already a selected row of the sidebar (a pinned folder or a drive): the tree draws no second selection
         let mut shown_elsewhere = pinned.iter().any(|f| cur == Location::Path(f.path.clone()));
         let labels = {
-            let named: Vec<(String, &std::path::Path)> = pinned.iter().map(|f| (crate::i18n::td(&f.title), f.path.as_path())).collect();
+            let named: Vec<(String, &std::path::Path)> = pinned.iter().map(|f| (f.title.display().to_owned(), f.path.as_path())).collect();
             crate::places::pin_labels(&named)
         };
         for (i, f) in pinned.into_iter().enumerate() {
@@ -6321,7 +6320,7 @@ impl Workspace {
         // in a sync folder that left its desktop.ini out (a Nextcloud user: all six were plain yellow folders).
         if cx.global::<crate::settings::Settings>().sidebar_user_folders {
             let mut folders: Vec<(String, rf_win::KnownFolder, places::Pinned)> =
-                self.places.read(cx).user_folders.iter().map(|(k, f)| (crate::i18n::td(&f.title), *k, f.clone())).collect();
+                self.places.read(cx).user_folders.iter().map(|(k, f)| (f.title.display().to_owned(), *k, f.clone())).collect();
             let turkish = crate::i18n::is_tr();
             folders.sort_by(|(a, ..), (b, ..)| rf_win::dock::startlist::compare(a, b, turkish));
             if !folders.is_empty() {
@@ -6443,8 +6442,8 @@ impl Workspace {
             for (i, c) in cloud.into_iter().enumerate() {
                 let loc = Location::Path(c.path.clone());
                 let active = cur == loc;
-                let names: &'static [&'static str] = if c.title.starts_with("WSL:") { &["utilities-terminal", "terminal"] } else { &["folder-cloud", "folder-remote"] };
-                col = col.child(self.sidebar_item(("sb-cloud", i).into(), c.icon, p.accent, crate::i18n::td(&c.title), loc, active, false, None, p, cx, names));
+                let names: &'static [&'static str] = if c.icon == L::SquareTerminal { &["utilities-terminal", "terminal"] } else { &["folder-cloud", "folder-remote"] };
+                col = col.child(self.sidebar_item(("sb-cloud", i).into(), c.icon, p.accent, c.title.display().to_owned(), loc, active, false, None, p, cx, names));
             }
         }
         let libraries = self.places.read(cx).libraries.clone();
@@ -9339,7 +9338,7 @@ mod hidden_places_tests {
 
     #[test]
     fn a_place_hidden_on_its_own_leaves_the_others() {
-        let place = |p: &str| Pinned { title: p.into(), path: p.into(), icon: L::Cloud };
+        let place = |p: &str| Pinned { title: crate::places::PlaceTitle::Name(p.into()), path: p.into(), icon: L::Cloud };
         let all = vec![place(r"C:\Users\u\OneDrive"), place(r"C:\Users\u\Proton Drive"), place(r"\wsl.localhost\Ubuntu")];
         let shown = visible_places(all.clone(), &[r"c:\users\u\onedrive".into()]);
         let paths: Vec<_> = shown.iter().map(|p| p.path.to_string_lossy().into_owned()).collect();

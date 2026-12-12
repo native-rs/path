@@ -1406,7 +1406,7 @@ impl FolderView {
         if let Location::DiskUsage(p) = self.location() {
             return crate::disk_usage::title(p);
         }
-        crate::i18n::td(&self.location().title())
+        crate::i18n::location_title(self.location())
     }
 
     pub fn tab_icon(&self) -> L {
@@ -8697,7 +8697,7 @@ impl FolderView {
         let avail = f32::from(self.content_width) - 48.; // p_6 on both sides
         let mut pinned_grid = div().grid().grid_cols(tile_cols(avail, 160., 234., 8.)).gap_2();
         let labels = {
-            let named: Vec<(String, &std::path::Path)> = pinned.iter().map(|f| (crate::i18n::td(&f.title), f.path.as_path())).collect();
+            let named: Vec<(String, &std::path::Path)> = pinned.iter().map(|f| (f.title.display().to_owned(), f.path.as_path())).collect();
             crate::places::pin_labels(&named)
         };
         for (i, f) in pinned.into_iter().enumerate() {

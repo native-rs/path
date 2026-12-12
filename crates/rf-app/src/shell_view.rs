@@ -104,7 +104,7 @@ impl crate::folder_view::FolderView {
     pub(crate) fn shell_properties(&self, cx: &mut gpui_kit::App) {
         let location = self.location();
         if let rf_core::history::Location::Shell { parsing, .. } = location {
-            crate::properties_view::open_shell(self.shell_menu_selection(), parsing.clone(), location.title(), self.images.clone(), cx);
+            crate::properties_view::open_shell(self.shell_menu_selection(), parsing.clone(), crate::i18n::location_title(location), self.images.clone(), cx);
         }
     }
 
@@ -115,7 +115,7 @@ impl crate::folder_view::FolderView {
     pub fn show_shell_folder_menu(&mut self, background: bool, cx: &mut gpui_kit::Context<Self>) {
         let location = self.location().clone();
         let rf_core::history::Location::Shell { parsing, .. } = &location else { return };
-        let folder_name = location.title();
+        let folder_name = crate::i18n::location_title(&location);
         let folder_parsing = parsing.clone();
         let selected = if background { Vec::new() } else { self.shell_menu_selection() };
         let target = match selected.as_slice() {
