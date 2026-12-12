@@ -6,9 +6,9 @@ SetCompressor /SOLID lzma
 !include "MUI2.nsh"
 !include "x64.nsh"
 !define ARP "Software\Microsoft\Windows\CurrentVersion\Uninstall\native.Path.Preview.Local"
-Name "Path Preview 0.3.2"
+Name "Path Preview 0.3.3"
 Caption "native. / Path"
-OutFile "..\dist\Path-Preview-Setup-0.3.2-x64.exe"
+OutFile "..\dist\Path-Preview-Setup-0.3.3-x64.exe"
 InstallDir "$LOCALAPPDATA\Programs\native Path Preview Local"
 !define MUI_ICON "..\assets\path.ico"
 !define MUI_UNICON "..\assets\path.ico"
@@ -43,15 +43,16 @@ Section
   FileWrite $0 "native.Path.Preview"
   FileClose $0
   WriteUninstaller "$INSTDIR\Uninstall.exe"
-  WriteRegStr HKCU "${ARP}" "DisplayName" "Path Preview 0.3.2"
-  WriteRegStr HKCU "${ARP}" "DisplayVersion" "0.3.2"
+  WriteRegStr HKCU "${ARP}" "DisplayName" "Path Preview 0.3.3"
+  WriteRegStr HKCU "${ARP}" "DisplayVersion" "0.3.3"
   WriteRegStr HKCU "${ARP}" "DisplayIcon" "$INSTDIR\Path.exe"
   WriteRegStr HKCU "${ARP}" "Publisher" "native."
   WriteRegStr HKCU "${ARP}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${ARP}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
   CreateDirectory "$SMPROGRAMS\native."
   Delete "$SMPROGRAMS\native.\Path Preview 0.3.1.lnk"
-  CreateShortcut "$SMPROGRAMS\native.\Path Preview 0.3.2.lnk" "$INSTDIR\Path.exe"
+  Delete "$SMPROGRAMS\native.\Path Preview 0.3.2.lnk"
+  CreateShortcut "$SMPROGRAMS\native.\Path Preview 0.3.3.lnk" "$INSTDIR\Path.exe"
   ClearErrors
   ExecWait '"$INSTDIR\Path.exe" --native-register-preview' $0
   IfErrors failed
@@ -70,7 +71,7 @@ Section "Uninstall"
   MessageBox MB_OK|MB_ICONSTOP "Закройте Path и повторите удаление."
   Abort
   Delete "$INSTDIR\installed.path"
-  Delete "$SMPROGRAMS\native.\Path Preview 0.3.2.lnk"
+  Delete "$SMPROGRAMS\native.\Path Preview 0.3.3.lnk"
   Delete "$INSTDIR\licenses\Inter-OFL.txt"
   Delete "$INSTDIR\licenses\rustyfiles.txt"
   Delete "$INSTDIR\licenses\gpui-apache.txt"
