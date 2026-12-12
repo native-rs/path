@@ -3259,8 +3259,9 @@ impl FolderView {
         let (was_selected, applying) = (self.selected.len(), Instant::now());
         let selected_names: HashSet<Arc<str>> =
             self.selected.iter().map(|&i| self.entries[i as usize].name.clone()).collect();
-        let cursor_name = self.cursor.and_then(|c| self.visible.get(c)).map(|&i| self.entries[i as usize].name.clone());
-        let anchor_name = self.anchor.and_then(|a| self.visible.get(a)).map(|&i| self.entries[i as usize].name.clone());
+        let old_cursor = self.cursor.take();
+        let cursor_name = old_cursor.and_then(|c| self.visible.get(c)).map(|&i| self.entries[i as usize].name.clone());
+        let anchor_name = self.anchor.take().and_then(|a| self.visible.get(a)).map(|&i| self.entries[i as usize].name.clone());
         let renaming_name = self.renaming.as_ref().map(|(i, _)| self.entries[*i as usize].name.clone());
         // (a grouping by a property keeps each file's group by name until the groups are made again)
         self.props_before_swap();
@@ -3299,7 +3300,6 @@ impl FolderView {
             );
         }
         // the cursor's file renamed or deleted in the background: keep the place, not lose it
-        let old_cursor = self.cursor;
         self.cursor = cursor_name
             .and_then(|n| self.visible.iter().position(|&i| self.entries[i as usize].name == n))
             .or_else(|| old_cursor.filter(|_| !self.visible.is_empty()).map(|c| c.min(self.visible.len() - 1)));
@@ -3495,6 +3495,8 @@ impl FolderView {
 
     fn install_view(&mut self, view: View) {
         // (installed only when it matches the current entries: see try_install_view)
+        let cursor_entry = self.cursor.and_then(|i| self.visible.get(i)).copied();
+        let anchor_entry = self.anchor.and_then(|i| self.visible.get(i)).copied();
         self.sorted_cache = Some((view.spec.1, self.entries_gen, view.sorted));
         self.view_gen += 1;
         self.rows = view.rows;
@@ -3525,11 +3527,16 @@ impl FolderView {
             let vis: HashSet<u32> = self.visible.iter().copied().collect();
             self.selected.retain(|e| vis.contains(e));
         }
-        if let Some(c) = self.cursor {
-            if c >= self.visible.len() {
-                self.cursor = None;
-                self.focus_walk = false;
-            }
+        // Keyboard navigation and Shift selection follow files when grouping or sorting moves rows.
+        let locate = |entry: Option<u32>, previous: Option<usize>| {
+            let entry = entry?;
+            previous.filter(|&i| self.visible.get(i) == Some(&entry))
+                .or_else(|| self.visible.iter().position(|&id| id == entry))
+        };
+        self.cursor = locate(cursor_entry, self.cursor);
+        self.anchor = if anchor_entry == cursor_entry { self.cursor } else { locate(anchor_entry, self.anchor) };
+        if self.cursor.is_none() {
+            self.focus_walk = false;
         }
     }
 
