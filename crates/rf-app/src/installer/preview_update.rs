@@ -1,4 +1,4 @@
-use std::fs::{File, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::os::windows::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
@@ -16,18 +16,31 @@ pub(super) const DOWNLOAD_ERROR: &str = "Path setup could not be downloaded or v
 pub(super) const JOBS_ERROR: &str = "Path has unfinished file operations";
 pub(super) const LAUNCH_ERROR: &str = "Path setup could not be started";
 
-struct Prepared {
-    package: Package,
-    directory: tempfile::TempDir,
-}
+const CACHE_DIRECTORY: &str = "data/rebuilt-update";
+const CACHED_SETUP: &str = "Path-Rebuilt-Preview-Setup.exe";
+const PART: &str = "download.part";
+static PREPARED: Mutex<Option<Package>> = Mutex::new(None);
 
-impl Prepared {
-    fn path(&self) -> PathBuf {
-        self.directory.path().join(&self.package.name)
+/// All instances that use this installation share one staging file and one verified installer.
+fn lock_cache(directory: &Path) -> io::Result<File> {
+    fs::create_dir_all(directory)?;
+    let lock = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(directory.join("cache.lock"))?;
+    lock.lock()?;
+    match fs::remove_file(directory.join(PART)) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
     }
+    Ok(lock)
 }
 
-static PREPARED: Mutex<Option<Prepared>> = Mutex::new(None);
+fn verified_file(path: &Path, package: &Package) -> io::Result<File> {
+    let mut file = OpenOptions::new().read(true).share_mode(1).open(path)?;
+    if file.metadata()?.len() != package.size {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    copy_verified(&mut file, io::sink(), package.size, &package.sha256, |_| {})?;
+    Ok(file)
+}
 
 /// A portable build can share the on-disk layout. Match the executable with Inno's installation record.
 pub(super) fn root() -> Option<&'static Path> {
@@ -87,7 +100,7 @@ fn release() -> Result<Option<Package>, &'static str> {
     Err(preview_release::FEED_ERROR)
 }
 
-fn fetch(package: Package) -> Result<Prepared, ()> {
+fn fetch(package: &Package, directory: &Path) -> Result<(), ()> {
     let client = agent(Duration::from_secs(180));
     let token = token();
     let address = if token.is_some() {
@@ -110,20 +123,31 @@ fn fetch(package: Package) -> Result<Prepared, ()> {
     if response.status() != 200 {
         return Err(());
     }
-    let prepared = Prepared { package, directory: tempfile::Builder::new().prefix("native-path-update-").tempdir().map_err(|_| ())? };
-    let staging = prepared.directory.path().join("download.part");
-    let file = File::create_new(&staging).map_err(|_| ())?;
-    let reader = response.body_mut().with_config().limit(prepared.package.size + 1).reader();
-    copy_verified(reader, file, prepared.package.size, &prepared.package.sha256, |percent| {
-        set(State::Downloading(prepared.package.version.clone(), percent));
-    }).map_err(|_| ())?;
-    std::fs::rename(staging, prepared.path()).map_err(|_| ())?;
-    Ok(prepared)
+    let reader = response.body_mut().with_config().limit(package.size + 1).reader();
+    store_download(directory, package, reader).map_err(|_| ())
+}
+
+fn store_download(directory: &Path, package: &Package, reader: impl io::Read) -> io::Result<()> {
+    let staging = directory.join(PART);
+    let file = File::create_new(&staging)?;
+    let result = copy_verified(reader, file, package.size, &package.sha256, |percent| {
+        set(State::Downloading(package.version.clone(), percent));
+    }).and_then(|_| fs::rename(&staging, directory.join(CACHED_SETUP)));
+    if result.is_err() {
+        let _ = fs::remove_file(staging);
+    }
+    result
 }
 
 pub(super) fn check(download: bool, quiet: bool) {
+    if let Some(root) = root() {
+        check_cache(&root.join(CACHE_DIRECTORY), download, quiet);
+    }
+}
+
+fn check_cache(directory: &Path, download: bool, quiet: bool) {
     let Ok(mut pending) = PREPARED.try_lock() else { return };
-    let waiting = pending.as_ref().map(|old| State::Ready(old.package.version.clone()));
+    let waiting = pending.as_ref().map(|old| State::Ready(old.version.clone()));
     if !quiet || waiting.is_none() {
         set(State::Checking);
     }
@@ -131,6 +155,9 @@ pub(super) fn check(download: bool, quiet: bool) {
         Ok(Some(package)) => package,
         Ok(None) => {
             *pending = None;
+            if directory.exists() && let Ok(_lock) = lock_cache(directory) {
+                let _ = fs::remove_file(directory.join(CACHED_SETUP));
+            }
             return set(State::UpToDate);
         }
         Err(reason @ (preview_release::EMPTY_FEED | preview_release::NO_PACKAGE)) => {
@@ -139,23 +166,25 @@ pub(super) fn check(download: bool, quiet: bool) {
         }
         Err(reason) => return set(waiting.unwrap_or_else(|| State::Failed(reason.into()))),
     };
-    if pending.as_ref().is_some_and(|old| old.package.id == package.id && old.package.sha256 == package.sha256) {
-        set(State::Ready(package.version));
-    } else if !download {
-        *pending = None;
-        set(State::Available(package.version));
-    } else {
-        *pending = None;
+    *pending = None;
+    if !download && !directory.exists() {
+        return set(State::Available(package.version));
+    }
+    let Ok(_lock) = lock_cache(directory) else {
+        return set(if download { State::Failed(DOWNLOAD_ERROR.into()) } else { State::Available(package.version) });
+    };
+    if verified_file(&directory.join(CACHED_SETUP), &package).is_err() {
+        if !download {
+            return set(State::Available(package.version));
+        }
         set(State::Downloading(package.version.clone(), 0));
-        match fetch(package) {
-            Ok(prepared) => {
-                let version = prepared.package.version.clone();
-                *pending = Some(prepared);
-                set(State::Ready(version));
-            }
-            Err(()) => set(State::Failed(DOWNLOAD_ERROR.into())),
+        if fetch(&package, directory).is_err() {
+            return set(State::Failed(DOWNLOAD_ERROR.into()));
         }
     }
+    let version = package.version.clone();
+    *pending = Some(package);
+    set(State::Ready(version));
 }
 
 pub(super) fn launch(root: &Path) {
@@ -165,20 +194,15 @@ pub(super) fn launch(root: &Path) {
         set(State::Failed(JOBS_ERROR.into()));
         return;
     }
-    let path = prepared.path();
+    let path = root.join(CACHE_DIRECTORY).join(CACHED_SETUP);
     // Keep write and delete sharing disabled through the integrity check and launch.
-    let mut file = match OpenOptions::new().read(true).share_mode(1).open(&path) {
+    let file = match verified_file(&path, prepared) {
         Ok(file) => file,
         Err(_) => {
             *pending = None;
             return set(State::Failed(DOWNLOAD_ERROR.into()));
         }
     };
-    if copy_verified(&mut file, io::sink(), prepared.package.size, &prepared.package.sha256, |_| {}).is_err() {
-        drop(file);
-        *pending = None;
-        return set(State::Failed(DOWNLOAD_ERROR.into()));
-    }
     let dir = format!("/DIR={}", root.display());
     let setup = std::process::Command::new(path)
         .arg(dir).arg("/NORESTART").env_remove("PATH_RELEASE_TOKEN").spawn();
@@ -191,7 +215,7 @@ pub(super) fn launch(root: &Path) {
                 set(State::Idle);
             } else {
                 // If the user cancels the setup, offer the verified copy again.
-                set(State::Ready(prepared.package.version.clone()));
+                set(State::Ready(prepared.version.clone()));
             }
         }
         Err(_) => set(State::Failed(LAUNCH_ERROR.into())),
@@ -202,6 +226,47 @@ fn has_pending_jobs(root: &Path) -> bool {
     match std::fs::read_dir(root.join("data/jobs")) {
         Ok(mut jobs) => jobs.any(|job| job.and_then(|job| job.file_type()).map_or(true, |kind| kind.is_file())),
         Err(error) => error.kind() != io::ErrorKind::NotFound,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sha2::{Digest, Sha256};
+
+    fn package(bytes: &[u8]) -> Package {
+        Package {
+            version: "1.0.0".into(),
+            tag: "v1.0.0".into(),
+            id: 1,
+            name: "Path-Rebuilt-Preview-Setup-1.0.0.exe".into(),
+            size: bytes.len() as u64,
+            sha256: format!("{:x}", Sha256::digest(bytes)),
+        }
+    }
+
+    #[test]
+    fn verified_cache_survives_restart_and_failed_replacement() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path();
+        let old = package(b"first");
+        let next = package(b"newer");
+        {
+            let _lock = lock_cache(path).unwrap();
+            store_download(path, &old, &b"first"[..]).unwrap();
+            fs::write(path.join(PART), b"interrupted").unwrap();
+        }
+        let _lock = lock_cache(path).unwrap();
+        assert!(!path.join(PART).exists());
+        let setup = path.join(CACHED_SETUP);
+        assert!(verified_file(&setup, &old).is_ok());
+        assert!(store_download(path, &next, &b"wrong"[..]).is_err());
+        assert!(!path.join(PART).exists());
+        assert!(verified_file(&setup, &old).is_ok());
+        store_download(path, &next, &b"newer"[..]).unwrap();
+        assert!(verified_file(&setup, &next).is_ok());
+        fs::write(&setup, b"wrong").unwrap();
+        assert!(verified_file(&setup, &next).is_err());
     }
 }
 
