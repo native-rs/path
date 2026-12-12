@@ -1,0 +1,41 @@
+name: Measure Path Preview
+on:
+  push:
+    branches: [audit/measure-preview]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  measure:
+    runs-on: windows-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 48757217433
+          name: path-windows-x64
+          path: output
+      - shell: pwsh
+        run: |
+          $file = Get-Item -LiteralPath 'output/Path Preview-Setup-0.3.0.exe'
+          $digest = (Get-Content -LiteralPath ($file.FullName + '.sha256')).Split(' ')[0]
+          if ((Get-FileHash -LiteralPath $file.FullName).Hash -ne $digest) { throw 'Setup hash mismatch' }
+          $dir = Join-Path $env:RUNNER_TEMP 'path-measure'
+          $setup = Start-Process $file.FullName -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/DIR=`"$dir`"") -PassThru -Wait
+          if ($setup.ExitCode) { throw "Setup failed $($setup.ExitCode)" }
+          try {
+            if ((Get-FileHash "$dir/Path.exe").Hash -ne '07C63A5F119DC11501353E2CD9CDAA35588D82E460D2D7E79A172ECA4AED4D5A') { throw 'Unexpected Path build' }
+            ./scripts/Measure-Project.ps1 -Application Path -Executable "$dir/Path.exe" -Output path.json
+          } finally {
+            $remove = Start-Process "$dir/unins000.exe" -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -PassThru -Wait
+            if ($remove.ExitCode -or (Test-Path "$dir/Path.exe")) { throw 'Uninstall failed' }
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: path-measure
+          path: path.json
+          if-no-files-found: error
