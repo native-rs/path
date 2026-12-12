@@ -489,11 +489,14 @@ pub(crate) fn reread_touched(touched: &rf_core::touched::Touched, cx: &mut App) 
     let dirs = touched.remote_dirs();
     for (_, ws) in list {
         let Some(ws) = ws.upgrade() else { continue };
-        let (views, tree) = {
+        let (views, tree, shelf) = {
             let w = ws.read(cx);
             let views: Vec<Entity<FolderView>> = w.tabs.iter().flat_map(|t| std::iter::once(t.left.clone()).chain(t.right.clone())).collect();
-            (views, w.side_tree.view())
+            (views, w.side_tree.view(), w.shelf.clone())
         };
+        if shelf.read(cx).affected_by(touched) {
+            shelf.update(cx, |s, cx| s.prune(cx));
+        }
         for v in views {
             v.update(cx, |v, cx| v.reread_touched(touched, cx));
         }
@@ -1343,7 +1346,7 @@ impl Workspace {
             list.retain(|(_, w)| w.upgrade().is_some());
             list.push(entry);
         }
-        let shelf = cx.new(crate::shelf_view::ShelfView::new);
+        let shelf = cx.new(|cx| crate::shelf_view::ShelfView::new(images.clone(), cx));
         let shelf_sub = cx.subscribe_in(&shelf, window, |this, _, ev, window, cx| this.on_shelf_event(ev, window, cx));
 
         let mut this = Self {
@@ -2880,17 +2883,12 @@ impl Workspace {
                     _ => None,
                 };
                 if let Some(dest) = dest {
-                    crate::status_center::transfer(cx, *kind, items.clone(), dest);
-                    if *kind == rf_win::fileops::Transfer::Move {
-                        // moved items leave their old place; the shelf is done with them
-                        self.shelf.update(cx, |s, cx| s.clear(cx));
-                    }
+                    crate::flow_transfer::transfer(cx, *kind, items.clone(), dest, |_, _| {});
                 }
             }
             ShelfEvent::Reveal(p) => {
-                if let Some(parent) = p.parent() {
-                    self.navigate(Location::Path(parent.to_path_buf()), window, cx);
-                }
+                self.active_tab().clone().update(cx, |folder, cx| folder.show_location(p, cx));
+                self.focus_active(window, cx);
             }
             ShelfEvent::Close => {
                 self.shelf_open = false;
