@@ -71,3 +71,56 @@ fn path_can_send_a_typed_flow_operation_without_accepting_device_paths() {
         ));
     }
 }
+
+#[test]
+fn pack_open_validates_a_zip_path_and_uses_one_length_header() {
+    use native_contracts::encode_payload;
+
+    let open = |path: &str| {
+        Request::new(
+            ID,
+            "native.path",
+            Action::OpenArchive {
+                archive: path.into(),
+            },
+        )
+    };
+    for path in [r"C:\Мои файлы\Отчёт.ZIP", r"\\server\share\Проект.zip"] {
+        let request = open(path).unwrap();
+        let data = encode_payload(&request).unwrap();
+        assert_eq!(Request::decode(&data).unwrap(), request);
+        assert_eq!(&encode_frame(&request).unwrap()[4..], data);
+    }
+    for path in ["relative.zip", r"C:\test.txt", r"C:\.zip", r"C:\x.zip\"] {
+        assert!(matches!(open(path), Err(Error::Arguments)));
+    }
+}
+
+#[test]
+fn bridge_responses_must_match_the_pending_request() {
+    use native_contracts::{MAX_FRAME, Response, Status};
+
+    let request = Request::new(ID, "native.run", Action::Hello {}).unwrap();
+    let mut response = Response {
+        request_id: request.request_id.clone(),
+        status: Status::Ok,
+        result: Some(String::from("ready")),
+    };
+    let bytes = response.encode_payload().unwrap();
+    assert_eq!(
+        Response::<String>::decode(&bytes, &request).unwrap(),
+        response
+    );
+    response.request_id = "00000000-0000-0000-0000-000000000000".into();
+    let other = response.encode_payload().unwrap();
+    assert!(matches!(
+        Response::<String>::decode(&other, &request),
+        Err(Error::RequestId)
+    ));
+    response.result = Some("x".repeat(MAX_FRAME));
+    assert!(matches!(response.encode_payload(), Err(Error::FrameSize)));
+    assert!(matches!(
+        Response::<String>::decode(&vec![0; MAX_FRAME + 1], &request),
+        Err(Error::FrameSize)
+    ));
+}

@@ -1,0 +1,100 @@
+use gpui_kit::*;
+
+use crate::theme::Palette;
+
+pub(crate) enum ButtonTone {
+    Quiet,
+    Selected,
+}
+
+pub(crate) fn button(element: Stateful<Div>, palette: &Palette, enabled: bool, tone: ButtonTone) -> Stateful<Div> {
+    let element = element.rounded(px(6.)).border_1().border_color(transparent_black());
+    if !enabled {
+        return element.text_color(palette.text_secondary).opacity(0.55);
+    }
+
+    let element = match tone {
+        ButtonTone::Quiet => element.hover(|style| style.bg(palette.hover)),
+        ButtonTone::Selected => element.bg(palette.selection).hover(|style| style.bg(palette.pressed)),
+    }.active(|style| style.bg(palette.pressed));
+
+    keyboard_stop(element.cursor_pointer(), focus_color(palette))
+}
+
+pub(crate) fn keyboard_stop(element: Stateful<Div>, ring: Hsla) -> Stateful<Div> {
+    element.tab_index(0).focus_visible(move |style| style.border_color(ring))
+        .on_key_down(|event: &KeyDownEvent, window, cx| {
+            let key = &event.keystroke;
+            if key.key == "tab" && !key.modifiers.control && !key.modifiers.alt && !key.modifiers.platform {
+                if key.modifiers.shift {
+                    window.focus_prev(cx);
+                } else {
+                    window.focus_next(cx);
+                }
+                cx.stop_propagation();
+            }
+        })
+}
+
+pub(crate) fn focus_color(palette: &Palette) -> Hsla {
+    rgb(crate::theme::path_tokens(palette.dark).colors.focus.hex()).into()
+}
+
+pub(crate) fn focus_frame(palette: &Palette) -> Div {
+    div().absolute().top(px(1.)).bottom(px(1.)).left(px(1.)).right(px(1.))
+        .rounded(px(5.)).border_1().border_color(focus_color(palette))
+}
+
+/// Used capacity in the native design system, shared by Home, the sidebar and Properties.
+pub(crate) fn drive_meter(used: f32, palette: &Palette) -> Div {
+    div()
+        .h(px(f32::from(crate::theme::path_tokens(palette.dark).metrics.progress_height)))
+        .w_full()
+        .rounded_full()
+        .bg(palette.pressed)
+        .child(div().h_full().rounded_full().bg(if used > 0.9 { palette.danger } else { palette.accent }).w(relative(used)))
+}
+
+/// Keep the endpoints exact even on volumes too large for f32 to distinguish a free byte.
+pub(crate) fn drive_percent(space: rf_win::volume::VolumeSpace) -> Option<String> {
+    let total = u128::from(space.total_bytes);
+    if total == 0 {
+        return None;
+    }
+    let used = total.saturating_sub(u128::from(space.available_bytes));
+    let rounded = (used * 100 + total / 2) / total;
+    let (bound, value) = match rounded {
+        0 if used > 0 => ("<", 1),
+        100 if used < total => (">", 99),
+        value => ("", value),
+    };
+    Some(format!("{bound}{}", crate::i18n::pct(value as f32)))
+}
+
+#[cfg(test)]
+mod drive_capacity_tests {
+    use super::drive_percent;
+    #[test]
+    fn percentages_only_reach_endpoints_when_the_corresponding_byte_count_is_exact() {
+        let pct = |total, available| drive_percent(rf_win::volume::VolumeSpace {
+            total_bytes: total, available_bytes: available, free_bytes: u64::MAX,
+        });
+        let label = crate::i18n::pct;
+        assert_eq!(pct(0, 0), None);
+        assert_eq!(pct(1000, 1000), Some(label(0.)));
+        assert_eq!(pct(1000, 999), Some(format!("<{}", label(1.))));
+        assert_eq!(pct(1000, 754), Some(label(25.)));
+        assert_eq!(pct(u64::MAX, 1), Some(format!(">{}", label(99.))));
+        assert_eq!(pct(1000, 0), Some(label(100.)));
+        assert_eq!(pct(100, 101), Some(label(0.)));
+    }
+}
+
+pub(crate) fn drive_space_text(space: rf_win::volume::VolumeSpace, free_of_total: bool) -> String {
+    let (total, free) = (space.total_bytes, space.available_bytes);
+    if free_of_total {
+        // (worded as Home's drive cards word it)
+        return format!("{} {} / {}", rf_core::format::size(free), crate::t!("boş"), rf_core::format::size(total));
+    }
+    format!("{} / {}", rf_core::format::size(total.saturating_sub(free)), rf_core::format::size(total))
+}
