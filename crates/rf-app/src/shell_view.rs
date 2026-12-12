@@ -49,33 +49,37 @@ fn cut_remote(cx: &mut gpui_kit::App, paths: Vec<PathBuf>) {
     crate::status_center::start(cx, t!("Kes").to_string(), move |_| Ok(rx.recv()??));
 }
 
-type FtpCut = std::sync::Arc<rf_win::ftp::StagedCut>;
-static FTP_CUT: std::sync::Mutex<Option<(u32, FtpCut)>> = std::sync::Mutex::new(None);
+mod ftp_clipboard;
+use ftp_clipboard::FTP_CUT;
+pub(crate) use ftp_clipboard::FtpPaste;
 
-/// Hand the original shell data object to the destination on the shell apartment.
 pub(crate) fn paste_remote(cx: &mut gpui_kit::App, dest: &std::path::Path) -> bool {
-    {
-        let mut pending = FTP_CUT.lock().unwrap();
-        if let Some((seq, cut)) = pending.as_ref() {
-            if *seq != rf_win::clipboard::sequence() {
-                *pending = None;
-            } else if dest.is_absolute() && !rf_win::ftp::is_ftp(dest) && crate::archive_view::split(dest).is_none() {
-                let (expected, cut) = (*seq, cut.clone());
-                *pending = None;
-                drop(pending);
+    let seq = rf_win::clipboard::sequence();
+    let mut clipboard = FTP_CUT.lock().unwrap();
+    if let Some(state) = clipboard.as_mut() {
+        if state.sequence != seq {
+            *clipboard = None;
+        } else {
+            if state.busy() { return true; }
+            drop(clipboard);
+            if dest.is_absolute() && !rf_win::ftp::is_ftp(dest) && crate::archive_view::split(dest).is_none() {
+                let Some(attempt) = FtpPaste::claim(seq) else { return true };
                 let dest = dest.to_owned();
                 let (tx, rx) = futures::channel::oneshot::channel();
                 rf_win::sta::run(move |owner| {
-                    let matches = rf_win::clipboard::get_files(owner).ok().flatten().is_some_and(|(paths, kind)| {
-                        kind == rf_win::fileops::Transfer::Copy && paths == cut.paths
+                    let verified = rf_win::clipboard::get_files(owner).map(|files| {
+                        let matches = files.is_some_and(|(paths, kind)| {
+                            kind == rf_win::fileops::Transfer::Copy && paths == attempt.cut.paths
+                        });
+                        (matches && rf_win::clipboard::sequence() == seq).then_some(attempt)
                     });
-                    if matches && rf_win::clipboard::sequence() == expected {
-                        let _ = tx.send(cut);
-                    }
+                    let _ = tx.send(verified);
                 });
                 cx.spawn(async move |cx| {
-                    if let Ok(cut) = rx.await {
-                        cx.update(|cx| crate::status_center::paste_ftp_cut(cx, cut, dest));
+                    match rx.await {
+                        Ok(Ok(Some(attempt))) => cx.update(|cx| crate::status_center::paste_ftp_cut(cx, attempt, dest)),
+                        Ok(Err(err)) => cx.update(|cx| crate::status_center::start(cx, t!("Yapıştır").to_owned(), move |_| Err(err))),
+                        _ => {}
                     }
                 }).detach();
                 return true;
@@ -102,10 +106,7 @@ pub fn copy_items(cx: &mut gpui_kit::App, items: Vec<ShellChild>, cut: bool) {
     }
     let (tx, rx) = std::sync::mpsc::channel();
     rf_win::sta::run(move |owner| {
-        if let Err(e) = rf_win::clipboard::clear(owner) {
-            log::warn!("clipboard: {e:#}");
-        }
-        let _ = tx.send(rf_win::clipboard::sequence());
+        let _ = tx.send(rf_win::clipboard::clear_for_staging(owner));
     });
     let names = items.iter().map(|c| c.name.as_str()).collect::<Vec<_>>().join(", ");
     let title = format!("{} {}", t!("Cihazdan kopyalanıyor:"), names);
@@ -113,7 +114,7 @@ pub fn copy_items(cx: &mut gpui_kit::App, items: Vec<ShellChild>, cut: bool) {
     crate::status_center::start(cx, title, move |_| {
         // (held until the files are on the clipboard, or the copy gave up)
         let _pending = pending;
-        let seq = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap_or(0);
+        let seq = rx.recv()??;
         let real = copy_to_temp(&items)?;
         if real.is_empty() {
             return Ok(false);
@@ -123,15 +124,9 @@ pub fn copy_items(cx: &mut gpui_kit::App, items: Vec<ShellChild>, cut: bool) {
         }
         let (tx, rx) = std::sync::mpsc::channel();
         rf_win::sta::run(move |owner| {
-            let result = if rf_win::clipboard::sequence() == seq {
-                rf_win::clipboard::set_files(owner, &real, rf_win::fileops::Transfer::Copy)
-            } else {
-                Ok(())
-            };
-            let _ = tx.send(result);
+            let _ = tx.send(rf_win::clipboard::publish_files(owner, &real, rf_win::fileops::Transfer::Copy, Some(seq)));
         });
-        rx.recv()??;
-        Ok(true)
+        Ok(rx.recv()??.is_some())
     });
 }
 
@@ -200,10 +195,7 @@ pub fn copy_ftp(cx: &mut gpui_kit::App, items: Vec<(String, bool)>, cut: bool) {
     }
     let (tx, rx) = std::sync::mpsc::channel();
     rf_win::sta::run(move |owner| {
-        if let Err(e) = rf_win::clipboard::clear(owner) {
-            log::warn!("clipboard: {e:#}");
-        }
-        let _ = tx.send(rf_win::clipboard::sequence());
+        let _ = tx.send(rf_win::clipboard::clear_for_staging(owner));
     });
     let names = items.iter().map(|(u, _)| u.rsplit('/').next().unwrap_or_default()).collect::<Vec<_>>().join(", ");
     let title = if cut {
@@ -212,34 +204,35 @@ pub fn copy_ftp(cx: &mut gpui_kit::App, items: Vec<(String, bool)>, cut: bool) {
         format!("{} {}", t!("Cihazdan kopyalanıyor:"), names)
     };
     let pending = Pending::begin();
-    crate::status_center::start(cx, title, move |_| {
-        // (held until the files are on the clipboard, or the copy gave up)
+    crate::status_center::start(cx, title, move |tracker| {
         let _pending = pending;
-        let seq = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap_or(0);
-        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-        let dest = crate::archive_view::temp_root().join(format!("ftp-{stamp:x}"));
-        std::fs::create_dir_all(&dest)?;
-        let staged = if cut { Some(std::sync::Arc::new(rf_win::ftp::StagedCut::download(&items, &dest)?)) } else { None };
-        let real = if let Some(cut) = &staged {
-            cut.paths.clone()
+        let seq = rx.recv()??;
+        let root = crate::archive_view::temp_root();
+        std::fs::create_dir_all(&root)?;
+        let dir = tempfile::Builder::new().prefix("ftp-").tempdir_in(root)?;
+        let prepared = if cut {
+            rf_win::ftp::StagedCut::download_cancellable(&items, dir.path(), &tracker.cancel)
+                .map(|cut| (cut.paths.clone(), Some(std::sync::Arc::new(cut))))
         } else {
-            items.iter().map(|(url, is_dir)| rf_win::ftp::download_into(url, *is_dir, &dest)).collect::<Result<Vec<_>, _>>()?
+            items.iter().map(|(url, folder)| rf_win::ftp::download_into_cancellable(url, *folder, dir.path(), &tracker.cancel))
+                .collect::<Result<Vec<_>, _>>().map(|paths| (paths, None))
         };
-        if rf_win::clipboard::sequence() != seq {
-            return Ok(true);
-        }
+        let (real, staged) = match prepared {
+            _ if tracker.cancel.load(std::sync::atomic::Ordering::Acquire) => return Ok(false),
+            result => result?,
+        };
         let (tx, rx) = std::sync::mpsc::channel();
         rf_win::sta::run(move |owner| {
-            let result = if rf_win::clipboard::sequence() == seq {
-                rf_win::clipboard::set_files(owner, &real, rf_win::fileops::Transfer::Copy).map(|()| {
-                    *FTP_CUT.lock().unwrap() = staged.map(|cut| (rf_win::clipboard::sequence(), cut));
-                })
-            } else {
-                Ok(())
+            let result = if tracker.cancel.load(std::sync::atomic::Ordering::Acquire) { Ok(None) } else {
+                rf_win::clipboard::publish_files(owner, &real, rf_win::fileops::Transfer::Copy, Some(seq))
             };
+            if let Ok(Some(written)) = &result {
+                *FTP_CUT.lock().unwrap() = staged.map(|cut| ftp_clipboard::PendingCut::new(*written, cut));
+            }
             let _ = tx.send(result);
         });
-        rx.recv()??;
+        if rx.recv()??.is_none() { return Ok(false); }
+        let _ = dir.keep();
         Ok(true)
     });
 }

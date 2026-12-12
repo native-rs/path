@@ -88,6 +88,7 @@ pub const EN: &[(&str, &str)] = &[
     ("İkili, IEC adlarıyla (1 KiB = 1024 bayt)", "Binary, IEC names (1 KiB = 1024 bytes)"),
     ("Hedef doğrulanamadı. FTP kaynağı korundu.", "Destination could not be verified. The FTP source was kept."),
     ("Taşımak için Path içine yapıştırın; diğer uygulamalar kopyalar.", "Paste in Path to move. Other apps will copy."),
+    ("Kalan dosyaları FTP klasöründe yeniden kesin.", "Cut the remaining files again in the FTP folder."),
     ("Kes", "Cut"),
     ("Yapıştır", "Paste"),
     ("Geri dönüşüm kutusuna taşı", "Move to Recycle Bin"),

@@ -3,7 +3,9 @@
 //! inside the app they travel as `PathBuf`s, so backslashes that `Path::join` adds are
 //! normalized here. Blocking: call off the UI thread.
 
+use std::io::{Read, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use rf_core::Entry;
 use windows::Win32::Networking::WinInet::{
@@ -217,20 +219,24 @@ fn safe_leaf_name(name: &str) -> std::io::Result<&str> {
 
 /// Downloads `url` into the local folder `dest_dir` under its own name: a file, or a directory with all it holds. Returns what was made.
 pub fn download_into(url: &str, is_dir: bool, dest_dir: &Path) -> std::io::Result<std::path::PathBuf> {
+    download_into_cancellable(url, is_dir, dest_dir, &AtomicBool::new(false))
+}
+
+pub fn download_into_cancellable(url: &str, is_dir: bool, dest_dir: &Path, cancel: &AtomicBool) -> std::io::Result<std::path::PathBuf> {
+    check_cancel(cancel)?;
     let u = parsed(url)?;
     let raw_name = u.path.rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or("ftp");
     let name = safe_leaf_name(raw_name)?.to_string();
     let (_s, conn) = connect(&u)?;
     let local = dest_dir.join(&name);
-    fetch(&conn, &u.path, is_dir, &local, 0)?;
+    fetch(&conn, &u.path, is_dir, &local, 0, cancel)?;
     Ok(local)
 }
 
-fn fetch(conn: &Handle, path: &str, is_dir: bool, local: &Path, depth: u32) -> std::io::Result<()> {
+fn fetch(conn: &Handle, path: &str, is_dir: bool, local: &Path, depth: u32, cancel: &AtomicBool) -> std::io::Result<()> {
+    check_cancel(cancel)?;
     if !is_dir {
-        let (remote, l) = (wide(path), wide(local));
-        return unsafe { FtpGetFileW(conn.0, PCWSTR(remote.as_ptr()), PCWSTR(l.as_ptr()), false, 0, FTP_TRANSFER_TYPE_BINARY.0 | INTERNET_FLAG_RELOAD, None) }
-            .map_err(|e| failed(crate::tr::tr("FTP indirme"), e));
+        return download_file(conn, path, local, false, cancel);
     }
     if depth > 64 {
         return Err(std::io::Error::other(crate::tr::tr("FTP indirme: klasörler çok derin")));
@@ -243,7 +249,7 @@ fn fetch(conn: &Handle, path: &str, is_dir: bool, local: &Path, depth: u32) -> s
             log::warn!("ftp download: left out {:?} in {path}", e.name);
             continue;
         };
-        fetch(conn, &join(path, leaf), e.is_dir(), &local.join(leaf), depth + 1)?;
+        fetch(conn, &join(path, leaf), e.is_dir(), &local.join(leaf), depth + 1, cancel)?;
     }
     Ok(())
 }
@@ -257,6 +263,11 @@ pub struct StagedCut {
 
 impl StagedCut {
     pub fn download(items: &[(String, bool)], dest: &Path) -> std::io::Result<Self> {
+        Self::download_cancellable(items, dest, &AtomicBool::new(false))
+    }
+
+    pub fn download_cancellable(items: &[(String, bool)], dest: &Path, cancel: &AtomicBool) -> std::io::Result<Self> {
+        check_cancel(cancel)?;
         let Some((first, _)) = items.first() else { return Err(std::io::ErrorKind::InvalidInput.into()) };
         let origin = parsed(first)?;
         let (_session, conn) = connect(&origin)?;
@@ -268,13 +279,14 @@ impl StagedCut {
             if (&u.host, u.port, &u.user, &u.pass) != (&cut.origin.host, cut.origin.port, &cut.origin.user, &cut.origin.pass) {
                 return Err(std::io::ErrorKind::InvalidInput.into());
             }
-            cut.fetch(&conn, &u.path, *folder, &local, 0)?;
+            cut.fetch(&conn, &u.path, *folder, &local, 0, cancel)?;
             cut.paths.push(local);
         }
         Ok(cut)
     }
 
-    fn fetch(&mut self, conn: &Handle, path: &str, folder: bool, local: &Path, depth: u32) -> std::io::Result<()> {
+    fn fetch(&mut self, conn: &Handle, path: &str, folder: bool, local: &Path, depth: u32, cancel: &AtomicBool) -> std::io::Result<()> {
+        check_cancel(cancel)?;
         if folder {
             if depth > 64 {
                 return Err(std::io::Error::other(crate::tr::tr("FTP indirme: klasörler çok derin")));
@@ -283,15 +295,19 @@ impl StagedCut {
             std::fs::create_dir(local)?;
             for e in list_on(conn, path)? {
                 let name = safe_leaf_name(&e.name)?;
-                self.fetch(conn, &join(path, name), e.is_dir(), &local.join(name), depth + 1)?;
+                self.fetch(conn, &join(path, name), e.is_dir(), &local.join(name), depth + 1, cancel)?;
             }
         } else {
-            unsafe { FtpGetFileW(conn.0, PCWSTR(wide(path).as_ptr()), PCWSTR(wide(local).as_ptr()), true, 0,
-                FTP_TRANSFER_TYPE_BINARY.0 | INTERNET_FLAG_RELOAD | INTERNET_FLAG_NO_CACHE_WRITE, None) }
-                .map_err(|e| failed(crate::tr::tr("FTP indirme"), e))?;
+            download_file(conn, path, local, true, cancel)?;
         }
         self.entries.push((local.to_owned(), path.to_owned(), folder));
         Ok(())
+    }
+
+    pub fn staging_intact(&self) -> bool {
+        self.entries.iter().all(|(path, _, folder)| {
+            std::fs::symlink_metadata(path).is_ok_and(|m| if *folder { m.is_dir() } else { m.is_file() })
+        })
     }
 
     /// The transfer engine supplies actual successful source/destination pairs, including renames.
@@ -340,21 +356,51 @@ impl StagedCut {
     }
 }
 
-fn matches_remote(conn: &Handle, path: &str, local: &mut std::fs::File, cancel: &std::sync::atomic::AtomicBool) -> std::io::Result<bool> {
-    use std::io::Read;
-    use windows::Win32::Foundation::GENERIC_READ;
-    use windows::Win32::Networking::WinInet::{FTP_FLAGS, FtpOpenFileW, InternetReadFile};
-    let remote = Handle(unsafe { FtpOpenFileW(conn.0, PCWSTR(wide(path).as_ptr()), GENERIC_READ.0,
-        FTP_FLAGS(FTP_TRANSFER_TYPE_BINARY.0 | INTERNET_FLAG_RELOAD | INTERNET_FLAG_NO_CACHE_WRITE), None) });
-    if remote.0.is_null() { return Err(last_err(crate::tr::tr("FTP indirme"))); }
+fn check_cancel(cancel: &AtomicBool) -> std::io::Result<()> {
+    if cancel.load(Ordering::Acquire) { return Err(std::io::ErrorKind::Interrupted.into()); }
+    Ok(())
+}
+
+struct RemoteFile(Handle);
+
+impl RemoteFile {
+    fn open(conn: &Handle, path: &str) -> std::io::Result<Self> {
+        use windows::Win32::Foundation::GENERIC_READ;
+        use windows::Win32::Networking::WinInet::{FTP_FLAGS, FtpOpenFileW};
+        let remote = Handle(unsafe { FtpOpenFileW(conn.0, PCWSTR(wide(path).as_ptr()), GENERIC_READ.0,
+            FTP_FLAGS(FTP_TRANSFER_TYPE_BINARY.0 | INTERNET_FLAG_RELOAD | INTERNET_FLAG_NO_CACHE_WRITE), None) });
+        if remote.0.is_null() { return Err(last_err(crate::tr::tr("FTP indirme"))); }
+        Ok(Self(remote))
+    }
+
+    fn read_chunk(&self, buf: &mut [u8]) -> std::io::Result<usize> {
+        use windows::Win32::Networking::WinInet::InternetReadFile;
+        let mut n = 0;
+        unsafe { InternetReadFile(self.0.0, buf.as_mut_ptr().cast(), buf.len() as u32, &mut n) }
+            .map_err(|e| failed(crate::tr::tr("FTP indirme"), e))?;
+        Ok(n as usize)
+    }
+}
+
+fn download_file(conn: &Handle, path: &str, local: &Path, exclusive: bool, cancel: &AtomicBool) -> std::io::Result<()> {
+    let remote = RemoteFile::open(conn, path)?;
+    let mut file = std::fs::OpenOptions::new().write(true).create(true).create_new(exclusive).truncate(true).open(local)?;
+    let mut buf = vec![0; 65536];
+    loop {
+        check_cancel(cancel)?;
+        let size = remote.read_chunk(&mut buf)?;
+        if size == 0 { return file.flush(); }
+        file.write_all(&buf[..size])?;
+    }
+}
+
+fn matches_remote(conn: &Handle, path: &str, local: &mut std::fs::File, cancel: &AtomicBool) -> std::io::Result<bool> {
+    let remote = RemoteFile::open(conn, path)?;
     let mut a = vec![0u8; 65536];
     let mut b = vec![0u8; a.len()];
     while !cancel.load(std::sync::atomic::Ordering::Acquire) {
-        let mut n = 0;
-        unsafe { InternetReadFile(remote.0, a.as_mut_ptr().cast(), a.len() as u32, &mut n) }
-            .map_err(|e| failed(crate::tr::tr("FTP indirme"), e))?;
-        if n == 0 { return Ok(local.read(&mut b[..1])? == 0); }
-        let size = n as usize;
+        let size = remote.read_chunk(&mut a)?;
+        if size == 0 { return Ok(local.read(&mut b[..1])? == 0); }
         match local.read_exact(&mut b[..size]) {
             Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(false),
             Err(e) => return Err(e),

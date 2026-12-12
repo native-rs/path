@@ -1,5 +1,11 @@
 [
  {
+  "id": "439e86fc",
+  "key": "Kalan dosyaları FTP klasöründe yeniden kesin.",
+  "tr": "Kalan dosyaları FTP klasöründe yeniden kesin.",
+  "en": "Cut the remaining files again in the FTP folder."
+ },
+ {
   "id": "b6652dac",
   "key": "Taşımak için Path içine yapıştırın; diğer uygulamalar kopyalar.",
   "tr": "Taşımak için Path içine yapıştırın; diğer uygulamalar kopyalar.",

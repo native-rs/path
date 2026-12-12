@@ -51,8 +51,23 @@ unsafe fn alloc(bytes: &[u8]) -> anyhow::Result<HGLOBAL> {
 
 /// Empties the clipboard (so a paste can't pick up what was there before).
 pub fn clear(owner: HWND) -> anyhow::Result<()> {
-    let _g = open(owner)?;
+    clear_for_staging(owner).map(|_| ())
+}
+
+/// Capture the empty generation before releasing the lock to other clipboard writers.
+pub fn clear_for_staging(owner: HWND) -> anyhow::Result<u32> {
+    let _guard = open(owner)?;
     unsafe { EmptyClipboard()? };
+    Ok(sequence())
+}
+
+/// Retire only the selection that completed its move. Another program can publish
+/// new clipboard data while a copy runs, so check the generation under the clipboard lock.
+pub fn clear_if_current(owner: HWND, expected: u32) -> anyhow::Result<()> {
+    let _guard = open(owner)?;
+    if expected != 0 && sequence() == expected {
+        unsafe { EmptyClipboard()? };
+    }
     Ok(())
 }
 
@@ -110,6 +125,11 @@ pub fn paste_remote(owner: HWND, dest: &std::path::Path, expected: u32) -> anyho
 
 /// Puts files on the clipboard for copy or cut. `owner` must be a real window (any thread).
 pub fn set_files(owner: HWND, paths: &[PathBuf], kind: Transfer) -> anyhow::Result<()> {
+    publish_files(owner, paths, kind, None).map(|_| ())
+}
+
+/// Compare and publish under one clipboard lock so a slow download cannot replace a newer copy.
+pub fn publish_files(owner: HWND, paths: &[PathBuf], kind: Transfer, expected: Option<u32>) -> anyhow::Result<Option<u32>> {
     let header = DROPFILES {
         pFiles: std::mem::size_of::<DROPFILES>() as u32,
         pt: POINT::default(),
@@ -132,6 +152,7 @@ pub fn set_files(owner: HWND, paths: &[PathBuf], kind: Transfer) -> anyhow::Resu
         Transfer::Move => DROPEFFECT_MOVE,
     };
     let _g = open(owner)?;
+    if expected.is_some_and(|seq| sequence() != seq) { return Ok(None); }
     unsafe {
         EmptyClipboard()?;
         let h = alloc(&bytes)?;
@@ -148,7 +169,7 @@ pub fn set_files(owner: HWND, paths: &[PathBuf], kind: Transfer) -> anyhow::Resu
             }
         }
     }
-    Ok(())
+    Ok(Some(sequence()))
 }
 
 /// The "Shell IDList Array" (CIDA) of `paths`: the folder they share as an absolute item id list, then each item's own id.

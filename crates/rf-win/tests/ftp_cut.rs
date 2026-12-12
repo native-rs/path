@@ -18,7 +18,7 @@ fn verified_cut() {
     let base = format!("ftp://127.0.0.1:{port}/verified-cut");
     let cancel = AtomicBool::new(false);
     let bytes: Vec<u8> = (0..196613).map(|i| (i % 251) as u8).collect();
-    for case in ["success", "keep-both", "copy", "stage-cleanup", "zero", "truncated", "corrupt", "remote-change", "missing-receipt", "cancel", "empty"] {
+    for case in ["success", "keep-both", "copy", "stage-cleanup", "retry", "zero", "truncated", "corrupt", "remote-change", "missing-receipt", "cancel", "empty"] {
         let src = server.join(format!("{case}.bin"));
         let original = if case == "empty" { &bytes[..0] } else { &bytes };
         fs::write(&src, original).unwrap();
@@ -28,14 +28,23 @@ fn verified_cut() {
         fs::create_dir(&landed).unwrap();
         let cut = StagedCut::download(&[(format!("{base}/{case}.bin"), false)], &staging).unwrap();
         assert_eq!(fs::read(&cut.paths[0]).unwrap(), original);
+        assert!(cut.staging_intact());
         if case == "stage-cleanup" {
             fs::remove_file(&cut.paths[0]).unwrap();
+            assert!(!cut.staging_intact());
             assert!(!cut.finish(&[], &cancel).unwrap());
             assert_eq!(fs::read(src).unwrap(), original);
             continue;
         }
         let target = landed.join(format!("{case}.bin"));
-        if case == "keep-both" { fs::write(&target, b"existing").unwrap(); }
+        if matches!(case, "keep-both" | "retry") { fs::write(&target, b"existing").unwrap(); }
+        if case == "retry" {
+            let mut conflict = Tracker::new(Box::new(|_,_,_| {}), Arc::new(AtomicBool::new(false)));
+            conflict.ask = Some(Box::new(|_| None));
+            assert!(!rf_win::fastcopy::transfer(Transfer::Move, &cut.paths, &landed, Arc::new(conflict)).unwrap());
+            assert!(cut.staging_intact());
+            assert_eq!(fs::read(&src).unwrap(), original);
+        }
         let kind = if case == "copy" { Transfer::Copy } else { Transfer::Move };
         let tracker = Arc::new(Tracker::new(Box::new(|_,_,_| {}), Arc::new(AtomicBool::new(false))));
         assert!(rf_win::fastcopy::transfer(kind, &cut.paths, &landed, tracker.clone()).unwrap());
@@ -55,10 +64,10 @@ fn verified_cut() {
             _ => {}
         }
         let done = cut.finish(&pairs, &AtomicBool::new(case == "cancel")).unwrap();
-        if matches!(case, "success" | "empty" | "keep-both") {
+        if matches!(case, "success" | "empty" | "keep-both" | "retry") {
             assert!(done && !src.exists());
             assert_eq!(fs::read(dest).unwrap(), original);
-            if case == "keep-both" { assert_eq!(fs::read(target).unwrap(), b"existing"); }
+            if matches!(case, "keep-both" | "retry") { assert_eq!(fs::read(target).unwrap(), b"existing"); }
         } else {
             assert!(!done, "{case}");
             assert_eq!(fs::read(src).unwrap(), expected, "{case}");

@@ -1053,9 +1053,9 @@ fn transfer_inner(
     transfer_now(cx, kind, sources, dest, record, after, None);
 }
 
-pub(crate) fn paste_ftp_cut(cx: &mut App, cut: Arc<rf_win::ftp::StagedCut>, dest: std::path::PathBuf) {
+pub(crate) fn paste_ftp_cut(cx: &mut App, attempt: crate::shell_view::FtpPaste, dest: std::path::PathBuf) {
     // All sources here are Path's own temporary files. Undoing their local move would lose the remote original.
-    transfer_now(cx, Transfer::Move, cut.paths.clone(), dest, false, None, Some(cut));
+    transfer_now(cx, Transfer::Move, attempt.cut.paths.clone(), dest, false, None, Some(attempt));
 }
 
 fn transfer_now(
@@ -1065,7 +1065,7 @@ fn transfer_now(
     dest: std::path::PathBuf,
     record: bool,
     after: Option<Box<dyn FnOnce(Vec<std::path::PathBuf>, &mut App)>>,
-    ftp_cut: Option<Arc<rf_win::ftp::StagedCut>>,
+    ftp_cut: Option<crate::shell_view::FtpPaste>,
 ) {
     // into a folder inside an archive: add to the archive (copy semantics; RAR/ISO refuse)
     if let Some((archive, inner)) = crate::archive_view::split(&dest) {
@@ -1147,14 +1147,21 @@ fn transfer_now(
             fileops::transfer_tracked(kind, &sources, &dest, t.clone())
         };
         let pairs = t.results.lock().unwrap().clone();
-        let r = if let Some(cut) = ftp_cut {
-            match r {
-                Ok(true) if !cut.finish(&pairs, &t.cancel)? && !t.cancel.load(Ordering::Acquire) => {
-                    Err(anyhow::anyhow!(t!("Hedef doğrulanamadı. FTP kaynağı korundu.")))
+        let r = if let Some(attempt) = ftp_cut {
+            let result = r.and_then(|moved| {
+                if !moved { return Ok(false); }
+                let verified = attempt.cut.finish(&pairs, &t.cancel)?;
+                if verified || t.cancel.load(Ordering::Acquire) { return Ok(verified); }
+                Err(anyhow::anyhow!(t!("Hedef doğrulanamadı. FTP kaynağı korundu.")))
+            });
+            let consumed = attempt.completed(matches!(&result, Ok(true)));
+            if consumed && !matches!(&result, Ok(true)) {
+                let message = t!("Kalan dosyaları FTP klasöründe yeniden kesin.");
+                match result {
+                    Err(err) => Err(err.context(message)),
+                    _ => Err(anyhow::anyhow!(message)),
                 }
-                Ok(true) => Ok(!t.cancel.load(Ordering::Acquire)),
-                other => other,
-            }
+            } else { result }
         } else { r };
         // what now sits directly in the destination: the new item, or the folder a merge went into
         let mut tops: Vec<std::path::PathBuf> = Vec::new();
