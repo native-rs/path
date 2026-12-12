@@ -8725,15 +8725,26 @@ impl FolderView {
             .into_any_element()
     }
 
+    fn select_home_folder(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
+        let entry = Entry::new(&name, rf_core::EntryKind::Dir, 0, 0, 0, rf_core::entry::attrs::DIRECTORY);
+        self.home_selected = Some((path, entry));
+        cx.notify();
+    }
+
+    fn home_folder_menu(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        cx.stop_propagation();
+        window.focus(&self.focus, cx);
+        self.select_home_folder(path.to_owned(), cx);
+        cx.emit(FolderEvent::SidebarMenu(path.to_owned()));
+    }
+
     /// A click on a folder's tile on Home (Quick Access, a drive, a network place): as a folder in the list (issue 1240, as #440 did for
     /// the recent files): with "Open items with a single click" at Never, a click selects the tile and a double click opens it.
     fn home_tile_click(&mut self, path: PathBuf, ev: &ClickEvent, cx: &mut Context<Self>) {
         let single = !matches!(cx.global::<crate::settings::Settings>().single_click, crate::settings::ClickPref::Never);
         if !self.picking && !single && ev.click_count() < 2 {
-            let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
-            let entry = Entry::new(&name, rf_core::EntryKind::Dir, 0, 0, 0, rf_core::entry::attrs::DIRECTORY);
-            self.home_selected = Some((path, entry));
-            cx.notify();
+            self.select_home_folder(path, cx);
             return;
         }
         self.navigate(Location::Path(path), cx);
@@ -8866,10 +8877,7 @@ impl FolderView {
                     // (a Discord report: Quick access items had no right-click menu)
                     .on_mouse_down(
                         MouseButton::Right,
-                        cx.listener(move |_, _: &MouseDownEvent, _, cx| {
-                            cx.stop_propagation();
-                            cx.emit(FolderEvent::SidebarMenu(menu_path.clone()));
-                        }),
+                        cx.listener(move |this, _, window, cx| this.home_folder_menu(&menu_path, window, cx)),
                     ),
             );
         }
@@ -8957,10 +8965,7 @@ impl FolderView {
                     .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| this.home_tile_click(root.clone(), ev, cx)))
                     .on_mouse_down(
                         MouseButton::Right,
-                        cx.listener(move |_, _: &MouseDownEvent, _, cx| {
-                            cx.stop_propagation();
-                            cx.emit(FolderEvent::SidebarMenu(menu_root.clone()));
-                        }),
+                        cx.listener(move |this, _, window, cx| this.home_folder_menu(&menu_root, window, cx)),
                     )
                     .into_any_element(),
             );
@@ -9044,10 +9049,7 @@ impl FolderView {
                             ),
                     )
                     .when(picked(&target), |d| d.bg(p.selection).border_color(p.accent))
-                    .on_mouse_down(MouseButton::Right, cx.listener(move |_, _, _, cx| {
-                        cx.stop_propagation();
-                        cx.emit(FolderEvent::SidebarMenu(menu_path.clone()));
-                    }))
+                    .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, window, cx| this.home_folder_menu(&menu_path, window, cx)))
                     .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| this.home_tile_click(target.clone(), ev, cx))),
             );
         }
