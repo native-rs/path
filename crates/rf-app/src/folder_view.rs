@@ -824,6 +824,19 @@ fn filter_enter_target(visible: &[u32], selected: &HashSet<u32>, arrow_used: boo
     Some(if opens_on_single_click(first) { FilterEnter::OpenFirst(first) } else { FilterEnter::SelectFirst })
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HomeSection {
+    QuickAccess,
+    Drives,
+    Network,
+    Recent,
+}
+
+struct HomeSelection {
+    section: HomeSection,
+    target: (PathBuf, Entry),
+}
+
 pub struct FolderView {
     pub history: History,
     /// Set by the workspace while this view is one of two panes.
@@ -1005,7 +1018,7 @@ pub struct FolderView {
     /// menu opened on the press, so a right-button drag never started). The columns layout still opens it on the press.
     right_press: Option<Point<Pixels>>,
     /// The item of Home's recent list that a click selected: shown in the preview pane, given to the menu (issue 440).
-    home_selected: Option<(PathBuf, Entry)>,
+    home_selected: Option<HomeSelection>,
     /// Ctrl and the wheel turned so far toward the next size step (a touchpad turns in small pixel steps).
     zoom_acc: f32,
     reveal_after_layout: bool,
@@ -2412,7 +2425,7 @@ impl FolderView {
         if !matches!(self.location(), Location::Home) {
             return None;
         }
-        self.home_selected.as_ref()
+        self.home_selected.as_ref().map(|selected| &selected.target)
     }
 
     fn load_inner(&mut self, mode: LoadMode, cx: &mut Context<Self>) {
@@ -6608,7 +6621,7 @@ impl FolderView {
     pub fn preview_target(&self) -> Option<(PathBuf, Entry)> {
         // Home: the recent item a click selected (issue 440)
         if matches!(self.location(), Location::Home) {
-            return self.home_selected.clone();
+            return self.home_target().cloned();
         }
         let ei = self.cursor_entry()?;
         let e = self.entries.get(ei as usize)?;
@@ -8725,26 +8738,26 @@ impl FolderView {
             .into_any_element()
     }
 
-    fn select_home_folder(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+    fn select_home_folder(&mut self, section: HomeSection, path: PathBuf, cx: &mut Context<Self>) {
         let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
         let entry = Entry::new(&name, rf_core::EntryKind::Dir, 0, 0, 0, rf_core::entry::attrs::DIRECTORY);
-        self.home_selected = Some((path, entry));
+        self.home_selected = Some(HomeSelection { section, target: (path, entry) });
         cx.notify();
     }
 
-    fn home_folder_menu(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+    fn home_folder_menu(&mut self, section: HomeSection, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
         cx.stop_propagation();
         window.focus(&self.focus, cx);
-        self.select_home_folder(path.to_owned(), cx);
+        self.select_home_folder(section, path.to_owned(), cx);
         cx.emit(FolderEvent::SidebarMenu(path.to_owned()));
     }
 
     /// A click on a folder's tile on Home (Quick Access, a drive, a network place): as a folder in the list (issue 1240, as #440 did for
     /// the recent files): with "Open items with a single click" at Never, a click selects the tile and a double click opens it.
-    fn home_tile_click(&mut self, path: PathBuf, ev: &ClickEvent, cx: &mut Context<Self>) {
+    fn home_tile_click(&mut self, section: HomeSection, path: PathBuf, ev: &ClickEvent, cx: &mut Context<Self>) {
         let single = !matches!(cx.global::<crate::settings::Settings>().single_click, crate::settings::ClickPref::Never);
         if !self.picking && !single && ev.click_count() < 2 {
-            self.select_home_folder(path, cx);
+            self.select_home_folder(section, path, cx);
             return;
         }
         self.navigate(Location::Path(path), cx);
@@ -8774,10 +8787,10 @@ impl FolderView {
                 (count > 0).then(|| (d.id, d.name.clone(), d.color, count))
             }).collect()
         };
-        let home_selected = self.home_selected.as_ref().map(|(path, _)| path.clone());
+        let home_selected = self.home_selected.as_ref().map(|s| (s.section, s.target.0.clone()));
         // a tile that a click selected (`home_tile_click`)
-        let picked = move |path: &Path| home_selected.as_deref() == Some(path);
-        let card = |id: ElementId| {
+        let picked = move |section: HomeSection, path: &Path| home_selected.as_ref().is_some_and(|(s, p)| *s == section && p == path);
+        let card = |id: ElementId, selected: bool| {
             v_flex()
                 .id(id)
                 .p_3()
@@ -8788,7 +8801,8 @@ impl FolderView {
                 .border_1()
                 .border_color(p.border)
                 .cursor_pointer()
-                .hover(|s| s.bg(p.tile_hover))
+                .when(selected, |d| d.bg(p.selection))
+                .when(!selected, |d| d.hover(|s| s.bg(p.tile_hover)))
         };
         let section = |title: &'static str| div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(title);
         let freedesktop = matches!(crate::settings::icon_theme(), crate::settings::IconThemePref::Freedesktop);
@@ -8858,26 +8872,29 @@ impl FolderView {
             let mut names = crate::icon_theme::special_folder_names(&f.path).to_vec();
             names.extend_from_slice(crate::icon_theme::FOLDER_NAMES);
             let picture = if freedesktop || !windows_file_explorer_theme { item_icon(cx, &f.path, &names, "", true, 28.) } else { None };
+            let selected = picked(HomeSection::QuickAccess, &path);
             pinned_grid = pinned_grid.child(
                 crate::path_controls::button(
                     h_flex().id(("pin", i)).role(Role::Button).aria_label(labels[i].clone())
                         .h(px(42.)).min_w_0().items_center().gap_2().px_3(),
-                    p, true, if picked(&path) { crate::path_controls::ButtonTone::Selected } else { crate::path_controls::ButtonTone::Quiet },
+                    p, true, if selected { crate::path_controls::ButtonTone::Selected } else { crate::path_controls::ButtonTone::Quiet },
                 )
+                    .aria_selected(selected)
+                    .when(selected, |d| d.hover(|s| s.bg(p.selection)))
                     .child(home_icon(picture.or(shell_icon), f.icon, 20., (!windows_file_explorer_theme).then_some(p.text_secondary)))
                     .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_sm().child(labels[i].clone()))
                     .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                         if ev.is_keyboard() {
                             this.navigate(Location::Path(path.clone()), cx);
                         } else {
-                            this.home_tile_click(path.clone(), ev, cx);
+                            this.home_tile_click(HomeSection::QuickAccess, path.clone(), ev, cx);
                         }
                     }))
                     // the sidebar's menu for the folder (Open in a new tab, Remove from the sidebar, …), as the drive tiles have it
                     // (a Discord report: Quick access items had no right-click menu)
                     .on_mouse_down(
                         MouseButton::Right,
-                        cx.listener(move |this, _, window, cx| this.home_folder_menu(&menu_path, window, cx)),
+                        cx.listener(move |this, _, window, cx| this.home_folder_menu(HomeSection::QuickAccess, &menu_path, window, cx)),
                     ),
             );
         }
@@ -8905,8 +8922,11 @@ impl FolderView {
                 None
             };
             let menu_root = root.clone();
+            let full: SharedString = crate::places::drive_name(&d).into();
+            let selected = picked(HomeSection::Drives, &root);
             drive_cards[slot].push(
-                card(("drive", i).into())
+                card(("drive", i).into(), selected)
+                    .role(Role::Button).aria_label(full.clone()).aria_selected(selected)
                     .min_w_0()
                     .child(
                         h_flex()
@@ -8922,7 +8942,6 @@ impl FolderView {
                                     .gap_1()
                                     .child({
                                         // the whole name on hover, as it is cut short when it does not fit
-                                        let full: SharedString = crate::places::drive_name(&d).into();
                                         let tip = full.clone();
                                         div()
                                             .id(("drive-name", i))
@@ -8954,7 +8973,6 @@ impl FolderView {
                                     .child(Icon::new(L::ChartPie).size(px(16.)).text_color(p.text_secondary)),
                             ),
                     )
-                    .when(picked(&root), |d| d.bg(p.selection).border_color(p.accent))
                     .when_some(d.space, |card, space| {
                         card.child(v_flex().w_full().gap_1()
                             .when(space.total_bytes > 0, |d| d.child(crate::path_controls::drive_meter(space.used_fraction(), p)))
@@ -8962,10 +8980,10 @@ impl FolderView {
                                 .child(div().child(crate::path_controls::drive_space_text(space, true)))
                                 .when_some(crate::path_controls::drive_percent(space), |row, text| row.child(div().child(text)))))
                     })
-                    .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| this.home_tile_click(root.clone(), ev, cx)))
+                    .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| this.home_tile_click(HomeSection::Drives, root.clone(), ev, cx)))
                     .on_mouse_down(
                         MouseButton::Right,
-                        cx.listener(move |this, _, window, cx| this.home_folder_menu(&menu_root, window, cx)),
+                        cx.listener(move |this, _, window, cx| this.home_folder_menu(HomeSection::Drives, &menu_root, window, cx)),
                     )
                     .into_any_element(),
             );
@@ -8995,7 +9013,7 @@ impl FolderView {
             let loc = Location::Shell { parsing: d.parsing.clone(), name: d.name.clone() };
             let menu_location = loc.clone();
             device_grid = device_grid.child(
-                card(("device", i).into())
+                card(("device", i).into(), false)
                     .child(
                         h_flex()
                             .gap_3()
@@ -9015,7 +9033,7 @@ impl FolderView {
         let has_tags = !tags.is_empty() && shown("tags");
         for (id, name, color, count) in tags {
             tag_grid = tag_grid.child(
-                card(("home-tag", id as usize).into())
+                card(("home-tag", id as usize).into(), false)
                     .child(
                         h_flex()
                             .gap_2()
@@ -9033,8 +9051,10 @@ impl FolderView {
         for (i, (name, target)) in network.into_iter().enumerate() {
             let shown_target = target.to_string_lossy().into_owned();
             let menu_path = target.clone();
+            let selected = picked(HomeSection::Network, &target);
             network_grid = network_grid.child(
-                card(("home-net", i).into())
+                card(("home-net", i).into(), selected)
+                    .role(Role::Button).aria_label(name.clone()).aria_selected(selected)
                     .child(
                         h_flex()
                             .gap_3()
@@ -9048,9 +9068,8 @@ impl FolderView {
                                     .child(div().text_xs().text_color(p.text_secondary).overflow_hidden().text_ellipsis().whitespace_nowrap().child(shown_target)),
                             ),
                     )
-                    .when(picked(&target), |d| d.bg(p.selection).border_color(p.accent))
-                    .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, window, cx| this.home_folder_menu(&menu_path, window, cx)))
-                    .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| this.home_tile_click(target.clone(), ev, cx))),
+                    .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, window, cx| this.home_folder_menu(HomeSection::Network, &menu_path, window, cx)))
+                    .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| this.home_tile_click(HomeSection::Network, target.clone(), ev, cx))),
             );
         }
 
@@ -9102,10 +9121,11 @@ impl FolderView {
             };
             // folders under their Explorer name (Downloads → İndirilenler)
             let shown: String = if is_dir { rf_win::localized::label_if_known(&target).map_or_else(|| e.name.to_string(), |l| l.to_string()) } else { e.name.to_string() };
-            let selected = picked(&target);
+            let selected = picked(HomeSection::Recent, &target);
             recent_list = recent_list.child(
                 h_flex()
                     .id(("recent", i))
+                    .role(Role::ListBoxOption).aria_label(shown.clone()).aria_selected(selected)
                     .h(theme::ROW_H)
                     .px_2()
                     .gap_3()
@@ -9113,7 +9133,7 @@ impl FolderView {
                     .rounded(theme::RADIUS_SM)
                     .text_sm()
                     .when(selected, |d| d.bg(p.selection))
-                    .hover(|s| s.bg(p.hover))
+                    .when(!selected, |d| d.hover(|s| s.bg(p.hover)))
                     .cursor_pointer()
                     // (with Windows' icons, nothing of ours stands in for one still on its way)
                     .child(match picture {
@@ -9166,7 +9186,7 @@ impl FolderView {
                         let entry = e.clone();
                         cx.listener(move |this, _: &MouseDownEvent, window, cx| {
                             cx.stop_propagation();
-                            this.home_selected = Some((target.clone(), entry.clone()));
+                            this.home_selected = Some(HomeSelection { section: HomeSection::Recent, target: (target.clone(), entry.clone()) });
                             cx.notify();
                             this.show_context_menu(false, window, cx);
                         })
@@ -9181,7 +9201,7 @@ impl FolderView {
                             crate::settings::ClickPref::Always => true,
                         };
                         if !this.picking && !single && ev.click_count() < 2 {
-                            this.home_selected = Some((target.clone(), e.clone()));
+                            this.home_selected = Some(HomeSelection { section: HomeSection::Recent, target: (target.clone(), e.clone()) });
                             cx.notify();
                             return;
                         }
