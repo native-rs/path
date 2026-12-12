@@ -27,12 +27,14 @@ impl EventEmitter<ShelfEvent> for ShelfView {}
 
 pub struct ShelfView {
     shelf: Shelf,
+    images: Entity<crate::image_cache::ImageCache>,
     _prune: Option<Task<()>>,
 }
 
 impl ShelfView {
-    pub fn new(_cx: &mut Context<Self>) -> Self {
-        Self { shelf: Shelf::default(), _prune: None }
+    pub fn new(images: Entity<crate::image_cache::ImageCache>, cx: &mut Context<Self>) -> Self {
+        cx.observe(&images, |_, _, cx| cx.notify()).detach();
+        Self { shelf: Shelf::default(), images, _prune: None }
     }
 
     pub fn add(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) -> usize {
@@ -41,15 +43,21 @@ impl ShelfView {
         n
     }
 
-    pub fn clear(&mut self, cx: &mut Context<Self>) {
-        self.shelf.clear();
-        cx.notify();
+    pub fn affected_by(&self, touched: &rf_core::touched::Touched) -> bool {
+        self.shelf.items().iter().filter_map(|path| path.parent()).any(|parent| touched.changed(parent).is_some())
     }
 
     /// Drops items that were deleted/moved elsewhere (stats on a background thread).
     pub fn prune(&mut self, cx: &mut Context<Self>) {
         let items = self.shelf.items().to_vec();
-        let work = cx.background_spawn(async move { items.into_iter().filter(|p| !p.exists()).collect::<Vec<_>>() });
+        let work = cx.background_spawn(async move {
+            items.into_iter().filter(|path| {
+                if crate::status_center::is_shell_name(path) || crate::archive_view::split_inside(path).is_some() {
+                    return false;
+                }
+                std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+            }).collect::<Vec<_>>()
+        });
         self._prune = Some(cx.spawn(async move |this, cx| {
             let gone = work.await;
             if !gone.is_empty() {
@@ -61,6 +69,99 @@ impl ShelfView {
                 });
             }
         }));
+    }
+
+    fn item_menu(&self, path: &std::path::Path, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::fluent_menu::{self, Item, Menu, MenuIcon};
+        let reveal = path.to_owned();
+        let shelf = cx.entity().downgrade();
+        let mut items = vec![Item::action(crate::t!("Klasörde göster"), MenuIcon::Lucide(L::Folder), move |_, cx| {
+            let _ = shelf.update(cx, |_, cx| cx.emit(ShelfEvent::Reveal(reveal.clone())));
+        })];
+        if cx.global::<crate::settings::Settings>().menu.properties {
+            let target = path.to_owned();
+            let images = self.images.clone();
+            items.push(Item::action(crate::t!("Özellikler"), MenuIcon::Lucide(L::Info), move |_, cx| {
+                crate::properties_view::open(vec![target.clone()], images.clone(), cx);
+            }));
+        }
+        let remove = path.to_owned();
+        let shelf = cx.entity().downgrade();
+        items.push(Item::Separator);
+        items.push(Item::action(crate::t!("Listeden kaldır"), MenuIcon::Lucide(L::X), move |_, cx| {
+            let _ = shelf.update(cx, |view, cx| { view.shelf.remove(&remove); cx.notify(); });
+        }));
+        fluent_menu::show_pointer_context(Menu { quick: Vec::new(), items }, at, None, window, cx);
+    }
+
+    fn rows(&self, range: std::ops::Range<usize>, p: &Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        range.filter_map(|i| {
+            let path = self.shelf.items().get(i)?;
+            let name = rf_core::history::display_name(path);
+            let parent = path.parent().map(rf_core::history::display_name).unwrap_or_default();
+            let image = self.images.update(cx, |cache, cx| cache.namespace_icon_ui(&path.to_string_lossy(), 16, cx));
+            let reveal = path.clone();
+            let remove = path.clone();
+            let menu_path = path.clone();
+            Some(
+                h_flex()
+                    .id(("shelf-item", i))
+                    .group("shelf-row")
+                    .gap_2()
+                    .items_center()
+                    .px_2()
+                    .py_1()
+                    .rounded(theme::RADIUS_SM)
+                    .hover(|s| s.bg(p.hover))
+                    .cursor_pointer()
+                    .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        this.item_menu(&menu_path, ev.position, window, cx);
+                    }))
+                    .on_click(cx.listener(move |_, ev: &ClickEvent, _, cx| {
+                        if ev.click_count() >= 2 {
+                            cx.emit(ShelfEvent::Reveal(reveal.clone()));
+                        }
+                    }))
+                    .child(image.map_or_else(
+                        || Icon::new(L::File).size(px(16.)).text_color(p.text_tertiary).into_any_element(),
+                        |icon| img(icon).size(px(16.)).object_fit(ObjectFit::Contain).flex_shrink_0().into_any_element(),
+                    ))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().text_xs().overflow_hidden().text_ellipsis().whitespace_nowrap().child(crate::rtl::display_text(&name)))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(p.text_tertiary)
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .whitespace_nowrap()
+                                    .child(crate::rtl::display_text(&parent)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id(("shelf-rm", i))
+                            .invisible()
+                            .group_hover("shelf-row", |s| s.visible())
+                            .size(px(20.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(theme::RADIUS_SM)
+                            .hover(|s| s.bg(p.pressed))
+                            .child(Icon::new(L::X).size(px(11.)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.shelf.remove(&remove);
+                                cx.notify();
+                            })),
+                    ).into_any_element()
+            )
+        }).collect()
     }
 
     fn button(id: &'static str, label: &'static str, icon: L, p: &Palette, primary: bool) -> Stateful<Div> {
@@ -83,8 +184,8 @@ impl ShelfView {
 impl Render for ShelfView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::for_window(window);
-        let items = self.shelf.items().to_vec();
-        let empty = items.is_empty();
+        let count = self.shelf.len();
+        let empty = count == 0;
 
         let header = h_flex()
             .items_center()
@@ -95,7 +196,7 @@ impl Render for ShelfView {
                     .items_center()
                     .child(Icon::new(L::Inbox).size(px(14.)).text_color(p.accent))
                     .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(crate::t!("Raf")))
-                    .when(!empty, |d| d.child(div().text_xs().text_color(p.text_tertiary).child(format!("{}", items.len())))),
+                    .when(!empty, |d| d.child(div().text_xs().text_color(p.text_tertiary).child(count.to_string()))),
             )
             .child(
                 div()
@@ -132,70 +233,8 @@ impl Render for ShelfView {
                 )
                 .into_any_element()
         } else {
-            let mut list = v_flex().id("shelf-list").flex_1().overflow_y_scroll().gap_0p5();
-            for (i, path) in items.iter().enumerate() {
-                let name = rf_core::history::display_name(path);
-                let parent = path.parent().map(rf_core::history::display_name).unwrap_or_default();
-                let is_dir_guess = path.extension().is_none();
-                let reveal = path.clone();
-                let remove = path.clone();
-                list = list.child(
-                    h_flex()
-                        .id(("shelf-item", i))
-                        .group("shelf-row")
-                        .gap_2()
-                        .items_center()
-                        .px_2()
-                        .py_1()
-                        .rounded(theme::RADIUS_SM)
-                        .hover(|s| s.bg(p.hover))
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |_, ev: &ClickEvent, _, cx| {
-                            if ev.click_count() >= 2 {
-                                cx.emit(ShelfEvent::Reveal(reveal.clone()));
-                            }
-                        }))
-                        .child(
-                            Icon::new(if is_dir_guess { L::Folder } else { L::File })
-                                .size(px(16.))
-                                .text_color(if is_dir_guess { p.accent } else { p.text_secondary }),
-                        )
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .child(div().text_xs().overflow_hidden().text_ellipsis().whitespace_nowrap().child(crate::rtl::display_text(&name)))
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(p.text_tertiary)
-                                        .overflow_hidden()
-                                        .text_ellipsis()
-                                        .whitespace_nowrap()
-                                        .child(crate::rtl::display_text(&parent)),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .id(("shelf-rm", i))
-                                .invisible()
-                                .group_hover("shelf-row", |s| s.visible())
-                                .size(px(20.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded(theme::RADIUS_SM)
-                                .hover(|s| s.bg(p.pressed))
-                                .child(Icon::new(L::X).size(px(11.)))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.shelf.remove(&remove);
-                                    cx.notify();
-                                })),
-                        ),
-                );
-            }
-            list.into_any_element()
+            uniform_list("shelf-list", count, cx.processor(move |this, range, _, cx| this.rows(range, &p, cx)))
+                .flex_1().min_h_0().into_any_element()
         };
 
         let actions = h_flex()
@@ -210,7 +249,6 @@ impl Render for ShelfView {
             .child(Self::button("shelf-move", crate::t!("Buraya taşı"), L::FolderInput, &p, false).on_click(cx.listener(|this, _, _, cx| {
                 let items = this.shelf.items().to_vec();
                 if !items.is_empty() {
-                    // the workspace clears the shelf once the move has actually started
                     cx.emit(ShelfEvent::Transfer(Transfer::Move, items));
                 }
             })))
