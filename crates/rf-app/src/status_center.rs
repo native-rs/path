@@ -1885,18 +1885,46 @@ fn short_name(name: &str, most: usize) -> String {
 }
 
 pub fn delete_ex(cx: &mut App, paths: Vec<std::path::PathBuf>, permanent: bool, record: bool) {
-    // first nothing of ours may hold a folder under these (issue 1236): after the update that asked for the delete, as it updates
-    // every window
+    schedule_delete(cx, paths, permanent, record, None);
+}
+
+type PathList = Vec<std::path::PathBuf>;
+struct RecycleCheck {
+    verify: Box<dyn FnOnce() -> PathList + Send>,
+    done: Box<dyn FnOnce(PathList, &mut App)>,
+}
+
+pub(super) fn recycle_verified(
+    cx: &mut App,
+    paths: PathList,
+    verify: impl FnOnce() -> PathList + Send + 'static,
+    done: impl FnOnce(PathList, &mut App) + 'static,
+) {
+    if cx.try_global::<OpsGlobal>().is_none() {
+        done(Vec::new(), cx);
+        return;
+    }
+    schedule_delete(cx, paths, false, true, Some(RecycleCheck { verify: Box::new(verify), done: Box::new(done) }));
+}
+
+fn schedule_delete(cx: &mut App, paths: PathList, permanent: bool, record: bool, checked: Option<RecycleCheck>) {
     cx.defer(move |cx| {
         crate::workspace::release_paths(&paths, cx);
-        delete_now(cx, paths, permanent, record);
+        delete_now(cx, paths, permanent, record, checked);
     });
 }
 
-fn delete_now(cx: &mut App, paths: Vec<std::path::PathBuf>, permanent: bool, record: bool) {
-    // a pinned folder that is deleted leaves the sidebar (its question was answered before this)
-    for p in &paths {
-        crate::places::pins_follow(cx, p, None);
+fn delete_now(cx: &mut App, paths: PathList, permanent: bool, record: bool, checked: Option<RecycleCheck>) {
+    let (verify, done) = match checked {
+        Some(check) => (Some(check.verify), Some(check.done)),
+        None => (None, None),
+    };
+    let receipts = done.as_ref().map(|_| Arc::new(std::sync::Mutex::new(PathList::new())));
+    let reported = receipts.clone();
+    if verify.is_none() {
+        for p in &paths {
+            crate::places::pins_follow(cx, p, None);
+        }
     }
     let title = if permanent {
         format!("{} {}", t!("Kalıcı olarak siliniyor:"), named(&paths))
@@ -1915,15 +1943,35 @@ fn delete_now(cx: &mut App, paths: Vec<std::path::PathBuf>, permanent: bool, rec
     let on_done: OnDone = Box::new(move |_, cx: &mut App| {
         reread(cx);
         // what was deleted leaves the tags (only what is really gone: a part that failed keeps its tags)
-        crate::tags::forget_deleted(cx, deleted);
+        if let (Some(done), Some(reported)) = (done, reported) {
+            let moved = std::mem::take(&mut *reported.lock().unwrap());
+            for p in &moved {
+                crate::places::pins_follow(cx, p, None);
+            }
+            crate::tags::forget_deleted(cx, moved.clone());
+            done(moved, cx);
+        } else {
+            crate::tags::forget_deleted(cx, deleted);
+        }
         if !permanent {
             crate::workspace::reload_bins(cx);
         }
     });
     let id = start_with_id(cx, title, move |t| {
-        noted.note_delete(&paths);
         // the preview pane lets go of a file it shows from these first (issue 1134, see `release_paths`)
         rf_win::preview_host::release_paths(&paths, std::time::Duration::from_secs(2));
+        let single_attempt = verify.is_some();
+        let paths = match verify {
+            Some(check) => {
+                let verified = check();
+                if verified.is_empty() {
+                    return Ok(false);
+                }
+                verified
+            }
+            None => paths,
+        };
+        noted.note_delete(&paths);
         // permanent: our parallel delete (the shell takes what it can't); recycle bin: the shell
         let r = if permanent && fast {
             rf_win::fastdelete::delete_permanent(&paths, t.clone(), rf_win::fastdelete::threads_for(&paths))
@@ -1933,10 +1981,14 @@ fn delete_now(cx: &mut App, paths: Vec<std::path::PathBuf>, permanent: bool, rec
             let rest = rf_win::fastrecycle::recycle(&paths, &t);
             if rest.is_empty() {
                 Ok(true)
+            } else if single_attempt {
+                fileops::recycle_once(&rest, t.clone())
             } else {
                 retitle_if_refused(&rest, &t, refused);
                 fileops::delete_tracked(&rest, false, t.clone())
             }
+        } else if single_attempt {
+            fileops::recycle_once(&paths, t.clone())
         } else {
             if !permanent {
                 retitle_if_refused(&paths, &t, refused);
@@ -1944,6 +1996,9 @@ fn delete_now(cx: &mut App, paths: Vec<std::path::PathBuf>, permanent: bool, rec
             fileops::delete_tracked(&paths, permanent, t.clone())
         };
         let pairs = t.results.lock().unwrap().clone();
+        if let Some(receipts) = receipts {
+            receipts.lock().unwrap().extend(pairs.iter().map(|(src, _)| src.clone()));
+        }
         if record && !permanent && !pairs.is_empty() {
             *marker.lock().unwrap() = pairs.first().map(|(_, bin)| bin.clone());
             crate::undo::push(crate::undo::UndoOp::Recycled { pairs });

@@ -35,6 +35,33 @@ enum Row {
     File(usize, usize),
 }
 
+struct CopyCandidate {
+    path: PathBuf,
+    modified: u64,
+    frees: u64,
+}
+
+struct RecycleGroup {
+    size: u64,
+    keep: Vec<CopyCandidate>,
+    remove: Vec<CopyCandidate>,
+}
+
+impl RecycleGroup {
+    fn recheck(&mut self) {
+        let same = |file: &CopyCandidate| rf_win::duplicates::unchanged(&file.path, self.size, file.modified);
+        if self.keep.iter().any(same) {
+            self.remove.retain(same);
+        } else {
+            self.remove.clear();
+        }
+    }
+}
+
+fn unavailable_note(n: usize) -> String {
+    t!("Copies left in place: {n}. Repeat the search before trying again.").replace("{n}", &n.to_string())
+}
+
 pub struct DupesView {
     parent: WeakEntity<DiskUsageView>,
     state: State,
@@ -63,6 +90,7 @@ impl DupesView {
     }
 
     fn start(&mut self, cx: &mut Context<Self>) {
+        if self.checking { return; }
         let Some((tree, under, folder)) = self.parent.upgrade().and_then(|p| p.read(cx).search_target()) else { return };
         self.state = State::Searching { scan: DupScan::start(tree, under, Self::min_bytes(cx)), folder, started: Instant::now() };
         self.note = None;
@@ -172,12 +200,23 @@ impl DupesView {
         if self.checking {
             return;
         }
-        let ticked: Vec<_> = self.checked_files().map(|(file, size)| {
-            (file.path.clone(), size, file.modified, if file.links.is_empty() { size } else { 0 })
-        }).collect();
-        if ticked.is_empty() {
-            return;
+        let Some(out) = self.outcome() else { return };
+        let mut groups = Vec::new();
+        let mut count = 0;
+        for (group, ticks) in out.groups.iter().zip(&self.ticks) {
+            if !ticks.contains(&true) { continue; }
+            let mut plan = RecycleGroup { size: group.size, keep: Vec::new(), remove: Vec::new() };
+            for (file, ticked) in group.files.iter().zip(ticks) {
+                let list = if *ticked { &mut plan.remove } else { &mut plan.keep };
+                list.push(CopyCandidate {
+                    path: file.path.clone(), modified: file.modified,
+                    frees: if file.links.is_empty() { group.size } else { 0 },
+                });
+            }
+            count += plan.remove.len();
+            groups.push(plan);
         }
+        if count == 0 { return; }
         self.checking = true;
         self.note = None;
         cx.notify();
@@ -185,22 +224,19 @@ impl DupesView {
         cx.spawn(async move |this, cx| {
             let checked = cx
                 .background_spawn(async move {
-                    let (same, changed): (Vec<_>, Vec<_>) = ticked.into_iter().partition(|(p, size, modified, _)| rf_win::duplicates::unchanged(p, *size, *modified));
-                    let paths: Vec<PathBuf> = same.iter().map(|(p, ..)| p.clone()).collect();
-                    let bytes: u64 = same.iter().map(|(.., frees)| frees).sum();
+                    for group in &mut groups { group.recheck(); }
+                    let paths: Vec<_> = groups.iter().flat_map(|g| &g.remove).map(|file| file.path.clone()).collect();
+                    let bytes: u64 = groups.iter().flat_map(|g| &g.remove).map(|file| file.frees).sum();
                     // (no Recycle Bin on a network share, or one set to delete at once, or too small for these files)
                     let no_bin = paths.iter().any(|p| rf_win::localized::is_network(p)) || rf_win::fastrecycle::bin_refuses_any(&paths);
-                    (paths, bytes, changed.len(), no_bin)
+                    (groups, paths, bytes, no_bin)
                 })
                 .await;
             let _ = this.update(cx, |v, cx| {
                 v.checking = false;
-                let (paths, bytes, changed, no_bin) = checked;
-                if changed > 0 {
-                    v.note = Some(match changed {
-                        1 => t!("1 file changed since the search and was left alone.").to_string(),
-                        n => t!("{n} files changed since the search and were left alone.").replace("{n}", &n.to_string()),
-                    });
+                let (groups, paths, bytes, no_bin) = checked;
+                if count > paths.len() {
+                    v.note = Some(unavailable_note(count - paths.len()));
                 }
                 cx.notify();
                 if paths.is_empty() {
@@ -215,14 +251,34 @@ impl DupesView {
                     let msg = t!("{items} ({size}) will be moved to the Recycle Bin. One copy of each file stays where it is.")
                         .replace("{items}", &crate::i18n::items(paths.len()))
                         .replace("{size}", &format::size(bytes));
+                    let plan = std::cell::RefCell::new(Some((groups, paths)));
                     crate::prompt::show(
                         t!("Move the copies to the Recycle Bin?"),
                         Some(msg),
                         None,
                         vec![
                             crate::prompt::Button::new(t!("Move to the Recycle Bin"), crate::prompt::Kind::Primary, move |_, _, cx| {
-                                crate::status_center::delete(cx, paths.clone(), false);
-                                let _ = me.update(cx, |v, cx| v.forget(&paths, cx));
+                                let Some((mut groups, paths)) = plan.take() else { return Ok(()) };
+                                let started = me.update(cx, |v, cx| {
+                                    if v.checking { return false; }
+                                    v.checking = true;
+                                    cx.notify();
+                                    true
+                                }).unwrap_or(false);
+                                if !started { return Ok(()); }
+                                let view = me.clone();
+                                crate::status_center::recycle_verified(cx, paths, move || {
+                                    for group in &mut groups { group.recheck(); }
+                                    let verified: Vec<_> = groups.into_iter().flat_map(|g| g.remove).map(|f| f.path).collect();
+                                    if rf_win::fastrecycle::bin_refuses_any(&verified) { Vec::new() } else { verified }
+                                }, move |moved, cx| {
+                                    let _ = view.update(cx, |v, cx| {
+                                        v.checking = false;
+                                        if !moved.is_empty() { v.forget(&moved, cx); }
+                                        if moved.len() < count { v.note = Some(unavailable_note(count - moved.len())); }
+                                        cx.notify();
+                                    });
+                                });
                                 Ok(())
                             }),
                             crate::prompt::Button::cancel(),
@@ -443,7 +499,7 @@ impl DupesView {
                 d.child(btn("dup-newest", p, t!("Keep the newest"), false, true).on_click(cx.listener(|v, _, _, cx| v.keep_all(true, cx))))
                     .child(btn("dup-oldest", p, t!("Keep the oldest"), false, true).on_click(cx.listener(|v, _, _, cx| v.keep_all(false, cx))))
             })
-            .child(btn("dup-again", p, t!("Search again"), false, true).on_click(cx.listener(|v, _, _, cx| v.start(cx))))
+            .child(btn("dup-again", p, t!("Search again"), false, !self.checking).on_click(cx.listener(|v, _, _, cx| v.start(cx))))
             .when(has, |d| {
                 d.child(btn("dup-recycle", p, recycle_label, true, can_recycle).when(can_recycle, |b| b.on_click(cx.listener(|v, _, window, cx| v.recycle(window, cx)))))
             });

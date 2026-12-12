@@ -17849,5 +17849,23 @@
   "key": "Uygulamanın klasörleri",
   "tr": "Uygulamanın klasörleri",
   "en": "App folders"
+ },
+ {
+  "id": "de5811bd",
+  "key": "Copies left in place: {n}. Repeat the search before trying again.",
+  "tr": "Copies left in place: {n}. Repeat the search before trying again.",
+  "en": "Copies left in place: {n}. Repeat the search before trying again."
+ },
+ {
+  "id": "105f9085",
+  "key": "AaBbCcÇçDdEeFfGgĞğHhIıİiJjKkLlMmNnOoÖöPpRrSsŞşTtUuÜüVvYyZz 0123456789",
+  "tr": "AaBbCcÇçDdEeFfGgĞğHhIıİiJjKkLlMmNnOoÖöPpRrSsŞşTtUuÜüVvYyZz 0123456789",
+  "en": "AaBbCcDdEeFfGgHhIiJjKkLlMmNnOoPpQqRrSsTtUuVvWwXxYyZz 0123456789"
+ },
+ {
+  "id": "5ecd5e38",
+  "key": "Pijamalı hasta yağız şoföre çabucak güvendi. The quick brown fox jumps over the lazy dog.",
+  "tr": "Pijamalı hasta yağız şoföre çabucak güvendi. The quick brown fox jumps over the lazy dog.",
+  "en": "The quick brown fox jumps over the lazy dog."
  }
 ]

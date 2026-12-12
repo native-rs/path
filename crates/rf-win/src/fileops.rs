@@ -208,22 +208,31 @@ fn delete_through_engine(paths: &[PathBuf], permanent: bool, flags: u32, tracker
         return Ok(done);
     }
     needs_shell(op_kind)?;
-    let run = move |paths: &[PathBuf], extra: u32, tracker: Arc<Tracker>| {
-        let paths = paths.to_vec();
-        engine(op_kind, move |life| {
-            let op = new_op(flags | extra)?;
-            for p in &paths {
-                unsafe { op.DeleteItem(&item(p)?, None)? };
-                life.beat();
-            }
-            perform_tracked(&op, tracker, life)
-        })
-    };
+    let run = move |paths: &[PathBuf], extra: u32, tracker: Arc<Tracker>| delete_pass(paths, op_kind, flags | extra, tracker);
     // The pass with the engine's own windows, for what needs administrator rights, asks no second "Are you sure?": the first pass
     // asked it already (issue 1498: a permanent delete in C:\ asked it twice before Windows' admin window and UAC). The elevation
     // prompt stays (FOFX_SHOWELEVATIONPROMPT), only the confirmation is answered.
     let retry = FOF_NOCONFIRMATION.0 as u32 | FOFX_SHOWELEVATIONPROMPT.0;
     if tracker.in_use.is_some() { quietly(paths.to_vec(), Held::Delete, retry, tracker, run) } else { run(paths, 0, tracker) }
+}
+
+fn delete_pass(paths: &[PathBuf], kind: Op, flags: u32, tracker: Arc<Tracker>) -> anyhow::Result<bool> {
+    let paths = paths.to_vec();
+    engine(kind, move |life| {
+        let op = new_op(flags)?;
+        for path in &paths {
+            unsafe { op.DeleteItem(&item(path)?, None)? };
+            life.beat();
+        }
+        perform_tracked(&op, tracker, life)
+    })
+}
+
+/// A duplicate scan authorizes one attempt. A later retry needs a fresh check of the remaining copies.
+pub fn recycle_once(paths: &[PathBuf], tracker: Arc<Tracker>) -> anyhow::Result<bool> {
+    needs_shell(Op::RecycleDelete)?;
+    let flags = FOF_ALLOWUNDO.0 as u32 | FOFX_RECYCLEONDELETE.0 | FOFX_ADDUNDORECORD.0 | FOF_SILENT.0 as u32 | FOF_NOERRORUI.0 as u32;
+    delete_pass(paths, Op::RecycleDelete, flags, tracker)
 }
 
 pub fn rename(path: &Path, new_name: &str) -> anyhow::Result<bool> {

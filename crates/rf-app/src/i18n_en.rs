@@ -3102,4 +3102,6 @@ pub const EN: &[(&str, &str)] = &[
     ("Klasör ekle", "Add folder"),
     ("Uygulamanın klasörleri", "App folders"),
     ("Özel", "Custom type"),
+    ("AaBbCcÇçDdEeFfGgĞğHhIıİiJjKkLlMmNnOoÖöPpRrSsŞşTtUuÜüVvYyZz 0123456789", "AaBbCcDdEeFfGgHhIiJjKkLlMmNnOoPpQqRrSsTtUuVvWwXxYyZz 0123456789"),
+    ("Pijamalı hasta yağız şoföre çabucak güvendi. The quick brown fox jumps over the lazy dog.", "The quick brown fox jumps over the lazy dog."),
 ];
