@@ -31,6 +31,10 @@ thread_local! {
 }
 
 pub(crate) fn open_properties(read_only: bool, cx: &mut App) {
+    cx.defer(move |cx| open_properties_on_display(read_only, cx));
+}
+
+fn open_properties_on_display(read_only: bool, cx: &mut App) {
     let index = usize::from(read_only);
     if let Some(window) = PROPERTIES.get()[index]
         && window.update(cx, |_, window, _| window.activate_window()).is_ok()
@@ -38,7 +42,9 @@ pub(crate) fn open_properties(read_only: bool, cx: &mut App) {
         return;
     }
 
-    let display = cx.primary_display();
+    let display = cx.active_window()
+        .and_then(|window| window.update(cx, |_, window, cx| window.display(cx)).ok().flatten())
+        .or_else(|| cx.primary_display());
     let screen = display.as_ref().map(|d| d.bounds().size);
     let [w, h] = crate::properties_view::fit_size([530., 460.], screen.map(|s| [f32::from(s.width), f32::from(s.height)]));
     let display = display.map(|d| d.id());
