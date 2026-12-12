@@ -106,6 +106,41 @@ fn file_picture_key(pane: bool, dir: &Path, name: &str, modified_ms: &impl Hash,
     key_of(&[&(if pane { "pane" } else { "thumb" }), &dir, &name, modified_ms, &size])
 }
 
+/// A manual refresh must also reload images written with their original length and timestamp.
+/// Windows of the same app share ready pictures, so they share the refresh revisions as well.
+#[derive(Default)]
+struct PreviewRevisions {
+    folders: HashMap<PathBuf, u64>,
+    fallback: u64,
+    latest: u64,
+}
+
+impl Global for PreviewRevisions {}
+
+impl PreviewRevisions {
+    fn get(&self, dir: &Path) -> u64 {
+        self.folders.get(dir).copied().unwrap_or(self.fallback)
+    }
+
+    fn refresh(&mut self, dir: &Path) {
+        self.latest += 1;
+        if let Some(revision) = self.folders.get_mut(dir) {
+            *revision = self.latest;
+            return;
+        }
+        // Keep only a bounded history. A new baseline prevents an old cache hit after compaction.
+        if self.folders.len() >= 256 {
+            self.folders.clear();
+            self.fallback = self.latest;
+        }
+        self.folders.insert(dir.to_path_buf(), self.latest);
+    }
+}
+
+pub(super) fn refresh_preview_pictures(dir: &Path, cx: &mut App) {
+    cx.default_global::<PreviewRevisions>().refresh(dir);
+}
+
 /// Changes when the icons of customised folders are to be asked for again (`refresh_folder_icons`).
 static FOLDER_ICON_GEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
@@ -806,7 +841,8 @@ impl ImageCache {
         if crate::icons::category(e) != crate::icons::Category::Image {
             return self.thumbnail_as(dir, e, size, true, None, cx).map_or(PanePicture::Placeholder, PanePicture::Ready);
         }
-        let key = file_picture_key(true, dir, &e.name, &e.modified_ms, ("content", size, e.size));
+        let revision = cx.try_global::<PreviewRevisions>().map_or(0, |r| r.get(dir));
+        let key = file_picture_key(true, dir, &e.name, &e.modified_ms, ("content", size, e.size, revision));
         let image = self.lookup(key, || {
             let mut req = Request::new(key, dir.join(&*e.name), size, Kind::ThumbnailOnly);
             req.urgent = true;
@@ -1059,6 +1095,25 @@ mod tests {
 
     /// Native mode keeps per-folder keys for any READONLY/SYSTEM folder so `Music`, `Videos` and custom folders
     /// never share or poison the plain folder slot (`"dir"` / `"dirL"`).
+    #[test]
+    fn refreshing_one_preview_folder_preserves_other_folders_and_never_revives_old_keys() {
+        let mut revisions = super::PreviewRevisions::default();
+        let photos = std::path::Path::new("photos");
+        let documents = std::path::Path::new("documents");
+        revisions.refresh(photos);
+        let first = revisions.get(photos);
+        assert_ne!(first, revisions.get(documents));
+        revisions.refresh(photos);
+        assert_ne!(first, revisions.get(photos));
+        assert_eq!(0, revisions.get(documents));
+
+        for i in 0..256 {
+            revisions.refresh(std::path::Path::new(&format!("other-{i}")));
+        }
+        assert!(revisions.get(photos) > first);
+        assert_ne!(revisions.get(documents), 0);
+    }
+
     #[test]
     fn a_customised_folder_and_a_program_have_pictures_of_their_own() {
         use rf_core::{Entry, EntryKind};
