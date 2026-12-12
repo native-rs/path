@@ -992,6 +992,12 @@ fn apply_window_material(window: &mut Window, theme: NativeTheme, mica: bool) {
 }
 
 fn window_scheme(window: &Window) -> ColorScheme {
+    use native_contracts::core::{Theme, preferences};
+    match preferences("native.path").theme {
+        Theme::Dark => return ColorScheme::Dark,
+        Theme::Light => return ColorScheme::Light,
+        Theme::System => {}
+    }
     match window.appearance() {
         WindowAppearance::Dark | WindowAppearance::VibrantDark => ColorScheme::Dark,
         WindowAppearance::Light | WindowAppearance::VibrantLight => ColorScheme::Light,
