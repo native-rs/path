@@ -669,7 +669,7 @@ impl FolderView {
                             }
                         });
                     }
-                    Some((paths, kind)) => crate::status_center::transfer_then(cx, kind, paths, dir, select),
+                    Some((paths, kind)) => crate::flow_transfer::paste(cx, kind, paths, dir, select),
                     None => crate::status_center::paste_virtual(cx, dir, select),
                 }
             });

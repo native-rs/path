@@ -6794,7 +6794,7 @@ impl Workspace {
                     .on_click(move |_, _, _| open_in_ide(dir.clone(), ide.clone()))
             })
         };
-        let mut left = h_flex().gap_3();
+        let mut left = h_flex().gap_3().children(crate::flow_transfer::badge(p, cx));
         let mut busy = false;
         let mut has_dur = false;
         if in_folder {

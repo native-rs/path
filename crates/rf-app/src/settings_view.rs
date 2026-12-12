@@ -3913,6 +3913,10 @@ fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         Some(t!("Yol, Windows'un çevirdiği adlar yerine diskteki adlarla gösterilir (Users, Documents…), programların ve komutların kullandığı gibi")),
         sw("addr-real", p, s.address_real_names, |s, v| s.address_real_names = v),
     ));
+    v.push(card(p, L::ArrowUpDown, "Передавать файлы через Flow",
+        Some("При вставке Flow ведёт очередь копирования и перемещения. Если Flow недоступен, передачу выполняет Path."),
+        sw("native-flow", p, s.use_native_flow, |s, enabled| s.use_native_flow = enabled),
+    ));
     part_at(v.len(), Sub::FilesArchives);
     v.push(card(
         p,
@@ -3928,7 +3932,7 @@ fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             L::AppWindow,
             t!("Arşivler nerede açılsın"),
             None,
-            dropdown("archives-open-in", p, s.archives_open_in, vec![(A::Here, t!("Aynı sekmede").to_string()), (A::NewTab, t!("Yeni sekmede").to_string()), (A::NewWindow, t!("Yeni pencerede").to_string())], |s, v| {
+            dropdown("archives-open-in", p, s.archives_open_in, vec![(A::Pack, "Pack (ZIP)".to_string()), (A::Here, t!("Aynı sekmede").to_string()), (A::NewTab, t!("Yeni sekmede").to_string()), (A::NewWindow, t!("Yeni pencerede").to_string())], |s, v| {
                 s.archives_open_in = v
             }),
         ));

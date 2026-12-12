@@ -7142,7 +7142,21 @@ impl FolderView {
             && crate::archive_view::is_browsable(&path);
         // an archive goes where the setting says (its own tab or window, or here as a folder)
         let archive_to = if e.is_dir() { crate::settings::ArchiveOpen::Here } else { cx.global::<crate::settings::Settings>().archives_open_in };
-        if browse && archive_to == crate::settings::ArchiveOpen::NewWindow {
+        if browse && archive_to == crate::settings::ArchiveOpen::Pack
+            && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+            && crate::archive_view::split_inside(&path).is_none()
+        {
+            let from = self.location().clone();
+            let zip = path.clone();
+            let launch = cx.background_spawn(async move { path_integrations::open_archive(&zip) });
+            cx.spawn(async move |this, cx| {
+                if launch.await.is_err() {
+                    let _ = this.update(cx, |v, cx| {
+                        if v.location() == &from { v.navigate(Location::Path(path), cx); }
+                    });
+                }
+            }).detach();
+        } else if browse && archive_to == crate::settings::ArchiveOpen::NewWindow {
             cx.emit(FolderEvent::OpenInNewWindow(Location::Path(path)));
         } else if browse && archive_to == crate::settings::ArchiveOpen::NewTab {
             cx.emit(FolderEvent::OpenInNewTab(Location::Path(path)));

@@ -24,6 +24,10 @@
 
 [Весь каталог](https://github.com/native-rs#компоненты)
 
+## Разработка Path
+
+Рабочий пакет `crates/path-app` запускает проводник из `crates/rf-app`. Установщик и CI собирают этот же `Path.exe`. Изменения интерфейса и файловых операций вносите в `crates/rf-app`. В `reference/path-preview-0.3.1` сохранён исходный прототип интеграций Pack и Flow для сверки при переносе оставшихся сценариев.
+
 ## Локальная сборка Preview
 
 Path Preview для Windows x64 включает вкладки, две панели, настраиваемую боковую панель, контекстное меню и предпросмотр. Установщик включает русский интерфейс по умолчанию. Светлая и тёмная палитры используют токены native SDK. Панель «Вид» показывает выбранный макет мягкой заливкой. Навигация, команды и настройки используют Gravity UI Icons. Значки и миниатюры файлов и папок загружаются из Windows Shell. Замена файлов сохраняет обе версии для отмены и повтора. При следующем запуске Path предлагает продолжить прерванную операцию. В узком окне колонка «Имя» оставляет место для остальных столбцов. Команды, которые не помещаются на панели, доступны через «Ещё». При расширении окна возвращается сохранённая раскладка.
@@ -35,7 +39,8 @@ Path Preview для Windows x64 включает вкладки, две пане
 Для сборки нужны Rust 1.100.1, MSVC и Windows SDK для x64 и x86. Сборка приложения использует компилятор шейдеров `fxc.exe`. Для установщика нужен Inno Setup 6. Команды запускаются из папки репозитория.
 
 ```powershell
-cargo build --locked --profile fast --target x86_64-pc-windows-msvc -p rf-app --bin rustyfiles --bin directlook
+cargo build --locked --profile fast --target x86_64-pc-windows-msvc -p path-app --bin Path
+cargo build --locked --profile fast --target x86_64-pc-windows-msvc -p rf-app --bin directlook
 cargo build --locked --profile fast --target x86_64-pc-windows-msvc -p rf-dialog --lib
 cargo build --locked --profile fast --target i686-pc-windows-msvc -p rf-dialog --lib
 .\tools\package-preview.ps1 -BuildDirectory .\target\x86_64-pc-windows-msvc\fast -X86BuildDirectory .\target\i686-pc-windows-msvc\fast

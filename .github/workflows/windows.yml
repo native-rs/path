@@ -1,0 +1,67 @@
+name: Windows
+
+on:
+  push:
+    branches: [main, path-adapted-preview]
+    tags: ['v*.*.*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    env:
+      CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Windows targets
+        run: rustup target add x86_64-pc-windows-msvc i686-pc-windows-msvc
+      - name: Test Path contracts and file operations
+        run: cargo test --locked -p path-integrations -p rf-core --lib
+      - name: Build Path and DirectLook
+        run: cargo build --locked --profile fast --target x86_64-pc-windows-msvc -p path-app --bin Path -p rf-app --bin directlook
+      - name: Build x64 dialog library
+        run: cargo build --locked --profile fast --target x86_64-pc-windows-msvc -p rf-dialog --lib
+      - name: Build x86 dialog library
+        run: cargo build --locked --profile fast --target i686-pc-windows-msvc -p rf-dialog --lib
+      - name: Package Path
+        shell: pwsh
+        run: |
+          $version = (Get-Content installer/preview-version.txt -Raw).Trim()
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$version") { throw 'Incorrect release tag.' }
+          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'
+          if (!(Test-Path -LiteralPath $iscc)) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          ./tools/package-preview.ps1 -BuildDirectory target/x86_64-pc-windows-msvc/fast -X86BuildDirectory target/i686-pc-windows-msvc/fast -InnoSetup $iscc
+          $setup = Get-Item "dist/Path-Rebuilt-Preview-Setup-$version.exe"
+          $hash = (Get-FileHash $setup.FullName).Hash.ToLowerInvariant()
+          "$hash  $($setup.Name)" | Set-Content "$($setup.FullName).sha256" -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        with:
+          name: path-windows-x64
+          path: |
+            dist/Path-Rebuilt-Preview-Setup-*.exe
+            dist/Path-Rebuilt-Preview-Setup-*.exe.sha256
+          if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: path-windows-x64
+          path: dist
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes --draft dist/*

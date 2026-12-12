@@ -534,6 +534,7 @@ pub enum ArchiveOpen {
     Here,
     NewTab,
     NewWindow,
+    Pack,
 }
 
 /// What a drag without Ctrl or Shift does to files (issue 466).
@@ -1327,6 +1328,8 @@ pub struct Settings {
     pub address_real_names: bool,
     /// Double-clicking a ZIP/7z/tar opens it like a folder (read-only).
     pub browse_archives: bool,
+    /// Use the installed Flow queue for clipboard transfers between local folders.
+    pub use_native_flow: bool,
     /// Where an archive opened like a folder goes (Discord, 2026-11-20: "an option/toggle to make zips open separately from the
     /// normal window").
     pub archives_open_in: ArchiveOpen,
@@ -1893,6 +1896,7 @@ impl Default for Settings {
             address_commands: true,
             address_real_names: false,
             browse_archives: true,
+            use_native_flow: true,
             quick_compress: QuickCompress::Zip,
             quick_extract: QuickExtract::Named,
             plain_drag: PlainDrag::Auto,

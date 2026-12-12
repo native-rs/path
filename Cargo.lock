@@ -5159,6 +5159,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "native-contracts"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "native-fs"
 version = "0.1.0"
 dependencies = [
@@ -5942,6 +5951,23 @@ name = "pastey"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "35fb2e5f958ec131621fdd531e9fc186ed768cbe395337403ae56c17a74c68ec"
+
+[[package]]
+name = "path-app"
+version = "0.3.52"
+dependencies = [
+ "embed-resource",
+ "rf-app",
+]
+
+[[package]]
+name = "path-integrations"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "native-contracts",
+ "serde_json",
+]
 
 [[package]]
 name = "pathfinder_geometry"
@@ -6835,6 +6861,7 @@ dependencies = [
  "memchr",
  "native-ui",
  "parking_lot",
+ "path-integrations",
  "png 0.18.1",
  "raw-window-handle",
  "resvg 0.46.0",

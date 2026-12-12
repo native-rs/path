@@ -2,6 +2,7 @@
 
 mod actions;
 mod path_assets;
+mod flow_transfer;
 mod admin_helper;
 mod torrent_choice;
 mod state_api;
