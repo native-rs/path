@@ -217,6 +217,34 @@ pub enum Pending {
 fn menu_w() -> f32 {
     if crate::settings::compact_menus() { 280. } else { 300. }
 }
+
+/// Size the pointer menu before it appears. Keep its anchor stable when shell extensions finish loading.
+fn context_width(items: &[Item], liquid: bool, window: &Window) -> f32 {
+    let rem = f32::from(window.rem_size());
+    let compact = crate::settings::compact_menus();
+    let (label_px, gap, padding) = if compact { (12., rem * 0.5, rem * 0.5) } else { (rem * 0.875, rem * 0.75, rem * 0.75) };
+    let style = window.text_style();
+    let measure = |s: &str, size: f32| f32::from(window.text_system().layout_line(s, px(size), &[style.to_run(s.len())], None).width);
+    let ticks = liquid::has_tick_column(liquid, items.iter().any(|i| matches!(i, Item::Action { checked: true, .. })));
+    let base = 2. * (liquid::metrics(liquid).pad_x + padding) + 16. + gap + if ticks { liquid::TICK_COL - 6. + gap } else { 0. };
+    let mut width = menu_w();
+    for item in items {
+        let (label, hint, trailing) = match item {
+            Item::Action { label, hint, side, enabled, .. } => (label, hint, if *enabled && side.is_some() { 22. + gap } else { 0. }),
+            Item::Sub { label, hint, .. } => (label, hint, 12. + gap),
+            Item::Pair { left, right } => {
+                let half_label = measure(&left.label, label_px).max(measure(&right.label, label_px));
+                width = width.max(2. * (base + half_label));
+                continue;
+            }
+            Item::Separator => continue,
+        };
+        let shortcut = hint.as_ref().map_or(0., |s| gap + measure(s, rem * 0.75));
+        width = width.max(base + measure(label, label_px) + shortcut + trailing);
+    }
+    // Long filenames in extension commands can still use ellipsis. Layout also clamps to the monitor's work area.
+    width.ceil().min(440.)
+}
 /// The quick bar's height: lower with compact menus.
 fn quick_h() -> f32 {
     if crate::settings::compact_menus() { 37. } else { 45. }
@@ -383,6 +411,7 @@ fn show_ex(
         rows.append(&mut menu.items);
         menu.items = rows;
     }
+    let min_w = if path_context { min_w.max(context_width(&menu.items, liquid, window)) } else { min_w };
     let view = cx.new(|cx| MenuView {
         quick: menu.quick,
         root: Rc::new(menu.items),
