@@ -46,6 +46,7 @@ Name: "pathfolders"; Description: "Открывать папки в Path"; Group
 Name: "pathdialogs"; Description: "Использовать Path в системных окнах открытия и сохранения"; GroupDescription: "Интеграция с Windows"; Flags: checkedonce
 
 [Files]
+Source: "{#PreviewRoot}\current\installed.path"; DestDir: "{app}\current"; Flags: ignoreversion
 Source: "{#PreviewRoot}\current\Path.exe"; DestDir: "{app}\current"; Flags: ignoreversion
 Source: "{#PreviewRoot}\current\directlook.exe"; DestDir: "{app}\current"; Flags: ignoreversion
 Source: "{#PreviewRoot}\current\path_dialog.dll"; DestDir: "{app}\current"; Flags: ignoreversion
@@ -62,6 +63,7 @@ Type: files; Name: "{autoprograms}\native.\Path Rebuilt Preview.lnk"
 Name: "{autoprograms}\native.\Path"; Filename: "{app}\current\Path.exe"; AppUserModelID: "native.Path.Rebuilt.Preview"; IconFilename: "{app}\current\Path.exe"
 
 [Run]
+Filename: "{app}\current\Path.exe"; Parameters: "--native-register-preview"; Flags: runhidden waituntilterminated
 Filename: "{app}\current\Path.exe"; Parameters: "--register-path-folders"; Flags: runhidden waituntilterminated; Tasks: pathfolders
 Filename: "{app}\current\Path.exe"; Parameters: "--register-path-dialogs"; Flags: runhidden waituntilterminated; Tasks: pathdialogs
 Filename: "{app}\current\Path.exe"; Description: "Открыть Path"; Flags: postinstall nowait skipifsilent

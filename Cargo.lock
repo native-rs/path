@@ -5957,6 +5957,7 @@ name = "path-app"
 version = "0.3.52"
 dependencies = [
  "embed-resource",
+ "native-contracts",
  "rf-app",
 ]
 
@@ -5967,6 +5968,7 @@ dependencies = [
  "async-channel",
  "native-contracts",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

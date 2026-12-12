@@ -52,6 +52,7 @@ Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination (Join-Path $stag
 Copy-Item -LiteralPath (Join-Path $root 'crates/rf-app/assets/gravity/LICENSE') -Destination (Join-Path $stage 'licenses/LICENSE-gravity.txt')
 Copy-Item -LiteralPath (Join-Path $root 'crates/rf-app/assets/path.ico') -Destination (Join-Path $stage 'assets/path.ico')
 Copy-Item -LiteralPath $settings -Destination (Join-Path $stage 'data/settings.toml')
+Set-Content -LiteralPath (Join-Path $stage 'current/installed.path') -Value 'native.Path.Preview' -NoNewline -Encoding ascii
 New-Item -ItemType File -Path (Join-Path $stage '.portable') | Out-Null
 
 $art = Join-Path $root 'installer/art'

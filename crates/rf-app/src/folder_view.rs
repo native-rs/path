@@ -3556,12 +3556,11 @@ impl FolderView {
         }
     }
 
-    /// "Make this the default for all folders": the folder's view, sort and grouping become the
     pub(crate) fn can_make_layout_default(&self, cx: &App) -> bool {
         !cx.global::<crate::settings::Settings>().sync_layout && matches!(self.location(), Location::Path(_) | Location::Shell { .. })
     }
 
-    /// Settings defaults (folders with their own remembered layout keep it).
+    /// Save this view, sort and grouping as the default for folders without a remembered layout.
     pub fn make_layout_default(&mut self, cx: &mut Context<Self>) {
         use crate::settings::DefaultView;
         let l = self.layout_now();

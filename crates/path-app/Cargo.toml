@@ -11,6 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 rf-app = { path = "../rf-app" }
+native-contracts = { path = "../../vendor/native-sdk/crates/native-contracts" }
 
 [target.'cfg(windows)'.build-dependencies]
 embed-resource = "3"
