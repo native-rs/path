@@ -88,14 +88,14 @@ jobs:
           $dir = "$env:RUNNER_TEMP\Path Setup Check"
           $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\native.Path.Rebuilt.Preview_is1'
           $link = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\native.\Path.lnk"
-          Invoke-Wait $setup '/silent', "/DIR=$dir"
+          Invoke-Wait $setup '/silent', "`"/DIR=$dir`""
           foreach ($name in 'current\Path.exe', 'current\directlook.exe', 'current\path_dialog.dll', 'current\dialog-x86\path_dialog.dll', 'current\installed.path', '.portable', 'data\settings.toml', 'Uninstall.exe') {
             if (!(Test-Path -LiteralPath "$dir\$name")) { throw "Missing $name" }
           }
           if ((Get-ItemProperty $key).DisplayVersion -ne (Get-Content installer/preview-version.txt -Raw).Trim()) { throw 'Path is not registered' }
           if (!(Test-Path -LiteralPath $link)) { throw 'No Start menu link' }
           Add-Content "$dir\data\settings.toml" '# mine'
-          Invoke-Wait $setup '/silent', "/DIR=$dir"
+          Invoke-Wait $setup '/silent', "`"/DIR=$dir`""
           if ((Get-Content "$dir\data\settings.toml")[-1] -ne '# mine') { throw 'The update replaced the settings' }
           Invoke-Wait "$dir\Uninstall.exe" '/silent'
           for ($i = 0; $i -lt 50 -and (Test-Path "$dir\Uninstall.exe"); $i++) { Start-Sleep -Milliseconds 200 }
