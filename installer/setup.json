@@ -1,0 +1,18 @@
+{
+  "id": "native.path",
+  "name": "Path",
+  "version": "0.0.0",
+  "summary": "Файловый менеджер",
+  "exe": "current\\Path.exe",
+  "dir": "native Path Rebuilt Preview",
+  "arp": "native.Path.Rebuilt.Preview_is1",
+  "display": "Path",
+  "aumid": "native.Path.Rebuilt.Preview",
+  "register": ["--native-register-preview"],
+  "keep": ["data\\settings.toml"],
+  "obsolete": ["unins000.exe", "unins000.dat", "unins000.msg"],
+  "commands": [
+    { "run": ["--register-path-folders"], "undo": ["--restore-explorer-folders"], "first": true, "optional": true },
+    { "run": ["--register-path-dialogs"], "undo": ["--restore-windows-dialogs"], "first": true, "optional": true }
+  ]
+}
