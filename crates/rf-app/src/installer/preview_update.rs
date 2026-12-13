@@ -42,7 +42,7 @@ fn verified_file(path: &Path, package: &Package) -> io::Result<File> {
     Ok(file)
 }
 
-/// A portable build can share the on-disk layout. Match the executable with Inno's installation record.
+/// A portable build can share the on-disk layout. Match the executable with the installation record of the setup.
 pub(super) fn root() -> Option<&'static Path> {
     static ROOT: OnceLock<Option<PathBuf>> = OnceLock::new();
     ROOT.get_or_init(|| {

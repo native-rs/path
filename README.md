@@ -33,7 +33,7 @@
 
 ## Локальная сборка Preview
 
-Для сборки нужны Rust 1.100.1, MSVC, Windows SDK для x64 и x86 с компилятором шейдеров `fxc.exe` и Inno Setup 6. Выполни команды из папки репозитория.
+Для сборки нужны Rust 1.100.1, MSVC, Windows SDK для x64 и x86 с компилятором шейдеров `fxc.exe` и `native-setup` из [SDK](https://github.com/native-rs/sdk) (`cargo install --git https://github.com/native-rs/sdk native-setup`). Выполни команды из папки репозитория.
 
 ```powershell
 rustup target add x86_64-pc-windows-msvc i686-pc-windows-msvc
@@ -43,7 +43,7 @@ cargo build --locked --profile fast --target i686-pc-windows-msvc -p rf-dialog -
 .\tools\package-preview.ps1 -BuildDirectory .\target\x86_64-pc-windows-msvc\fast -X86BuildDirectory .\target\i686-pc-windows-msvc\fast
 ```
 
-В папке `dist` появятся `Path-Rebuilt-Preview-Setup-<версия>.exe` и файл контрольной суммы `.exe.sha256`. Для переносной копии Inno Setup укажи сборщику путь к компилятору через `-InnoSetup`.
+В папке `dist` появятся `Path-Rebuilt-Preview-Setup-<версия>.exe` и файл контрольной суммы `.exe.sha256`. Если `native-setup` нет в `PATH`, укажи сборщику путь к нему через `-NativeSetup`.
 
 ## Возможности Preview
 

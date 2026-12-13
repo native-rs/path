@@ -11,6 +11,9 @@ on:
 permissions:
   contents: read
 
+env:
+  NATIVE_SETUP_REV: 83a71923accbf60512e0b541fad021c8291af7d8
+
 jobs:
   update-tests:
     runs-on: ubuntu-latest
@@ -56,17 +59,48 @@ jobs:
         run: cargo build --locked --profile fast --target x86_64-pc-windows-msvc -p rf-dialog --lib
       - name: Build x86 dialog library
         run: cargo build --locked --profile fast --target i686-pc-windows-msvc -p rf-dialog --lib
+      - name: Get the native. installer
+        id: setup-tool
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/native-setup.exe
+          key: native-setup-${{ env.NATIVE_SETUP_REV }}
+      - if: steps.setup-tool.outputs.cache-hit != 'true'
+        run: cargo install --git https://github.com/native-rs/sdk --rev $env:NATIVE_SETUP_REV native-setup --locked
       - name: Package Path
         shell: pwsh
         run: |
           $version = (Get-Content installer/preview-version.txt -Raw).Trim()
           if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$version") { throw 'Incorrect release tag.' }
-          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'
-          if (!(Test-Path -LiteralPath $iscc)) {
-            choco install innosetup -y --no-progress
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./tools/package-preview.ps1 -BuildDirectory target/x86_64-pc-windows-msvc/fast -X86BuildDirectory target/i686-pc-windows-msvc/fast
+      - name: Install, update and remove Path
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Invoke-Wait([string]$File, [string[]]$Arguments) {
+            $p = Start-Process $File -ArgumentList $Arguments -PassThru
+            $null = $p.Handle
+            if (!$p.WaitForExit(180000)) { $p.Kill(); throw "$File did not finish" }
+            if ($p.ExitCode) { throw "$File exited with $($p.ExitCode)" }
           }
-          ./tools/package-preview.ps1 -BuildDirectory target/x86_64-pc-windows-msvc/fast -X86BuildDirectory target/i686-pc-windows-msvc/fast -InnoSetup $iscc
+          $setup = (Get-Item dist/Path-Rebuilt-Preview-Setup-*.exe).FullName
+          # A first install on the runner: Path also takes over folders and dialogs, and gives them back on removal.
+          $dir = "$env:RUNNER_TEMP\Path Setup Check"
+          $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\native.Path.Rebuilt.Preview_is1'
+          $link = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\native.\Path.lnk"
+          Invoke-Wait $setup '/silent', "/DIR=$dir"
+          foreach ($name in 'current\Path.exe', 'current\directlook.exe', 'current\path_dialog.dll', 'current\dialog-x86\path_dialog.dll', 'current\installed.path', '.portable', 'data\settings.toml', 'Uninstall.exe') {
+            if (!(Test-Path -LiteralPath "$dir\$name")) { throw "Missing $name" }
+          }
+          if ((Get-ItemProperty $key).DisplayVersion -ne (Get-Content installer/preview-version.txt -Raw).Trim()) { throw 'Path is not registered' }
+          if (!(Test-Path -LiteralPath $link)) { throw 'No Start menu link' }
+          Add-Content "$dir\data\settings.toml" '# mine'
+          Invoke-Wait $setup '/silent', "/DIR=$dir"
+          if ((Get-Content "$dir\data\settings.toml")[-1] -ne '# mine') { throw 'The update replaced the settings' }
+          Invoke-Wait "$dir\Uninstall.exe" '/silent'
+          for ($i = 0; $i -lt 50 -and (Test-Path "$dir\Uninstall.exe"); $i++) { Start-Sleep -Milliseconds 200 }
+          if ((Test-Path "$dir\current") -or (Test-Path $key) -or (Test-Path -LiteralPath $link)) { throw 'Path was not removed' }
+          if (!(Test-Path "$dir\data\settings.toml")) { throw 'The settings of the user were deleted' }
       - uses: actions/upload-artifact@v4
         with:
           name: path-windows-x64
