@@ -23,44 +23,12 @@ pub fn parse_args(args: &[&str]) -> Msg {
     }
 }
 
-fn tray_labels() -> rf_win::tray::Labels {
-    rf_win::tray::Labels {
-        tooltip: "DirectLook".into(),
-        open: crate::t!("DirectLook ayarları").into(),
-        new_window: String::new(),
-        settings: String::new(),
-        quit: crate::t!("Çıkış").into(),
-    }
-}
-
 /// An arrow key: tells rustyfiles to move its selection by one (see `ToApp::Step`). Nothing happens when rustyfiles is not running
 /// or the preview was not opened from it: it then has no list to step through.
 pub(crate) fn step(forward: bool) {
     std::thread::spawn(move || {
         let _ = rf_win::single_instance::send_to(&rf_win::single_instance::instance_name(), &ToApp::Step(forward).encode());
     });
-}
-
-/// Ayarlar sayfasını rustyfiles'ta açar (çalışmıyorsa başlatır).
-fn open_settings() {
-    std::thread::spawn(|| {
-        if rf_win::single_instance::send_to(&rf_win::single_instance::instance_name(), &ToApp::OpenSettings.encode()) {
-            return;
-        }
-        if let Ok(me) = std::env::current_exe() {
-            let path = rf_win::package::file_manager_beside(&me);
-            if let Err(e) = std::process::Command::new(path).arg("--settings=directlook").spawn() {
-                log::warn!("DirectLook: could not open Path settings: {e}");
-            }
-        }
-    });
-}
-
-/// DirectLook's own icon: when its setting is on and rustyfiles has none (rustyfiles running in
-/// the background has one, with the settings in its menu): one icon, not two. `app_has_icon`: rustyfiles' icon is there now (its
-/// sign, `background::tray_sign`); the setting alone left no icon at all once rustyfiles had quit with background mode on.
-fn tray_wanted(own_setting: bool, app_has_icon: bool) -> bool {
-    own_setting && !app_has_icon
 }
 
 /// The word that the icon is to be looked at again reaches the app through this (the wait below runs on a thread of its own).
@@ -97,34 +65,7 @@ pub(super) fn png_save_finished(cx: &mut App) {
 }
 
 fn quit(cx: &mut App) {
-    rf_win::tray::hide();
     cx.quit();
-}
-
-fn sync_tray(cx: &App) {
-    let sign = crate::background::tray_sign();
-    let app_has_icon = rf_win::single_instance::is_announced(&sign);
-    if tray_wanted(cx.global::<LookSettings>().look_tray_icon, app_has_icon) {
-        rf_win::tray::show(tray_labels());
-    } else {
-        rf_win::tray::hide();
-    }
-    if app_has_icon {
-        // one thread sleeps until rustyfiles' icon is gone (it quit, crashed, or background mode was turned off), then ours is
-        // looked at again; no polling
-        static WAITING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        if !WAITING.swap(true, std::sync::atomic::Ordering::AcqRel) {
-            std::thread::spawn(move || {
-                rf_win::single_instance::wait_until_gone(&sign);
-                // (never a tight loop, whatever the other side does)
-                std::thread::sleep(std::time::Duration::from_millis(300));
-                WAITING.store(false, std::sync::atomic::Ordering::Release);
-                if let Some(tx) = AGAIN.get() {
-                    let _ = tx.unbounded_send(Msg::TrayAgain);
-                }
-            });
-        }
-    }
 }
 
 fn handle(msg: Msg, cx: &mut App) {
@@ -158,7 +99,6 @@ fn handle(msg: Msg, cx: &mut App) {
             if explorer_theme_changed {
                 cx.refresh_windows();
             }
-            sync_tray(cx);
         }
         Msg::Quit => {
             // A standalone rustyfiles picker can send Quit as it hands back the save path.
@@ -169,7 +109,7 @@ fn handle(msg: Msg, cx: &mut App) {
             }
         }
         Msg::Wake => {}
-        Msg::TrayAgain => sync_tray(cx),
+        Msg::TrayAgain => {}
     }
 }
 
@@ -204,11 +144,6 @@ pub fn main() {
             }
         });
     }
-    let (tray_tx, mut tray_rx) = futures::channel::mpsc::unbounded::<rf_win::tray::TrayEvent>();
-    rf_win::tray::set_handler(move |e| {
-        let _ = tray_tx.unbounded_send(e);
-    });
-
     // (DirectLook opens on the card: the fast start is for the file manager's own window only, see `fast_start::before_app`)
     crate::fast_start::before_app(false);
     gpui_kit::application().with_assets(crate::path_assets::PathAssets).run(move |cx| {
@@ -221,7 +156,6 @@ pub fn main() {
         }
         crate::settings::apply_component_theme(cx);
         cx.set_global(LookSettings::load());
-        sync_tray(cx);
         // önizleme penceresi kapanınca DirectLook çalışmayı sürdürür (arka planda bekler)
         cx.set_quit_mode(gpui_kit::QuitMode::Explicit);
         cx.on_window_closed(|cx, _| {
@@ -248,7 +182,6 @@ pub fn main() {
         super::system::sync(cx);
         cx.observe_global::<LookSettings>(|cx| {
             super::system::sync(cx);
-            sync_tray(cx);
         })
         .detach();
         handle(first.clone(), cx);
@@ -256,16 +189,6 @@ pub fn main() {
             use futures::StreamExt;
             while let Some(m) = rx.next().await {
                 cx.update(|cx| handle(m, cx));
-            }
-        })
-        .detach();
-        cx.spawn(async move |cx| {
-            use futures::StreamExt;
-            while let Some(e) = tray_rx.next().await {
-                match e {
-                    rf_win::tray::TrayEvent::Quit => cx.update(|cx| handle(Msg::Quit, cx)),
-                    _ => open_settings(),
-                }
             }
         })
         .detach();
@@ -288,14 +211,6 @@ mod tests {
         assert!(!saves.finish());
         assert!(saves.finish());
         assert!(saves.request_quit());
-    }
-
-    #[test]
-    fn one_icon_in_the_notification_area_and_never_none() {
-        use super::tray_wanted;
-        assert!(tray_wanted(true, false), "rustyfiles has no icon (it quit, or background mode is off): ours is there");
-        assert!(!tray_wanted(true, true), "rustyfiles' icon is there: not two");
-        assert!(!tray_wanted(false, false) && !tray_wanted(false, true), "turned off in DirectLook's settings");
     }
 
     #[test]

@@ -5186,10 +5186,10 @@
   "en": "Keep running in the background when the window is closed"
  },
  {
-  "id": "80844c0a",
-  "key": "Bildirim alanında bir simge kalır; yeni pencere anında açılır",
-  "tr": "Bildirim alanında bir simge kalır; yeni pencere anında açılır",
-  "en": "An icon stays in the notification area; new windows open instantly"
+  "id": "b518b1fc",
+  "key": "Yeni pencere anında açılır",
+  "tr": "Yeni pencere anında açılır",
+  "en": "New windows open instantly"
  },
  {
   "id": "f403b061",
@@ -5847,10 +5847,10 @@
   "en": "Preview with Space. Runs as a separate program: it doesn't slow rustyfiles down, and if one closes the other is unaffected."
  },
  {
-  "id": "8a926ab5",
-  "key": "DirectLook arka planda çalışır ve Windows başladığında açılır (bildirim alanında simge); rustyfiles kapalıyken de",
-  "tr": "DirectLook arka planda çalışır ve Windows başladığında açılır (bildirim alanında simge); rustyfiles kapalıyken de",
-  "en": "DirectLook keeps running in the background and opens when Windows starts (icon in the notification area), even while rustyfiles is closed"
+  "id": "a2c3d08b",
+  "key": "DirectLook arka planda çalışır ve Windows başladığında açılır; rustyfiles kapalıyken de. rustyfiles'tan Çıkış onu da kapatır",
+  "tr": "DirectLook arka planda çalışır ve Windows başladığında açılır; rustyfiles kapalıyken de. rustyfiles'tan Çıkış onu da kapatır",
+  "en": "DirectLook keeps running in the background and opens when Windows starts, even while rustyfiles is closed. Exit in rustyfiles ends it too"
  },
  {
   "id": "9605c848",
