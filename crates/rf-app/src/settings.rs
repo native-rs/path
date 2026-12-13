@@ -2554,7 +2554,6 @@ impl Settings {
         rf_win::drives::set_hidden(rf_win::drives::mask_of_letters(&self.hidden_drives));
         // (a text that is no colour is no colour: Windows' accent)
         rf_win::accent::set_override(rf_win::accent::parse_hex(&self.accent_color));
-        crate::background::sync_tray(self.run_in_background);
         crate::background::sync_explorer_catch(self.catch_explorer_windows);
         crate::themes::set(&self.theme_folder);
         rf_win::thumb_disk::configure(

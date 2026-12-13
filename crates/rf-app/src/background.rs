@@ -1,4 +1,4 @@
-//! Running in the background (tray icon after the last window closes) and notifications for
+//! Running in the background (no icon in the notification area: the process stays after the last window closes) and notifications for
 //! long operations — Files' "leave app running in the background" and its toasts.
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -9,9 +9,8 @@ use gpui_kit::*;
 use crate::status_center::{OpPhase, Ops};
 use crate::t;
 
-/// Set while "Quit" from the tray closes the windows (so closing them really exits).
+/// Set while "Quit" closes the windows (so closing them really exits).
 static QUITTING: AtomicBool = AtomicBool::new(false);
-static TRAY_ON: AtomicBool = AtomicBool::new(false);
 
 /// Operations shorter than this never notify.
 const NOTIFY_AFTER: Duration = Duration::from_secs(10);
@@ -24,16 +23,6 @@ pub const START_ARG: &str = "--background";
 
 pub fn quitting() -> bool {
     QUITTING.load(Ordering::Relaxed)
-}
-
-fn labels() -> rf_win::tray::Labels {
-    rf_win::tray::Labels {
-        tooltip: "Path".into(),
-        open: t!("rustyfiles'ı aç").into(),
-        new_window: t!("Yeni pencere").into(),
-        settings: t!("Ayarlar").into(),
-        quit: t!("Çıkış").into(),
-    }
 }
 
 /// Bu süreç DirectLook: rustyfiles'ın bildirim alanı simgesi gösterilmez (DirectLook'un kendisi var).
@@ -62,76 +51,6 @@ pub fn sync_explorer_catch(on: bool) {
             }
         }
     });
-}
-
-/// Settings changed: the tray icon is there exactly while background mode is on.
-pub fn sync_tray(on: bool) {
-    if side_process() {
-        return;
-    }
-    if TRAY_ON.swap(on, Ordering::Relaxed) == on {
-        return;
-    }
-    if on {
-        rf_win::tray::show(labels());
-    } else {
-        rf_win::tray::hide();
-    }
-    // One icon in the notification area: while ours is there DirectLook leaves its own out. That ours IS there it sees from this
-    // sign, not from the setting alone: with background mode on and rustyfiles quit (or never started) there was no icon at all,
-    // DirectLook's settings and its Quit out of reach. The sign goes with this process however it ends.
-    thread_local! {
-        static HERE: std::cell::RefCell<Option<rf_win::single_instance::Presence>> = const { std::cell::RefCell::new(None) };
-    }
-    HERE.with(|h| *h.borrow_mut() = on.then(|| rf_win::single_instance::announce(&tray_sign())).flatten());
-    if on {
-        // (a DirectLook that runs already shows its own: it looks again. Taking ours away needs no word, it waits on the sign.)
-        std::thread::spawn(|| {
-            let _ = rf_win::single_instance::send_to(&crate::look::ipc::app_name(), &crate::look::ipc::Msg::Reload.encode());
-        });
-    }
-}
-
-/// The name of the sign "rustyfiles has its icon in the notification area" (see [`sync_tray`]).
-pub fn tray_sign() -> String {
-    format!("{}-tray", rf_win::single_instance::instance_name())
-}
-
-/// Routes tray clicks to the app (call once at startup).
-pub fn init(cx: &mut App) {
-    let (tx, mut rx) = futures::channel::mpsc::unbounded::<rf_win::tray::TrayEvent>();
-    rf_win::tray::set_handler(move |e| {
-        let _ = tx.unbounded_send(e);
-    });
-    cx.spawn(async move |cx| {
-        use futures::StreamExt;
-        while let Some(e) = rx.next().await {
-            cx.update(|cx| on_tray(e, cx));
-        }
-    })
-    .detach();
-}
-
-fn on_tray(e: rf_win::tray::TrayEvent, cx: &mut App) {
-    use rf_win::tray::TrayEvent;
-    match e {
-        TrayEvent::Open => {
-            // bring an open main window forward (not whichever window comes first: that can be a pop-up), or open one (restoring
-            // the last session)
-            let first = crate::workspace::main_windows(cx).into_iter().next();
-            match first {
-                Some(w) => {
-                    let _ = w.update(cx, |_, window, _| window.activate_window());
-                }
-                None => crate::open_main_window(None, None, None, cx),
-            }
-        }
-        TrayEvent::NewWindow => crate::open_main_window(Some(rf_core::Location::Home), None, None, cx),
-        TrayEvent::Settings => {
-            crate::workspace::show_settings(cx);
-        }
-        TrayEvent::Quit => quit_all(cx),
-    }
 }
 
 /// "Çıkış" (the tray icon's, the toolbar's "..." menu's and the dock's, issue 410): the sessions are saved and every window closes, so

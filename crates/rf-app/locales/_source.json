@@ -5186,10 +5186,10 @@
   "en": "Keep running in the background when the window is closed"
  },
  {
-  "id": "80844c0a",
-  "key": "Bildirim alanında bir simge kalır; yeni pencere anında açılır",
-  "tr": "Bildirim alanında bir simge kalır; yeni pencere anında açılır",
-  "en": "An icon stays in the notification area; new windows open instantly"
+  "id": "b518b1fc",
+  "key": "Yeni pencere anında açılır",
+  "tr": "Yeni pencere anında açılır",
+  "en": "New windows open instantly"
  },
  {
   "id": "f403b061",

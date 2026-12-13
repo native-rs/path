@@ -1368,7 +1368,6 @@ pub fn main() {
         // The last window closing ends the app (GPUI does not on its own: the process would
         // linger invisibly and swallow every later launch through the single-instance pipe).
         // With "run in the background" on, the app stays in the notification area instead.
-        background::init(cx);
         quick_search::init(cx);
         // the folder organizer's watchers (only if a rule runs by itself); not in helper processes
         if primary_instance {
