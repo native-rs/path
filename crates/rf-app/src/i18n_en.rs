@@ -1506,7 +1506,7 @@ pub const EN: &[(&str, &str)] = &[
     ("DirectLook ayarları", "DirectLook settings"),
     ("DirectLook'u kullan", "Use DirectLook"),
     ("Boşluk ile önizleme. Ayrı bir program olarak çalışır: rustyfiles'ı yavaşlatmaz, biri kapanınca öteki etkilenmez.", "Preview with Space. Runs as a separate program: it doesn't slow rustyfiles down, and if one closes the other is unaffected."),
-    ("DirectLook arka planda çalışır ve Windows başladığında açılır (bildirim alanında simge); rustyfiles kapalıyken de", "DirectLook keeps running in the background and opens when Windows starts (icon in the notification area), even while rustyfiles is closed"),
+    ("DirectLook arka planda çalışır ve Windows başladığında açılır; rustyfiles kapalıyken de. rustyfiles'tan Çıkış onu da kapatır", "DirectLook keeps running in the background and opens when Windows starts, even while rustyfiles is closed. Exit in rustyfiles ends it too"),
     ("directlook.toml: look_ext_blocklist (ör. \".insv;.iso\")", "directlook.toml: look_ext_blocklist (e.g. \".insv;.iso\")"),
     ("DirectLook", "DirectLook"),
     ("Resimleri DirectLook'ta aç", "Open pictures in DirectLook"),
