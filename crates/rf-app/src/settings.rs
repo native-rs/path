@@ -2992,7 +2992,11 @@ fn config_dir_override() -> Option<std::path::PathBuf> {
 /// Moves a legacy `rustyfiles` data folder to `Path` once when the new folder does not exist yet.
 /// When both folders already exist, keeps any existing files in `target` untouched and fills in
 /// missing top-level entries from `legacy` if `target` has no `settings.toml` yet.
-fn move_missing_entries(src: &std::path::Path, dst: &std::path::Path, skip_settings: bool) -> bool {
+fn is_real_dir(path: &std::path::Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_dir())
+}
+
+fn move_missing_entries(src: &std::path::Path, dst: &std::path::Path, skip_settings: bool, merge_icon_themes: bool) -> bool {
     let mut all_moved = true;
     if let Ok(entries) = std::fs::read_dir(src) {
         for entry in entries.flatten() {
@@ -3007,8 +3011,8 @@ fn move_missing_entries(src: &std::path::Path, dst: &std::path::Path, skip_setti
                     log::warn!("settings: could not move {} to {}: {e}", src_path.display(), dst_path.display());
                     all_moved = false;
                 }
-            } else if src_path.is_dir() && dst_path.is_dir() {
-                if move_missing_entries(&src_path, &dst_path, false) {
+            } else if merge_icon_themes && name == "icon-themes" && is_real_dir(&src_path) && is_real_dir(&dst_path) {
+                if move_missing_entries(&src_path, &dst_path, false, false) {
                     let _ = std::fs::remove_dir(&src_path);
                 } else {
                     all_moved = false;
@@ -3034,7 +3038,7 @@ fn migrate_dir_if_needed(legacy: std::path::PathBuf, target: std::path::PathBuf)
         };
     }
     if !target.join("settings.toml").exists() && legacy.join("settings.toml").exists() {
-        let all_siblings_moved = move_missing_entries(&legacy, &target, true);
+        let all_siblings_moved = move_missing_entries(&legacy, &target, true, true);
         let legacy_settings = legacy.join("settings.toml");
         let target_settings = target.join("settings.toml");
         if all_siblings_moved {
@@ -3052,7 +3056,7 @@ fn migrate_dir_if_needed(legacy: std::path::PathBuf, target: std::path::PathBuf)
         }
     } else if legacy.join("settings.toml").exists() {
         // Retry any siblings left behind by an earlier partial migration where settings.toml was copied.
-        let all_siblings_moved = move_missing_entries(&legacy, &target, true);
+        let all_siblings_moved = move_missing_entries(&legacy, &target, true, true);
         if all_siblings_moved {
             let _ = std::fs::remove_file(legacy.join("settings.toml"));
             let _ = std::fs::remove_dir(&legacy);
