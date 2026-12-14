@@ -113,6 +113,8 @@ struct ListState {
     cursor: usize,
     /// Items in one line: 1 for rows, the number of columns for tiles.
     columns: usize,
+    /// Whether the list was last drawn as tiles.
+    tiles: bool,
     /// The room the list got, known after the first paint.
     room: gpui::Size<Pixels>,
     /// Where a Shift selection started.
@@ -234,6 +236,7 @@ impl RenderOnce for List {
             focused: false,
             cursor: 0,
             columns: 1,
+            tiles: false,
             room: gpui::Size::default(),
             anchor: 0,
             menu: None,
@@ -261,20 +264,6 @@ impl RenderOnce for List {
         } else {
             1
         };
-        let relaid = state.read(cx).columns != columns;
-        if relaid {
-            // The line of the active item differs between the two layouts. A list that is
-            // not in use keeps the place the pointer scrolled it to.
-            let follow = focus.is_focused(window);
-            state.update(cx, |s, _| {
-                s.columns = columns;
-                if follow {
-                    s.scroll
-                        .scroll_to_item(cursor / columns, ScrollStrategy::Nearest);
-                }
-            });
-        }
-        let ring = focus.is_focused(window) && window.last_input_was_keyboard();
         // A row whose button has the focus is the active row: the page keys start from it.
         let held = state
             .read(cx)
@@ -284,6 +273,24 @@ impl RenderOnce for List {
             .map(|(key, _)| key / 8)
             .filter(|row| *row < len);
         let cursor = held.unwrap_or(cursor);
+        let relaid = {
+            let s = state.read(cx);
+            s.columns != columns || s.tiles != tiles
+        };
+        if relaid {
+            // The line of the active item differs between the two layouts. A list that is
+            // not in use keeps the place the pointer scrolled it to.
+            let follow = focus.is_focused(window) || held.is_some();
+            state.update(cx, |s, _| {
+                s.columns = columns;
+                s.tiles = tiles;
+                if follow {
+                    s.scroll
+                        .scroll_to_item(cursor / columns, ScrollStrategy::Nearest);
+                }
+            });
+        }
+        let ring = focus.is_focused(window) && window.last_input_was_keyboard();
         let entered = focus.is_focused(window);
         state.update(cx, |s, _| {
             s.cursor = cursor;
