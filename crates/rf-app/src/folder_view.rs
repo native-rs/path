@@ -1454,6 +1454,36 @@ impl FolderView {
         self.history.current()
     }
 
+    /// Tab on the settings page: the keyboard goes to the page's next control (the first one when it was on none), or back to the
+    /// one before. False when Tab is not the page's: another location, or the walk went past the page's last control (the next
+    /// pane's turn) or stands before its first one.
+    fn settings_tab(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !matches!(self.location(), Location::Settings) {
+            return false;
+        }
+        let on_page = |this: &Self, window: &Window, cx: &App| this.focus.contains_focused(window, cx) && !this.focus.is_focused(window);
+        let entering = self.focus.is_focused(window);
+        if entering && !forward {
+            return false;
+        }
+        // (entering, the window's stops before the page, the command bar's, are passed over; from a control it is one step)
+        for _ in 0..if entering { 512 } else { 1 } {
+            if forward {
+                window.focus_next(cx);
+            } else {
+                window.focus_prev(cx);
+            }
+            if on_page(self, window, cx) {
+                cx.notify();
+                return true;
+            }
+        }
+        window.focus(&self.focus, cx);
+        cx.notify();
+        // (Shift+Tab on the first control comes back to the page itself; Tab on the last one, or on a page with no control, goes on)
+        !forward
+    }
+
     pub fn title(&self, cx: &App) -> String {
         if let Location::Tag(id) = self.location() {
             if let Some(d) = cx.global::<crate::tags::Tags>().0.def(*id) {
@@ -10180,6 +10210,19 @@ impl Render for FolderView {
             .key_context(FOLDER_CTX)
             .track_focus(&self.focus)
             .size_full()
+            // Tab on the settings page walks its switches, buttons and rows. The page is drawn inside this view, so Tab was this
+            // view's binding for the next pane and went to the address bar before any control saw the key: no control of the page
+            // could be reached from the keyboard. Past the last control Tab goes on to the next pane, as it does from the file list.
+            .on_action(cx.listener(|this, _: &FocusNextPane, window, cx| {
+                if !this.settings_tab(true, window, cx) {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &FocusPrevPane, window, cx| {
+                if !this.settings_tab(false, window, cx) {
+                    cx.propagate();
+                }
+            }))
             .on_action(cx.listener(|this, _: &BackspaceBack, window, cx| {
                 if this.focus.is_focused(window) && this.renaming.is_none()
                     && (!cx.global::<crate::settings::Settings>().backspace_to_parent || !parent_backspace_list(this.location()))
@@ -10264,7 +10307,10 @@ impl Render for FolderView {
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &OpenSelected, window, cx| {
-                if this.renaming.is_some() {
+                // (Enter on a control of the settings page presses it; this binding took the key before the control)
+                if matches!(this.location(), Location::Settings) && !this.focus.is_focused(window) {
+                    cx.propagate();
+                } else if this.renaming.is_some() {
                     this.commit_rename(window, cx)
                 } else {
                     this.open_selected(cx)
