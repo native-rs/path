@@ -1474,6 +1474,9 @@ impl FolderView {
                 window.focus_prev(cx);
             }
             if on_page(self, window, cx) {
+                if let Some(stop) = window.focused(cx) {
+                    crate::path_controls::reveal(stop, &self.settings_scroll);
+                }
                 cx.notify();
                 return true;
             }
