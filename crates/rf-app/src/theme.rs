@@ -214,6 +214,19 @@ impl Palette {
     }
 
     pub fn for_window(window: &Window) -> Self {
+        let p = Self::worn(window, None);
+        // A theme of the user's own may put dark words on light pages in its dark set (or the reverse) and name nothing else. What it
+        // left out then comes from the scheme its pages read as, not from the one it is worn in: the selected tab, the chosen row, the
+        // row under the pointer and the window's buttons were dark on a light page, and could not be read.
+        match scheme_read(p.dark, p.content_bg, p.text) {
+            Some(dark) if crate::settings::theme_override() != crate::settings::ThemePref::Black => Self::worn(window, Some((dark, p.dark))),
+            _ => p,
+        }
+    }
+
+    /// `rebase`: the scheme the built-in colours are taken from, and which of the theme's two sets goes over them (`None`: both are
+    /// the scheme Windows or the user chose).
+    fn worn(window: &Window, rebase: Option<(bool, bool)>) -> Self {
         let mut p = match crate::settings::theme_override() {
             crate::settings::ThemePref::Light => Self::light(),
             crate::settings::ThemePref::Dark => Self::dark(),
@@ -223,6 +236,10 @@ impl Palette {
                 _ => Self::light(),
             },
         };
+        let set_dark = rebase.map_or(p.dark, |(_, set)| set);
+        if let Some((dark, _)) = rebase {
+            p = if dark { Self::dark() } else { Self::light() };
+        }
         let explorer_look = crate::settings::windows_file_explorer_theme();
         // with Explorer's measures, its black text (the classic File Explorer draws names in black, not 1A1A1A)
         if explorer_look && !p.dark && crate::settings::explorer_metrics() {
@@ -241,7 +258,7 @@ impl Palette {
             p.apply_flat_chrome();
         }
         // The selected theme can still override the default colours.
-        crate::themes::apply(&mut p);
+        crate::themes::apply(&mut p, set_dark);
         if crate::settings::theme_override() == crate::settings::ThemePref::Black {
             // (opaque black whatever the material: no glass, no washes)
             return p;
@@ -302,6 +319,18 @@ impl Palette {
     pub fn matte(mut self) -> Self {
         self.window_bg = if self.dark { hex(0x202020) } else { hex(0xF3F3F3) };
         self
+    }
+}
+
+/// The scheme a palette reads as when that is not the one it was built in: light pages under dark words in a dark palette, or dark
+/// pages under light words in a light one. `None` when the two agree, or when the page and the words do not say (both light, both
+/// dark). Pure.
+pub(crate) fn scheme_read(dark: bool, page: Hsla, words: Hsla) -> Option<bool> {
+    let (light_page, dark_words) = (page.l > 0.5, words.l < 0.5);
+    match (dark, light_page, dark_words) {
+        (true, true, true) => Some(false),
+        (false, false, false) => Some(true),
+        _ => None,
     }
 }
 
@@ -581,7 +610,17 @@ pub fn command_bar_h(explorer: bool) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{Palette, apply_explorer_light, glass_bar_wash, glass_washes};
+    use super::{Palette, apply_explorer_light, glass_bar_wash, glass_washes, hex, scheme_read};
+
+    #[test]
+    fn a_palette_reads_as_the_scheme_of_its_pages_and_words() {
+        let (white, black) = (hex(0xFAF7F0), hex(0x1A1A1A));
+        assert_eq!(scheme_read(true, white, black), Some(false), "light pages and dark words in a dark palette");
+        assert_eq!(scheme_read(false, black, white), Some(true), "dark pages and light words in a light palette");
+        assert_eq!(scheme_read(true, black, white), None);
+        assert_eq!(scheme_read(false, white, black), None);
+        assert_eq!(scheme_read(true, white, white), None, "the page alone does not say");
+    }
 
     #[test]
     fn light_explorer_look_keeps_bars_and_tabs_translucent_over_materials() {
