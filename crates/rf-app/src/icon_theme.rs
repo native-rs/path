@@ -88,13 +88,21 @@ pub fn refresh_packs() {
 
 /// Folder names of installed freedesktop packs. A pack is a directory with an `index.theme`.
 pub fn available_packs() -> Vec<String> {
+    let root = themes_dir();
+    let mtime = root
+        .as_deref()
+        .and_then(|p| std::fs::metadata(p).ok())
+        .and_then(|m| m.modified().ok());
     let cache = PACKS_CACHE.get_or_init(|| Mutex::new(None));
     let mut cache = cache.lock().unwrap();
-    if let Some((_, packs)) = cache.as_ref() {
+    if let Some((cached_mtime, packs)) = cache.as_ref()
+        && *cached_mtime == mtime
+        && mtime.is_some()
+    {
         return packs.clone();
     }
-    let packs = available_packs_in(themes_dir());
-    *cache = Some((None, packs.clone()));
+    let packs = available_packs_in(root);
+    *cache = Some((mtime, packs.clone()));
     packs
 }
 
