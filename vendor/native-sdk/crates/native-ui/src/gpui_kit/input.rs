@@ -42,6 +42,8 @@ pub struct InputState {
     marked_range: Option<Range<usize>>,
     last_layout: Option<ShapedLine>,
     last_bounds: Option<Bounds<Pixels>>,
+    /// How far the text is moved left so that the caret stays inside the field.
+    scroll: Pixels,
     is_selecting: bool,
 }
 
@@ -82,6 +84,7 @@ impl InputState {
             marked_range: None,
             last_layout: None,
             last_bounds: None,
+            scroll: px(0.),
             is_selecting: false,
         }
     }
@@ -525,6 +528,7 @@ struct PrepaintState {
     line: Option<ShapedLine>,
     cursor: Option<PaintQuad>,
     selection: Option<PaintQuad>,
+    scroll: Pixels,
 }
 
 impl Element for TextElement {
@@ -615,6 +619,18 @@ impl Element for TextElement {
             .shape_line(display_text, font_size, &runs, None);
 
         let cursor_pos = line.x_for_index(cursor);
+        // A line longer than the field moves so that the caret is always in view.
+        let room = (bounds.size.width - px(2.)).max(px(0.));
+        let mut scroll = self.input.read(cx).scroll;
+        if cursor_pos - scroll > room {
+            scroll = cursor_pos - room;
+        }
+        scroll = scroll
+            .min(cursor_pos)
+            .min((line.width - room).max(px(0.)))
+            .max(px(0.));
+        self.input.update(cx, |input, _| input.scroll = scroll);
+        let bounds = moved(bounds, scroll);
         let (selection, cursor) = if selected_range.is_empty() {
             (
                 None,
@@ -648,6 +664,7 @@ impl Element for TextElement {
             line: Some(line),
             cursor,
             selection,
+            scroll,
         }
     }
 
@@ -673,6 +690,7 @@ impl Element for TextElement {
             window.paint_quad(selection)
         }
         let line = prepaint.line.take().unwrap();
+        let bounds = moved(bounds, prepaint.scroll);
         line.paint(
             bounds.origin,
             window.line_height(),
@@ -694,6 +712,14 @@ impl Element for TextElement {
             input.last_bounds = Some(bounds);
         });
     }
+}
+
+/// The place of the whole line when its start is `scroll` to the left of the field.
+fn moved(bounds: Bounds<Pixels>, scroll: Pixels) -> Bounds<Pixels> {
+    Bounds::new(
+        point(bounds.left() - scroll, bounds.top()),
+        size(bounds.size.width + scroll, bounds.size.height),
+    )
 }
 
 impl Render for InputState {
@@ -726,11 +752,11 @@ impl Render for InputState {
             .overflow_hidden()
             .line_height(px(19.))
             .child(
-                div()
-                    .min_w_0()
-                    .flex_1()
-                    .px_2()
-                    .child(TextElement { input: cx.entity() }),
+                div().min_w_0().flex_1().px_2().child(
+                    div()
+                        .overflow_hidden()
+                        .child(TextElement { input: cx.entity() }),
+                ),
             )
     }
 }

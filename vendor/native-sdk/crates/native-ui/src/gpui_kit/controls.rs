@@ -444,13 +444,24 @@ impl RenderOnce for Slider {
         });
         let (dragging, _) = super::kept(super::sub_id(&self.id, "drag"), window, cx, || false);
         let value = self.value;
-        let width = f32::from(m.slider_width);
         let thumb = f32::from(m.slider_thumb);
-        let travel = width - thumb;
+        // The track gives way in a narrow place, so the thumb travels over the width it got.
+        let travel_in = move |area: gpui::Bounds<gpui::Pixels>| {
+            let width = f32::from(area.size.width);
+            (if width > 0.0 {
+                width
+            } else {
+                f32::from(m.slider_width)
+            } - thumb)
+                .max(1.0)
+        };
+        let travel = travel_in(*bounds.read(cx));
         let mut root = div()
             .id(self.id)
             .relative()
-            .flex_none()
+            .flex_shrink_1()
+            .min_w_0()
+            .max_w_full()
             .w(dip(m.slider_width))
             .h(dip(m.slider_height))
             .rounded(dip(m.control_radius))
@@ -461,7 +472,14 @@ impl RenderOnce for Slider {
                 let bounds = bounds.clone();
                 let (drag, change) = (dragging.clone(), self.on_change.clone());
                 canvas(
-                    move |area, _, cx| bounds.update(cx, |b, _| *b = area),
+                    move |area, _, cx| {
+                        if *bounds.read(cx) != area {
+                            bounds.update(cx, |b, cx| {
+                                *b = area;
+                                cx.notify();
+                            })
+                        }
+                    },
                     move |area, _, window, _| {
                         // A drag follows the pointer anywhere in the window until release.
                         let Some(change) = change else { return };
@@ -469,7 +487,7 @@ impl RenderOnce for Slider {
                         window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                             if phase == gpui::DispatchPhase::Bubble && *moved.read(cx) {
                                 let left = f32::from(area.origin.x) + thumb / 2.0;
-                                let value = (f32::from(event.position.x) - left) / travel;
+                                let value = (f32::from(event.position.x) - left) / travel_in(area);
                                 change(&value.clamp(0.0, 1.0), window, cx);
                             }
                         });
@@ -524,7 +542,7 @@ impl RenderOnce for Slider {
             move |x: gpui::Pixels, cx: &App| {
                 let area = *bounds.read(cx);
                 let left = f32::from(area.origin.x) + thumb / 2.0;
-                ((f32::from(x) - left) / travel).clamp(0.0, 1.0)
+                ((f32::from(x) - left) / travel_in(area)).clamp(0.0, 1.0)
             }
         };
         root = root
