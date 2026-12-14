@@ -48,7 +48,10 @@ fn names_in_session(app: &str, session: u32) -> (String, String) {
     // A separate settings folder (tests, portable copies) is a separate instance group:
     // its second launch must not land in the user's everyday window. A portable copy has its own folder without the variable
     // (discussion 1208: started while the installed rustyfiles ran, it opened in the installed one's window).
-    let dir = std::env::var_os("RUSTYFILES_CONFIG_DIR").or_else(|| crate::portable::data_dir().map(|d| d.into_os_string()));
+    let dir = std::env::var_os("PATH_CONFIG_DIR")
+        .filter(|d| !d.is_empty())
+        .or_else(|| std::env::var_os("RUSTYFILES_CONFIG_DIR").filter(|d| !d.is_empty()))
+        .or_else(|| crate::portable::data_dir().map(|d| d.into_os_string()));
     let suffix = match dir {
         Some(dir) => {
             use std::hash::{Hash, Hasher};
