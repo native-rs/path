@@ -13,6 +13,21 @@ fn sdk_is_built_from_design_v1() {
     assert_eq!(DESIGN_RELEASE, "1.0.0");
 }
 
+/// `tokens/SOURCE` names the Design commit the tokens were copied from.
+#[test]
+fn source_names_the_revision_of_the_tokens() {
+    let source = include_str!("../tokens/SOURCE");
+    let field = |name: &str| {
+        source
+            .lines()
+            .find_map(|line| line.strip_prefix(name)?.strip_prefix(": "))
+            .unwrap_or_else(|| panic!("no {name} in tokens/SOURCE"))
+    };
+    assert_eq!(field("revision"), native_ui::DESIGN_REVISION);
+    assert_eq!(field("release"), DESIGN_RELEASE);
+    assert_eq!(field("commit").len(), 40);
+}
+
 #[test]
 fn default_profile_is_the_plain_theme() {
     for dark in [false, true] {
