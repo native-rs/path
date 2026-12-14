@@ -1,0 +1,531 @@
+//! The list: rows of uniform height, selection, the keyboard, a row's menu and actions.
+
+use super::{
+    Badge, Button, Empty, Handler, IconButton, Menu, MenuItem, NativeTheme, controls::icon_in, dip,
+    fill, gpui_rgb, handler, menu::MenuClose, sub_id,
+};
+use crate::{Control, Icon, Interaction};
+use gpui::{
+    AnyElement, App, ClickEvent, ElementId, FocusHandle, IntoElement, KeyDownEvent, MouseButton,
+    MouseDownEvent, Pixels, Point, RenderOnce, ScrollStrategy, SharedString,
+    UniformListScrollHandle, Window, div, prelude::*, uniform_list,
+};
+use std::rc::Rc;
+
+type Leading = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
+
+#[derive(Clone)]
+struct RowAction {
+    icon: Option<Icon>,
+    label: SharedString,
+    primary: bool,
+}
+
+/// One row: what the program knows about an item, with no drawing.
+#[derive(Clone)]
+pub struct ListRow {
+    title: SharedString,
+    subtitle: Option<SharedString>,
+    icon: Option<Icon>,
+    leading: Option<Leading>,
+    detail: Option<SharedString>,
+    badge: Option<SharedString>,
+    disabled: bool,
+    actions: Vec<RowAction>,
+}
+
+impl ListRow {
+    pub fn new(title: impl Into<SharedString>) -> Self {
+        Self {
+            title: title.into(),
+            subtitle: None,
+            icon: None,
+            leading: None,
+            detail: None,
+            badge: None,
+            disabled: false,
+            actions: Vec::new(),
+        }
+    }
+
+    /// A second line in the muted colour. Rows of the list become two lines tall.
+    pub fn subtitle(mut self, text: impl Into<SharedString>) -> Self {
+        self.subtitle = Some(text.into());
+        self
+    }
+
+    pub fn icon(mut self, icon: Icon) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    /// The program's own picture at the left: a file's Windows icon, a logo, a preview.
+    pub fn leading(mut self, f: impl Fn(&mut Window, &mut App) -> AnyElement + 'static) -> Self {
+        self.leading = Some(Rc::new(f));
+        self
+    }
+
+    /// A secondary column at the right (size, date, version). Hidden in a narrow window.
+    pub fn detail(mut self, text: impl Into<SharedString>) -> Self {
+        self.detail = Some(text.into());
+        self
+    }
+
+    pub fn badge(mut self, text: impl Into<SharedString>) -> Self {
+        self.badge = Some(text.into());
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    /// An icon button at the right of the row. Reported to [`List::on_action`] by its place
+    /// among the row's actions.
+    pub fn action(mut self, icon: Icon, label: impl Into<SharedString>) -> Self {
+        self.actions.push(RowAction {
+            icon: Some(icon),
+            label: label.into(),
+            primary: false,
+        });
+        self
+    }
+
+    /// A button with a label at the right of the row.
+    pub fn button(mut self, label: impl Into<SharedString>, primary: bool) -> Self {
+        self.actions.push(RowAction {
+            icon: None,
+            label: label.into(),
+            primary,
+        });
+        self
+    }
+}
+
+struct ListState {
+    focus: FocusHandle,
+    scroll: UniformListScrollHandle,
+    cursor: usize,
+    /// Where a Shift selection started.
+    anchor: usize,
+    /// The open row menu: the row, and the pointer position unless opened by the keyboard.
+    menu: Option<(usize, Option<Point<Pixels>>)>,
+}
+
+/// A list of rows. It is one Tab stop: ↑ ↓ Home End PageUp PageDown move, Shift extends,
+/// Ctrl+A selects all, Enter opens, Space selects, the Menu key or Shift+F10 opens the row's
+/// menu, Esc clears the selection, a letter jumps to the row that starts with it.
+///
+/// Rows selected in a run form one block. Only the rows on screen are built, so a long list
+/// costs what its visible part costs.
+#[derive(IntoElement)]
+pub struct List {
+    id: ElementId,
+    rows: Vec<ListRow>,
+    selected: Vec<usize>,
+    multiple: bool,
+    empty: Option<SharedString>,
+    on_select: Option<Handler<Vec<usize>>>,
+    on_open: Option<Handler<usize>>,
+    on_action: Option<Handler<(usize, usize)>>,
+    menu: Option<Rc<dyn Fn(usize) -> Vec<MenuItem>>>,
+}
+
+impl List {
+    pub fn new(id: impl Into<ElementId>, rows: Vec<ListRow>) -> Self {
+        Self {
+            id: id.into(),
+            rows,
+            selected: Vec::new(),
+            multiple: false,
+            empty: None,
+            on_select: None,
+            on_open: None,
+            on_action: None,
+            menu: None,
+        }
+    }
+
+    /// The selected rows, as the program holds them.
+    pub fn selected(mut self, rows: impl IntoIterator<Item = usize>) -> Self {
+        self.selected = rows.into_iter().collect();
+        self
+    }
+
+    /// Lets Shift, Ctrl and Ctrl+A select several rows.
+    pub fn multiple(mut self, multiple: bool) -> Self {
+        self.multiple = multiple;
+        self
+    }
+
+    /// The line shown when there are no rows.
+    pub fn empty(mut self, text: impl Into<SharedString>) -> Self {
+        self.empty = Some(text.into());
+        self
+    }
+
+    /// Called with the new selection, in ascending order.
+    pub fn on_select(mut self, f: impl Fn(&Vec<usize>, &mut Window, &mut App) + 'static) -> Self {
+        self.on_select = Some(handler(f));
+        self
+    }
+
+    /// Enter or a double click on a row.
+    pub fn on_open(mut self, f: impl Fn(&usize, &mut Window, &mut App) + 'static) -> Self {
+        self.on_open = Some(handler(f));
+        self
+    }
+
+    /// A row's action was pressed: `(row, action)`.
+    pub fn on_action(
+        mut self,
+        f: impl Fn(&(usize, usize), &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_action = Some(handler(f));
+        self
+    }
+
+    /// The menu of a row: right click, the Menu key or Shift+F10.
+    pub fn menu(mut self, f: impl Fn(usize) -> Vec<MenuItem> + 'static) -> Self {
+        self.menu = Some(Rc::new(f));
+        self
+    }
+}
+
+impl RenderOnce for List {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let t = NativeTheme::get(cx).tokens;
+        let m = t.metrics;
+        let len = self.rows.len();
+        if len == 0 {
+            return div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .children(self.empty.map(Empty::new))
+                .into_any_element();
+        }
+        let state = window.use_keyed_state(sub_id(&self.id, "list"), cx, |_, cx| ListState {
+            focus: cx.focus_handle().tab_stop(true),
+            scroll: UniformListScrollHandle::new(),
+            cursor: 0,
+            anchor: 0,
+            menu: None,
+        });
+        let (focus, scroll, cursor, open_menu) = {
+            let s = state.read(cx);
+            (
+                s.focus.clone(),
+                s.scroll.clone(),
+                s.cursor.min(len - 1),
+                s.menu,
+            )
+        };
+        let ring = focus.is_focused(window) && window.last_input_was_keyboard();
+        let narrow = f32::from(window.viewport_size().width) < f32::from(m.command_labels_below);
+        let two_lines = self.rows.iter().any(|row| row.subtitle.is_some());
+        let height = if two_lines {
+            m.settings_row_min_height
+        } else {
+            m.row_height
+        };
+        let page = ((f32::from(window.viewport_size().height) / f32::from(height)) as usize)
+            .saturating_sub(4)
+            .max(1);
+        let rows = Rc::new(self.rows);
+        let selected = Rc::new(self.selected);
+        let multiple = self.multiple;
+        let menu_for = self.menu.clone();
+
+        // Everything that changes the selection goes through here.
+        let choose = {
+            let (state, rows, selected, on_select) = (
+                state.clone(),
+                rows.clone(),
+                selected.clone(),
+                self.on_select.clone(),
+            );
+            Rc::new(
+                move |row: usize, extend: bool, toggle: bool, window: &mut Window, cx: &mut App| {
+                    let anchor = state.read(cx).anchor.min(rows.len() - 1);
+                    let mut next: Vec<usize> = if extend && multiple {
+                        (anchor.min(row)..=anchor.max(row)).collect()
+                    } else if toggle && multiple {
+                        let mut set = selected.as_ref().clone();
+                        match set.iter().position(|index| *index == row) {
+                            Some(at) => drop(set.remove(at)),
+                            None => set.push(row),
+                        }
+                        set
+                    } else {
+                        vec![row]
+                    };
+                    next.retain(|index| !rows[*index].disabled);
+                    next.sort_unstable();
+                    state.update(cx, |s, cx| {
+                        s.cursor = row;
+                        if !extend {
+                            s.anchor = row;
+                        }
+                        s.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+                        cx.notify();
+                    });
+                    if let Some(on_select) = &on_select {
+                        on_select(&next, window, cx);
+                    }
+                },
+            )
+        };
+
+        let list = {
+            let (state, rows, selected, choose) = (
+                state.clone(),
+                rows.clone(),
+                selected.clone(),
+                choose.clone(),
+            );
+            let (on_open, on_action, has_menu) = (
+                self.on_open.clone(),
+                self.on_action.clone(),
+                menu_for.is_some(),
+            );
+            let focus = focus.clone();
+            uniform_list("rows", len, move |range, window, cx| {
+                range
+                    .map(|index| {
+                        let row = &rows[index];
+                        let is_selected = selected.contains(&index);
+                        let interaction = Interaction {
+                            selected: is_selected,
+                            disabled: row.disabled,
+                            keyboard_focus: ring && cursor == index,
+                            ..Default::default()
+                        };
+                        let paint = t.paint(Control::Row, interaction);
+                        let hover = t.paint(
+                            Control::Row,
+                            Interaction {
+                                hovered: true,
+                                ..interaction
+                            },
+                        );
+                        // A run of selected rows is one block: only its outer corners are round.
+                        let joins_up = is_selected && index > 0 && selected.contains(&(index - 1));
+                        let joins_down = is_selected && selected.contains(&(index + 1));
+                        let radius = dip(m.control_radius);
+                        let leading = match (&row.leading, row.icon) {
+                            (Some(leading), _) => Some(leading(window, cx)),
+                            (None, Some(icon)) => {
+                                Some(icon_in(icon, paint.muted, cx).into_any_element())
+                            }
+                            (None, None) => None,
+                        };
+                        let actions = row.actions.iter().enumerate().map(|(at, action)| {
+                            let on_action = on_action.clone();
+                            let click = move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                                if let Some(on_action) = &on_action {
+                                    on_action(&(index, at), window, cx);
+                                }
+                            };
+                            let id = ElementId::NamedInteger(
+                                "row-action".into(),
+                                (index * 8 + at) as u64,
+                            );
+                            match action.icon {
+                                Some(icon) => IconButton::new(id, icon, action.label.clone())
+                                    .disabled(row.disabled)
+                                    .on_click(click)
+                                    .into_any_element(),
+                                None => {
+                                    let button = Button::new(id, action.label.clone())
+                                        .disabled(row.disabled)
+                                        .on_click(click);
+                                    if action.primary {
+                                        button.primary().into_any_element()
+                                    } else {
+                                        button.into_any_element()
+                                    }
+                                }
+                            }
+                        });
+                        let (choose_click, choose_menu) = (choose.clone(), choose.clone());
+                        let (on_open, focus, focus_menu) =
+                            (on_open.clone(), focus.clone(), focus.clone());
+                        let (state, was_selected) = (state.clone(), is_selected);
+                        let mut element = div()
+                            .id(("row", index))
+                            .h(dip(height))
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .gap(dip(m.gap_md))
+                            .px(dip(m.gap_md))
+                            .bg(fill(paint.fill))
+                            .text_color(gpui_rgb(paint.text))
+                            .when(paint.opacity < 1.0, |s| s.opacity(paint.opacity))
+                            .when(!joins_up, |s| s.rounded_t(radius))
+                            .when(!joins_down, |s| s.rounded_b(radius))
+                            .border(dip(m.focus_width))
+                            .border_color(match paint.focus {
+                                Some(focus) => gpui_rgb(focus),
+                                None => gpui::rgba(0),
+                            })
+                            .children(leading)
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .child(div().truncate().child(row.title.clone()))
+                                    .children(row.subtitle.clone().map(|subtitle| {
+                                        div()
+                                            .truncate()
+                                            .text_size(dip(t.typography.secondary_size))
+                                            .text_color(gpui_rgb(paint.muted))
+                                            .child(subtitle)
+                                    })),
+                            )
+                            .children(row.badge.clone().map(Badge::new))
+                            .children(row.detail.clone().filter(|_| !narrow).map(|detail| {
+                                div()
+                                    .flex_none()
+                                    .text_size(dip(t.typography.secondary_size))
+                                    .text_color(gpui_rgb(paint.muted))
+                                    .child(detail)
+                            }))
+                            .children(actions);
+                        if !row.disabled {
+                            element = element.hover(move |s| s.bg(fill(hover.fill))).on_click(
+                                move |event: &ClickEvent, window, cx| {
+                                    window.focus(&focus, cx);
+                                    let keys = event.modifiers();
+                                    choose_click(index, keys.shift, keys.control, window, cx);
+                                    if event.click_count() == 2
+                                        && let Some(on_open) = &on_open
+                                    {
+                                        on_open(&index, window, cx);
+                                    }
+                                },
+                            );
+                            if has_menu {
+                                element = element.on_mouse_down(
+                                    MouseButton::Right,
+                                    move |event: &MouseDownEvent, window, cx| {
+                                        window.focus(&focus_menu, cx);
+                                        if !was_selected {
+                                            choose_menu(index, false, false, window, cx);
+                                        }
+                                        state.update(cx, |s, cx| {
+                                            s.cursor = index;
+                                            s.menu = Some((index, Some(event.position)));
+                                            cx.notify();
+                                        });
+                                    },
+                                );
+                            }
+                        }
+                        element
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .track_scroll(&scroll)
+            .size_full()
+        };
+
+        let menu = open_menu.zip(menu_for).map(|((row, position), items)| {
+            let state = state.clone();
+            let menu = Menu::new("row-menu", items(row)).on_close(move |_: &MenuClose, _, cx| {
+                state.update(cx, |s, cx| {
+                    s.menu = None;
+                    cx.notify();
+                })
+            });
+            match position {
+                Some(position) => menu.at(position).into_any_element(),
+                // From the keyboard the menu opens at the list's top left, inside the row area.
+                None => div()
+                    .absolute()
+                    .left(dip(m.gap_xl))
+                    .top(dip(m.gap_xl))
+                    .child(menu)
+                    .into_any_element(),
+            }
+        });
+
+        let (on_open, on_select, has_menu) = (self.on_open, self.on_select, self.menu.is_some());
+        let key_focus = focus.clone();
+        div()
+            .id(self.id)
+            .track_focus(&focus)
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .p(dip(m.gap_xs))
+            .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                // Keys pressed on a row's own button belong to that button.
+                if !key_focus.is_focused(window) {
+                    return;
+                }
+                let key = event.keystroke.key.as_str();
+                let mods = event.keystroke.modifiers;
+                let target = match key {
+                    "up" => Some(cursor.saturating_sub(1)),
+                    "down" => Some((cursor + 1).min(len - 1)),
+                    "home" => Some(0),
+                    "end" => Some(len - 1),
+                    "pageup" => Some(cursor.saturating_sub(page)),
+                    "pagedown" => Some((cursor + page).min(len - 1)),
+                    _ => None,
+                };
+                if let Some(target) = target {
+                    choose(target, mods.shift, false, window, cx);
+                } else if key == "enter" {
+                    if let Some(on_open) = &on_open {
+                        on_open(&cursor, window, cx);
+                    }
+                } else if key == "space" {
+                    choose(cursor, false, mods.control, window, cx);
+                } else if key == "a" && mods.control && multiple {
+                    if let Some(on_select) = &on_select {
+                        let all = (0..len).filter(|index| !rows[*index].disabled).collect();
+                        on_select(&all, window, cx);
+                    }
+                } else if key == "escape" && !selected.is_empty() {
+                    if let Some(on_select) = &on_select {
+                        on_select(&Vec::new(), window, cx);
+                    }
+                } else if has_menu && (key == "menu" || (key == "f10" && mods.shift)) {
+                    state.update(cx, |s, cx| {
+                        s.menu = Some((cursor, None));
+                        cx.notify();
+                    });
+                } else if let Some(typed) = event
+                    .keystroke
+                    .key_char
+                    .as_deref()
+                    .filter(|_| !mods.control && !mods.alt)
+                {
+                    let typed = typed.to_lowercase();
+                    let found = (1..=len)
+                        .map(|offset| (cursor + offset) % len)
+                        .find(|index| {
+                            !rows[*index].disabled
+                                && rows[*index].title.to_lowercase().starts_with(&typed)
+                        });
+                    match found {
+                        Some(found) => choose(found, false, false, window, cx),
+                        None => return,
+                    }
+                } else {
+                    return;
+                }
+                cx.stop_propagation();
+            })
+            .child(list)
+            .children(menu)
+            .into_any_element()
+    }
+}
