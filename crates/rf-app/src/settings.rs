@@ -2990,18 +2990,35 @@ fn config_dir_override() -> Option<std::path::PathBuf> {
 }
 
 /// Moves a legacy `rustyfiles` data folder to `Path` once when the new folder does not exist yet.
-/// Falls back to the legacy folder if the rename fails (e.g. an open handle) so settings are never lost.
+/// When both folders already exist, keeps any existing files in `target` untouched and fills in
+/// missing top-level entries from `legacy` if `target` has no `settings.toml` yet.
+/// Falls back to the legacy folder if the initial rename fails (e.g. an open handle) so settings are never lost.
 fn migrate_dir_if_needed(legacy: std::path::PathBuf, target: std::path::PathBuf) -> std::path::PathBuf {
-    if target.exists() || !legacy.exists() {
+    if !legacy.exists() {
         return target;
     }
-    match std::fs::rename(&legacy, &target) {
-        Ok(()) => target,
-        Err(e) => {
-            log::warn!("settings: could not migrate {} to {}: {e}", legacy.display(), target.display());
-            legacy
+    if !target.exists() {
+        return match std::fs::rename(&legacy, &target) {
+            Ok(()) => target,
+            Err(e) => {
+                log::warn!("settings: could not migrate {} to {}: {e}", legacy.display(), target.display());
+                legacy
+            }
+        };
+    }
+    if !target.join("settings.toml").exists() && legacy.join("settings.toml").exists() {
+        if let Ok(entries) = std::fs::read_dir(&legacy) {
+            for entry in entries.flatten() {
+                let dst = target.join(entry.file_name());
+                if !dst.exists() {
+                    if let Err(e) = std::fs::rename(entry.path(), &dst) {
+                        log::warn!("settings: could not move {} to {}: {e}", entry.path().display(), dst.display());
+                    }
+                }
+            }
         }
     }
+    target
 }
 
 /// Where data that can be rebuilt lives (remembered folder sizes): `%LOCALAPPDATA%\Path`,
