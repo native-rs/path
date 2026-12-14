@@ -286,7 +286,10 @@ impl Palette {
         self.text_tertiary = self.text_secondary;
         self.accent = hex(colors.action.hex());
         self.accent_text = hex(colors.action_text.hex());
-        self.hover = hexa(colors.hover.hex(), 0.55);
+        // A wash over whatever is under the pointer, not the token's fixed colour: that one is the hover of the white paper (#F2F2F2
+        // light, #252525 dark) and could not be told from the canvas (#F3F3F3) the sidebar and the toolbar lie on, so their rows and
+        // buttons showed no hover while the file rows did. The wash gives the token's own colour over the paper.
+        self.hover = if self.dark { hexa(0xFFFFFF, 0.04) } else { hexa(0x000000, 0.05) };
         self.pressed = hex(colors.pressed.hex());
         self.selection = hex(colors.selected.hex());
         self.selection_border = hex(colors.focus.hex());

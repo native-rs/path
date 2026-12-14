@@ -129,7 +129,6 @@ path_icons! {
         "hard-drive" => "hard-drive",
         "hash" => "hashtag",
         "headphones" => "headphones",
-        "house" => "house",
         "image" => "picture",
         "images" => "copy-picture",
         "inbox" => "tray",
@@ -244,7 +243,6 @@ path_icons! {
         "type" => "font",
         "undo-2" => "arrow-shape-turn-up-left",
         "upload" => "arrow-up-from-line",
-        "usb" => "plug-wire",
         "user" => "person",
         "users" => "persons",
         "video" => "video",
@@ -262,6 +260,8 @@ path_icons! {
         "zoom-out" => "magnifier-minus",
     }
     native_symbols {
+        "house" => "house",
+        "usb" => "usb",
         "panel-left-open" => "panel-left-open",
         "panel-left-close" => "panel-left-close",
         "panel-right-close" => "panel-right-close",
