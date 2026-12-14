@@ -3007,15 +3007,58 @@ fn migrate_dir_if_needed(legacy: std::path::PathBuf, target: std::path::PathBuf)
         };
     }
     if !target.join("settings.toml").exists() && legacy.join("settings.toml").exists() {
+        let mut all_siblings_moved = true;
         if let Ok(entries) = std::fs::read_dir(&legacy) {
             for entry in entries.flatten() {
-                let dst = target.join(entry.file_name());
+                let name = entry.file_name();
+                if name == "settings.toml" {
+                    continue;
+                }
+                let dst = target.join(&name);
                 if !dst.exists() {
                     if let Err(e) = std::fs::rename(entry.path(), &dst) {
                         log::warn!("settings: could not move {} to {}: {e}", entry.path().display(), dst.display());
+                        all_siblings_moved = false;
                     }
                 }
             }
+        }
+        let legacy_settings = legacy.join("settings.toml");
+        let target_settings = target.join("settings.toml");
+        if all_siblings_moved {
+            if let Err(e) = std::fs::rename(&legacy_settings, &target_settings) {
+                log::warn!("settings: could not move {} to {}: {e}", legacy_settings.display(), target_settings.display());
+            } else {
+                let _ = std::fs::remove_dir(&legacy);
+            }
+        } else {
+            // Keep legacy settings.toml as the pending-migration sentinel so the next launch
+            // retries any locked sibling (e.g. bookmarks.toml), while this launch still sees settings.
+            if let Err(e) = std::fs::copy(&legacy_settings, &target_settings) {
+                log::warn!("settings: could not copy {} to {}: {e}", legacy_settings.display(), target_settings.display());
+            }
+        }
+    } else if legacy.join("settings.toml").exists() {
+        // Retry any siblings left behind by an earlier partial migration where settings.toml was copied.
+        let mut all_siblings_moved = true;
+        if let Ok(entries) = std::fs::read_dir(&legacy) {
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                if name == "settings.toml" {
+                    continue;
+                }
+                let dst = target.join(&name);
+                if !dst.exists() {
+                    if let Err(e) = std::fs::rename(entry.path(), &dst) {
+                        log::warn!("settings: could not move {} to {}: {e}", entry.path().display(), dst.display());
+                        all_siblings_moved = false;
+                    }
+                }
+            }
+        }
+        if all_siblings_moved {
+            let _ = std::fs::remove_file(legacy.join("settings.toml"));
+            let _ = std::fs::remove_dir(&legacy);
         }
     }
     target
