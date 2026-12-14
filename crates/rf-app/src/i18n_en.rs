@@ -3146,4 +3146,11 @@ pub const EN: &[(&str, &str)] = &[
     ("Özel", "Custom type"),
     ("AaBbCcÇçDdEeFfGgĞğHhIıİiJjKkLlMmNnOoÖöPpRrSsŞşTtUuÜüVvYyZz 0123456789", "AaBbCcDdEeFfGgHhIiJjKkLlMmNnOoPpQqRrSsTtUuVvWwXxYyZz 0123456789"),
     ("Pijamalı hasta yağız şoföre çabucak güvendi. The quick brown fox jumps over the lazy dog.", "The quick brown fox jumps over the lazy dog."),
+    ("Dosya ve klasör simgeleri. Windows sistem simgeleri kullanılır; kendi simge paketlerinizi simge klasörüne ekleyebilirsiniz.", "File and folder icons. Uses Windows system icons; you can add your own icon packs to the icons folder."),
+    ("Simge klasörünü aç", "Open icons folder"),
+    ("Yoğunluk", "Density"),
+    ("Sekmeler, adres çubuğu, komut çubuğu ve denetimlerin yüksekliği: normal ya da kompakt.", "Height of tabs, address bar, command bar and controls: comfortable or compact."),
+    ("Kompakt", "Compact"),
+    ("Path ayar klasöründeki themes içinden bir klasör: theme.toml renkleri, icons klasörü simgeleri değiştirir.", "A folder inside themes in Path's settings directory: theme.toml changes colors, icons folder changes icons."),
+    ("Rahat", "Comfortable"),
 ];

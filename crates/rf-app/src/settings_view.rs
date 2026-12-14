@@ -562,8 +562,14 @@ pub(crate) fn switch(id: impl Into<ElementId>, p: &Palette, on: bool, toggle: im
         crate::liquid::switch_track(id, p, on, false, toggle)
     } else {
         // (the sizes and the paint of the switch are the native. design's, the ones Hub's switch has)
-        let m = crate::theme::path_theme(p.dark).metrics;
-        let look = crate::theme::path_theme(p.dark).paint(native_ui::Control::Switch, native_ui::Interaction { selected: on, ..Default::default() });
+        let theme = crate::theme::path_theme(p.dark);
+        let m = theme.metrics;
+        let thumb_color: Hsla = if on {
+            p.accent_text
+        } else {
+            let look = theme.paint(native_ui::Control::Switch, native_ui::Interaction { selected: false, ..Default::default() });
+            rgb(look.muted.hex()).into()
+        };
         let track = h_flex()
             .id(id)
             .w(px(f32::from(m.switch_width)))
@@ -572,9 +578,21 @@ pub(crate) fn switch(id: impl Into<ElementId>, p: &Palette, on: bool, toggle: im
             .items_center()
             .rounded_full()
             .when(on, |d| d.justify_end())
-            .child(div().size(px(f32::from(m.switch_thumb))).rounded_full().bg(rgb(look.muted.hex())))
+            .child(div().size(px(f32::from(m.switch_thumb))).rounded_full().bg(thumb_color))
             .on_click(move |_, window, cx| toggle(window, cx));
-        crate::path_controls::painted(track, p, native_ui::Control::Switch, native_ui::Interaction { selected: on, ..Default::default() }).into_any_element()
+        if on {
+            let fill = p.accent;
+            let track = track
+                .bg(fill)
+                .border(px(f32::from(m.hairline_width)))
+                .border_color(fill)
+                .cursor_pointer()
+                .hover(move |s| s.bg(fill.opacity(0.9)))
+                .active(move |s| s.bg(fill.opacity(0.8)));
+            crate::path_controls::keyboard_stop(track, p.accent_text).into_any_element()
+        } else {
+            crate::path_controls::painted(track, p, native_ui::Control::Switch, native_ui::Interaction { selected: false, ..Default::default() }).into_any_element()
+        }
     };
     h_flex()
         .gap_3()
@@ -2622,19 +2640,21 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             p,
             L::Image,
             t!("İkon teması").into(),
-            Some(t!("Dosya ve klasör simgeleri. Sistem simgelerini kullanır; Freedesktop paketlerini listeden seçin ya da klasörü açın. Paketin varyasyonları varsa ayrıca seçilebilir.").into()),
-            v_flex()
-                .gap_2()
-                .items_start()
-                .child(
-                    h_flex()
+            Some(t!("Dosya ve klasör simgeleri. Windows sistem simgeleri kullanılır; kendi simge paketlerinizi simge klasörüne ekleyebilirsiniz.").into()),
+            {
+                let has_packs = !crate::icon_theme::available_packs().is_empty() || !settings::icon_theme_pack().is_empty();
+                let folder_btn = button("icon-theme-folder", p, t!("Simge klasörünü aç"), open_icon_themes_folder);
+                if has_packs {
+                    v_flex()
                         .gap_2()
-                        .items_center()
-                        .child(icon_pack_dropdown(p))
-                        .child(icon_button("icon-theme-folder", p, L::FolderOpen, t!("Gözat"), open_icon_themes_folder)),
-                )
-                .children(icon_variant_dropdown(p))
-                .into_any_element(),
+                        .items_start()
+                        .child(h_flex().gap_2().items_center().child(icon_pack_dropdown(p)).child(folder_btn))
+                        .children(icon_variant_dropdown(p))
+                        .into_any_element()
+                } else {
+                    folder_btn
+                }
+            },
         )),
         (ag(AppearanceGroup::Theme), backdrop_card(p, s)),
         (ag(AppearanceGroup::Theme), card(
@@ -2709,34 +2729,6 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                 |s, v| s.animations = v,
             ),
         )),
-        (ag(AppearanceGroup::Window), card(
-            p,
-            L::Folder,
-            t!("Windows Dosya Gezgini görünümü"),
-            None,
-            sw("windows-file-explorer-theme", p, s.windows_file_explorer_theme, |s, v| s.windows_file_explorer_theme = v),
-        )),
-        (ag(AppearanceGroup::Window), card(
-            p,
-            L::Ruler,
-            t!("Dosya Gezgini'nin ölçüleri"),
-            Some(t!("Windows Dosya Gezgini görünümünde onun ölçüleri: listede ve kenar çubuğunda 12 piksel Segoe UI (açık temada siyah), Ayrıntılar satırları 28, kenar çubuğu satırları 32 piksel")),
-            sw("explorer-metrics", p, s.explorer_metrics, |s, v| s.explorer_metrics = v),
-        )),
-        (ag(AppearanceGroup::Window), card(
-            p,
-            L::Menu,
-            t!("Kompakt menüler"),
-            Some(t!("Windows Dosya Gezgini görünümünde menüler Windows'un kendi menüsü boyutunda olur: daha sık satırlar ve 12 piksel yazı")),
-            sw("compact-menus", p, s.compact_menus, |s, v| s.compact_menus = v),
-        )),
-        (ag(AppearanceGroup::Toolbar), card(
-            p,
-            L::PanelTop,
-            t!("Komut çubuğu yalnızca listenin üstünde"),
-            Some(t!("Windows Dosya Gezgini görünümünde komut çubuğu kenar çubuğunun üstüne uzanmaz, bu görünüm kapalıyken olduğu gibi yalnızca listenin üstünde durur")),
-            sw("commandbar-over-list", p, s.commandbar_over_list, |s, v| s.commandbar_over_list = v),
-        )),
         (ag(AppearanceGroup::Toolbar), card(
             p,
             L::House,
@@ -2770,9 +2762,15 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         (ag(AppearanceGroup::Window), card(
             p,
             L::Minimize2,
-            t!("Kompakt pencere"),
-            Some(t!("Sekmeler, adres çubuğu ve komut çubuğu daha ince olur, içerik pencerenin sağına ve altına kadar uzanır. Simgeler ve yazılar aynı boyda kalır.")),
-            sw("compact-window", p, s.compact_window, |s, v| s.compact_window = v),
+            t!("Yoğunluk"),
+            Some(t!("Sekmeler, adres çubuğu, komut çubuğu ve denetimlerin yüksekliği: normal ya da kompakt.")),
+            dropdown(
+                "window-density",
+                p,
+                s.compact_window,
+                vec![(false, t!("Rahat").into()), (true, t!("Kompakt").into())],
+                |s, v| s.compact_window = v,
+            ),
         )),
         (ag(AppearanceGroup::Files), card(
             p,
@@ -2992,7 +2990,7 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         p,
         L::Palette,
         t!("Tema klasörü"),
-        Some(t!("Ayar klasöründeki themes içinden bir klasör: theme.toml renkleri, icons klasörü simgeleri değiştirir. Biçimi GitHub'da docs/themes.md'de.")),
+        Some(t!("Path ayar klasöründeki themes içinden bir klasör: theme.toml renkleri, icons klasörü simgeleri değiştirir.")),
         select_box("theme-folder", p, shown_theme, move |_| {
             std::iter::once(String::new())
                 .chain(themes.iter().cloned())
