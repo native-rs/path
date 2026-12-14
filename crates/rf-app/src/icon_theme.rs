@@ -199,14 +199,25 @@ fn move_extracted_packs(staging: &Path, archive_stem: &str, dest_root: &Path) ->
         if name.is_empty() || name.starts_with('.') {
             continue;
         }
-        let target = dest_root.join(&name);
-        if target.exists() {
-            std::fs::remove_dir_all(&target).map_err(|e| e.to_string())?;
-        }
+        let final_name = unique_pack_name(dest_root, &name);
+        let target = dest_root.join(&final_name);
         std::fs::rename(&src, &target).map_err(|e| e.to_string())?;
-        installed.push(name);
+        installed.push(final_name);
     }
     Ok(installed)
+}
+
+fn unique_pack_name(dest_root: &Path, base: &str) -> String {
+    if !dest_root.join(base).exists() {
+        return base.to_string();
+    }
+    for n in 2..=9999 {
+        let candidate = format!("{base} ({n})");
+        if !dest_root.join(&candidate).exists() {
+            return candidate;
+        }
+    }
+    format!("{base}-{}", std::process::id())
 }
 
 fn find_pack_dirs(dir: &Path, depth: u8, max_depth: u8, out: &mut Vec<(String, PathBuf)>) {
