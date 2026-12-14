@@ -322,16 +322,20 @@ impl Palette {
     }
 }
 
-/// The scheme a palette reads as when that is not the one it was built in: light pages under dark words in a dark palette, or dark
-/// pages under light words in a light one. `None` when the two agree, or when the page and the words do not say (both light, both
-/// dark). Pure.
+/// The scheme a palette reads as when that is not the one it was built in: pages brighter than their words in a dark palette, or
+/// darker in a light one. By the brightness the eye sees, so that a saturated page (yellow under dark blue) is read as it looks.
+/// `None` when the two agree, or when the page and the words are too close to say. Pure.
 pub(crate) fn scheme_read(dark: bool, page: Hsla, words: Hsla) -> Option<bool> {
-    let (light_page, dark_words) = (page.l > 0.5, words.l < 0.5);
-    match (dark, light_page, dark_words) {
-        (true, true, true) => Some(false),
-        (false, false, false) => Some(true),
-        _ => None,
+    let seen = |c: Hsla| {
+        let c = Rgba::from(c);
+        0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b
+    };
+    let (page, words) = (seen(page), seen(words));
+    if (page - words).abs() < 0.2 {
+        return None;
     }
+    let reads_dark = page < words;
+    (reads_dark != dark).then_some(reads_dark)
 }
 
 /// The appearance of native. as Path has it now: the scheme of the palette on screen and the window material the user chose. The
@@ -620,6 +624,9 @@ mod tests {
         assert_eq!(scheme_read(true, black, white), None);
         assert_eq!(scheme_read(false, white, black), None);
         assert_eq!(scheme_read(true, white, white), None, "the page alone does not say");
+        let (yellow, navy) = (hex(0xFFFF00), hex(0x000080));
+        assert_eq!(scheme_read(true, yellow, navy), Some(false), "a saturated page is as bright as it looks");
+        assert_eq!(scheme_read(false, yellow, navy), None);
     }
 
     #[test]
