@@ -108,6 +108,8 @@ struct ListState {
     scroll: UniformListScrollHandle,
     /// The buttons of the rows, by row and place: only those of the active row are Tab stops.
     stops: HashMap<usize, FocusHandle>,
+    /// Whether the list had the focus when it was last drawn.
+    focused: bool,
     cursor: usize,
     /// Items in one line: 1 for rows, the number of columns for tiles.
     columns: usize,
@@ -229,6 +231,7 @@ impl RenderOnce for List {
             focus: cx.focus_handle().tab_stop(true),
             scroll: UniformListScrollHandle::new(),
             stops: HashMap::new(),
+            focused: false,
             cursor: 0,
             columns: 1,
             room: gpui::Size::default(),
@@ -271,6 +274,25 @@ impl RenderOnce for List {
             });
         }
         let ring = focus.is_focused(window) && window.last_input_was_keyboard();
+        // A row whose button has the focus is the active row: the page keys start from it.
+        let held = state
+            .read(cx)
+            .stops
+            .iter()
+            .find(|(_, stop)| stop.is_focused(window))
+            .map(|(key, _)| key / 8)
+            .filter(|row| *row < len);
+        let cursor = held.unwrap_or(cursor);
+        let entered = focus.is_focused(window);
+        state.update(cx, |s, _| {
+            s.cursor = cursor;
+            // Tab into the list shows the active row, so that the next Tab finds its buttons.
+            if entered && !s.focused && ring {
+                s.scroll
+                    .scroll_to_item(cursor / columns, ScrollStrategy::Nearest);
+            }
+            s.focused = entered;
+        });
         let narrow = f32::from(window.viewport_size().width) < f32::from(m.command_labels_below);
         let two_lines = self.rows.iter().any(|row| row.subtitle.is_some());
         let height = if tiles {
@@ -346,6 +368,7 @@ impl RenderOnce for List {
                 self.on_action.clone(),
                 menu_for.is_some(),
             );
+            let list_focus = focus.clone();
             let focus = focus.clone();
             let item = move |index: usize, window: &mut Window, cx: &mut App| {
                 let row = &rows[index];
@@ -550,6 +573,11 @@ impl RenderOnce for List {
             };
             let lines = len.div_ceil(columns);
             uniform_list("rows", lines, move |range, window, cx| {
+                // A focused button that scrolled out of the list is no longer drawn: the
+                // list takes the focus back, or the keyboard would be left with nothing.
+                if held.is_some_and(|row| !range.contains(&(row / columns))) {
+                    window.focus(&list_focus, cx);
+                }
                 range
                     .map(|line| {
                         if !tiles {
