@@ -127,7 +127,7 @@ pub(crate) fn painted(element: Stateful<Div>, palette: &Palette, control: native
 }
 
 pub(crate) fn focus_color(palette: &Palette) -> Hsla {
-    rgb(crate::theme::path_tokens(palette.dark).colors.focus.hex()).into()
+    rgb(crate::theme::path_theme(palette.dark).colors.focus.hex()).into()
 }
 
 pub(crate) fn focus_frame(palette: &Palette) -> Div {
