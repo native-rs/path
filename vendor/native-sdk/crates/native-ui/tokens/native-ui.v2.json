@@ -158,6 +158,8 @@
     "focus_width": 2,
     "progress_height": 3,
     "compact_row_height": 26,
+    "two_line_row_height": 54,
+    "two_line_compact_row_height": 44,
     "menu_row_height": 32,
     "menu_compact_row_height": 28,
     "menu_item_radius": 4,
@@ -227,6 +229,7 @@
     "default": "comfortable",
     "compact": {
       "row_height": "compact_row_height",
+      "two_line_row_height": "two_line_compact_row_height",
       "toolbar_height": "titlebar_compact_height",
       "address_height": "address_compact_height",
       "command_bar_height": "command_bar_compact_height",

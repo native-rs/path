@@ -226,7 +226,7 @@ impl RenderOnce for List {
         let narrow = f32::from(window.viewport_size().width) < f32::from(m.command_labels_below);
         let two_lines = self.rows.iter().any(|row| row.subtitle.is_some());
         let height = if two_lines {
-            m.settings_row_min_height
+            m.two_line_row_height
         } else {
             m.row_height
         };

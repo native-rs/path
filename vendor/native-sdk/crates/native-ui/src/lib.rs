@@ -135,6 +135,8 @@ pub struct Metrics {
     pub focus_width: u16,
     pub progress_height: u16,
     pub compact_row_height: u16,
+    pub two_line_row_height: u16,
+    pub two_line_compact_row_height: u16,
     pub menu_row_height: u16,
     pub menu_compact_row_height: u16,
     pub menu_item_radius: u16,
