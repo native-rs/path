@@ -2439,6 +2439,10 @@ impl Settings {
         if self.menu_material == MenuMaterial::Glass {
             self.menu_material = MenuMaterial::Acrylic;
         }
+        // Path uses native. Design density instead of the Windows File Explorer look.
+        self.windows_file_explorer_theme = false;
+        self.explorer_metrics = false;
+        self.compact_menus = false;
         // older files: "restore_session = false" means "start with a new tab"
         if !self.restore_session && self.startup == StartupPref::Continue {
             self.startup = StartupPref::NewTab;
