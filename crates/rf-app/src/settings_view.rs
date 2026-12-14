@@ -589,7 +589,7 @@ pub(crate) fn switch(id: impl Into<ElementId>, p: &Palette, on: bool, toggle: im
                 .cursor_pointer()
                 .hover(move |s| s.bg(fill.opacity(0.9)))
                 .active(move |s| s.bg(fill.opacity(0.8)));
-            crate::path_controls::keyboard_stop(track, crate::path_controls::focus_color(p)).into_any_element()
+            crate::path_controls::keyboard_stop(track, p.accent_text).into_any_element()
         } else {
             crate::path_controls::painted(track, p, native_ui::Control::Switch, native_ui::Interaction { selected: false, ..Default::default() }).into_any_element()
         }
