@@ -631,7 +631,7 @@ mod tests {
         let (yellow, navy) = (hex(0xFFFF00), hex(0x000080));
         assert_eq!(scheme_read(true, yellow, navy), Some(false), "a saturated page is as bright as it looks");
         assert_eq!(scheme_read(false, yellow, navy), None);
-        assert_eq!(scheme_read(false, Hsla { a: 0.1, ..hex(0x000000) }, hex(0x808080)), None, "a clear page does not say");
+        assert_eq!(scheme_read(false, gpui_kit::Hsla { a: 0.1, ..hex(0x000000) }, hex(0x808080)), None, "a clear page does not say");
     }
 
     #[test]
