@@ -315,7 +315,9 @@ impl RenderOnce for List {
         if let Some(row) = held.filter(|_| room.height > Pixels::ZERO) {
             let top = -f32::from(scroll.0.borrow().base_handle.offset().y);
             let at = (row / columns) as f32 * line;
-            if at + line <= top || at >= top + tall {
+            // The measured room includes the list's own padding on both sides.
+            let sight = tall - f32::from(m.gap_xs) * 2.0;
+            if at + line <= top || at >= top + sight {
                 window.focus(&focus, cx);
             }
         }
