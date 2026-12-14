@@ -261,7 +261,8 @@ impl RenderOnce for List {
         } else {
             1
         };
-        if state.read(cx).columns != columns {
+        let relaid = state.read(cx).columns != columns;
+        if relaid {
             // The line of the active item differs between the two layouts. A list that is
             // not in use keeps the place the pointer scrolled it to.
             let follow = focus.is_focused(window);
@@ -312,7 +313,9 @@ impl RenderOnce for List {
         let page = ((tall / line) as usize).max(1) * columns;
         // A focused button that scrolled out of sight is no longer drawn: the list takes the
         // focus back, or the keyboard would be left with nothing.
-        if let Some(row) = held.filter(|_| room.height > Pixels::ZERO) {
+        // Not while the layout changes: the scroll position is of the old layout until the
+        // list is laid out again.
+        if let Some(row) = held.filter(|_| room.height > Pixels::ZERO && !relaid) {
             let top = -f32::from(scroll.0.borrow().base_handle.offset().y);
             let at = (row / columns) as f32 * line;
             // The measured room includes the list's own padding on both sides.
