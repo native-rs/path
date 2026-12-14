@@ -479,6 +479,7 @@ impl EntityInputHandler for InputState {
             return None;
         }
         let range = self.range_from_utf16(&range_utf16);
+        let bounds = moved(bounds, self.scroll);
         Some(Bounds::from_corners(
             point(
                 bounds.left() + last_layout.x_for_index(range.start),
