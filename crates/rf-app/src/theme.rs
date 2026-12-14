@@ -285,7 +285,7 @@ impl Palette {
 
 impl Palette {
     fn apply_flat_chrome(&mut self) {
-        let colors = path_tokens(self.dark).colors;
+        let colors = path_theme(self.dark).colors;
         let backdrop = native_ui::Theme::BACKDROP;
         let alpha = if crate::settings::solid_backdrop() { 1. } else if self.dark { backdrop.dark_opacity } else { backdrop.light_opacity };
         self.window_bg = hexa(colors.canvas.hex(), alpha);
@@ -293,9 +293,14 @@ impl Palette {
         self.address_bg = gpui_kit::transparent_black();
         self.sidebar_bg = hexa(colors.panel.hex(), alpha);
         self.toolbar_bg = hex(colors.canvas.hex());
-        self.content_bg = hex(colors.paper.hex());
+        // Clean paper by default; translucent when a background tint or image is chosen so it shows through.
+        self.content_bg = if crate::settings::has_custom_background() {
+            hexa(colors.paper.hex(), if self.dark { 0.65 } else { 0.72 })
+        } else {
+            hex(colors.paper.hex())
+        };
         self.card_bg = hex(colors.raised.hex());
-        self.tab_active = self.content_bg;
+        self.tab_active = hex(colors.paper.hex());
         self.border = hex(colors.edge.hex());
         self.divider = hex(colors.rule.hex());
         self.text = hex(colors.ink.hex());
@@ -342,13 +347,21 @@ pub(crate) fn scheme_read(dark: bool, page: Hsla, words: Hsla) -> Option<bool> {
     (reads_dark != dark).then_some(reads_dark)
 }
 
-/// The appearance of native. as Path has it now: the scheme of the palette on screen and the window material the user chose. The
+fn path_accent() -> native_ui::Accent {
+    match rf_win::accent::override_color().or_else(|| system_accent().map(|a| a.base())) {
+        Some(c) => native_ui::Accent::Custom(native_ui::Rgb::from_hex(c)),
+        None => native_ui::Accent::Graphite,
+    }
+}
+
+/// The appearance of native. as Path has it now: the scheme of the palette on screen, the chosen accent, density, and material. The
 /// shared controls of native. are painted from this, so a switch or a button here looks and answers as it does in Hub.
 pub(crate) fn path_theme(dark: bool) -> native_ui::Theme {
     native_ui::Profile {
         mode: if dark { native_ui::ThemeMode::Dark } else { native_ui::ThemeMode::Light },
+        accent: path_accent(),
+        density: if crate::settings::compact_window() { native_ui::Density::Compact } else { native_ui::Density::Comfortable },
         material: if crate::settings::solid_backdrop() { native_ui::Material::Solid } else { native_ui::Profile::DEFAULT.material },
-        ..native_ui::Profile::DEFAULT
     }
     .theme(dark)
 }
@@ -713,6 +726,17 @@ mod tests {
         assert!((w - 0.09).abs() < 1e-6 && (c - 0.11).abs() < 1e-6, "{w} {c}");
         let (w, c) = glass_washes(false, 75);
         assert!((w - 0.25).abs() < 1e-6 && (c - 0.425).abs() < 1e-6, "{w} {c}");
+    }
+
+    #[test]
+    fn flat_chrome_uses_chosen_accent_and_translucent_content_for_custom_background() {
+        rf_win::accent::set_override(Some(0xF7630C));
+        let mut p = Palette::light();
+        p.apply_flat_chrome();
+        let graphite = native_ui::Theme::for_scheme(native_ui::ColorScheme::Light).colors.action;
+        assert_ne!(p.accent, hex(graphite.hex()), "chosen accent must not be overwritten by graphite");
+        assert!((p.content_bg.a - 1.0).abs() < 1e-6, "paper stays opaque by default");
+        rf_win::accent::set_override(None);
     }
 }
 
