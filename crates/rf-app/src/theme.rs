@@ -342,6 +342,18 @@ pub(crate) fn scheme_read(dark: bool, page: Hsla, words: Hsla) -> Option<bool> {
     (reads_dark != dark).then_some(reads_dark)
 }
 
+/// The light/dark scheme the active custom theme actually reads as when worn in `base_dark`, so
+/// toolkit chrome (TitleBar window buttons, input text) matches a light custom theme on dark mode
+/// and vice versa.
+pub(crate) fn effective_dark(base_dark: bool) -> bool {
+    if crate::settings::theme_override() == crate::settings::ThemePref::Black {
+        return true;
+    }
+    let mut p = if base_dark { Palette::dark() } else { Palette::light() };
+    crate::themes::apply(&mut p, base_dark);
+    scheme_read(base_dark, p.content_bg, p.text).unwrap_or(base_dark)
+}
+
 /// The appearance of native. as Path has it now: the scheme of the palette on screen and the window material the user chose. The
 /// shared controls of native. are painted from this, so a switch or a button here looks and answers as it does in Hub.
 pub(crate) fn path_theme(dark: bool) -> native_ui::Theme {
