@@ -249,6 +249,8 @@ fn context_width(items: &[Item], liquid: bool, window: &Window) -> f32 {
 fn quick_h() -> f32 {
     if crate::settings::compact_menus() { 37. } else { 45. }
 }
+/// Room a scrolling level leaves at its right edge for the scrollbar.
+const SCROLLBAR_GUTTER: f32 = 10.;
 const EDGE: f32 = 8.;
 const HOVER_DELAY: Duration = Duration::from_millis(220);
 
@@ -1791,7 +1793,8 @@ impl MenuView {
         let list_max = (max_h.unwrap_or(full) - 2. * m.pad_y - if quick { quick_h() } else { 0. }).max(0.);
         let handle = self.scroll_of(lv);
         let mut list =
-            v_flex().id(("menu-list", lv)).relative().when(scroll, |d| d.max_h(px(list_max)).overflow_y_scroll().track_scroll(&handle));
+            // (a level that scrolls keeps its rows clear of the scrollbar: the bar was drawn over the submenu arrows and the shortcuts)
+            v_flex().id(("menu-list", lv)).relative().when(scroll, |d| d.max_h(px(list_max)).pr(px(SCROLLBAR_GUTTER)).overflow_y_scroll().track_scroll(&handle));
         // the leading tick column: only in the liquid look, only when some row of this level is ticked
         let column = liquid::has_tick_column(self.liquid, items.iter().any(|i| matches!(i, Item::Action { checked: true, .. })));
         // the leading side column: when some row of this level has a side button
