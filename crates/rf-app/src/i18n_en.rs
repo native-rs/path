@@ -3153,4 +3153,6 @@ pub const EN: &[(&str, &str)] = &[
     ("Kompakt", "Compact"),
     ("Path ayar klasöründeki themes içinden bir klasör: theme.toml renkleri, icons klasörü simgeleri değiştirir.", "A folder inside themes in Path's settings directory: theme.toml changes colors, icons folder changes icons."),
     ("Rahat", "Comfortable"),
+    ("Arşiv ekle…", "Add archive…"),
+    ("Simge paketi arşivi seçin", "Choose an icon pack archive"),
 ];

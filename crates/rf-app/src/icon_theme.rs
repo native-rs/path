@@ -86,7 +86,7 @@ pub fn refresh_packs() {
     if let Some(c) = PACKS_CACHE.get() { *c.lock().unwrap() = None; }
 }
 
-/// Folder names of installed freedesktop packs. A pack is a directory with an `index.theme`.
+/// Folder names of installed icon packs. A pack is a directory with an `index.theme`.
 pub fn available_packs() -> Vec<String> {
     let root = themes_dir();
     let mtime = root
@@ -104,6 +104,84 @@ pub fn available_packs() -> Vec<String> {
     let packs = available_packs_in(root);
     *cache = Some((mtime, packs.clone()));
     packs
+}
+
+/// Extracts an icon-pack archive (zip, 7z, tar.*, rar) into `icon-themes/` and returns the first
+/// installed pack name. Blocks on disk I/O — call off the UI thread.
+pub fn install_archive(archive: &Path) -> Result<String, String> {
+    let root = themes_dir().ok_or_else(|| "cannot locate Path settings folder".to_string())?;
+    std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let staging = root.join(format!(".import-{}-{stamp}", std::process::id()));
+    std::fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
+    let res = (|| -> Result<String, String> {
+        rf_archive::extract(archive, &staging, &mut |_| {}, &|| false)
+            .map_err(|e| e.to_string())?;
+        let stem = archive
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .map(|s| s.strip_suffix(".tar").unwrap_or(s))
+            .filter(|s| !s.is_empty())
+            .unwrap_or("icon-pack");
+        let installed = move_extracted_packs(&staging, stem, &root)?;
+        installed
+            .into_iter()
+            .next()
+            .ok_or_else(|| "no icon pack (index.theme) found in archive".to_string())
+    })();
+    let _ = std::fs::remove_dir_all(&staging);
+    if res.is_ok() {
+        refresh_packs();
+    }
+    res
+}
+
+fn move_extracted_packs(staging: &Path, archive_stem: &str, dest_root: &Path) -> Result<Vec<String>, String> {
+    let mut sources: Vec<(String, PathBuf)> = Vec::new();
+    if staging.join("index.theme").is_file() {
+        sources.push((archive_stem.to_string(), staging.to_path_buf()));
+    } else {
+        find_pack_dirs(staging, 0, 2, &mut sources);
+    }
+    sources.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut installed = Vec::new();
+    for (name, src) in sources {
+        if name.is_empty() || name.starts_with('.') {
+            continue;
+        }
+        let target = dest_root.join(&name);
+        if target.exists() {
+            std::fs::remove_dir_all(&target).map_err(|e| e.to_string())?;
+        }
+        std::fs::rename(&src, &target).map_err(|e| e.to_string())?;
+        installed.push(name);
+    }
+    Ok(installed)
+}
+
+fn find_pack_dirs(dir: &Path, depth: u8, max_depth: u8, out: &mut Vec<(String, PathBuf)>) {
+    if depth >= max_depth {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if !p.is_dir() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') || name == "__MACOSX" {
+            continue;
+        }
+        if p.join("index.theme").is_file() {
+            out.push((name, p));
+        } else {
+            find_pack_dirs(&p, depth + 1, max_depth, out);
+        }
+    }
 }
 
 fn available_packs_in(root: Option<PathBuf>) -> Vec<String> {
@@ -1053,5 +1131,29 @@ mod tests {
         assert_eq!(freedesktop_name(Category::Other, "zst"), "application-zstd");
         assert_eq!(freedesktop_name(Category::Executable, "msix"), "application-x-executable");
         assert_eq!(freedesktop_name(Category::Video, "mkv"), "video-x-generic");
+    }
+
+    #[test]
+    fn move_extracted_packs_handles_nested_and_root_packs() {
+        let root = std::env::temp_dir().join(format!("path-icon-import-{}", SEQ.fetch_add(1, Ordering::Relaxed)));
+        let staging = root.join(".import");
+        let dest = root.join("icon-themes");
+        std::fs::create_dir_all(staging.join("bundle/MyPack")).unwrap();
+        std::fs::write(staging.join("bundle/MyPack/index.theme"), "[Icon Theme]\nName=MyPack\n").unwrap();
+        std::fs::create_dir_all(&dest).unwrap();
+
+        let installed = move_extracted_packs(&staging, "archive", &dest).unwrap();
+        assert_eq!(installed, vec!["MyPack"]);
+        assert!(dest.join("MyPack/index.theme").is_file());
+
+        // Root-level index.theme uses the archive stem as pack name.
+        let staging2 = root.join(".import-root");
+        std::fs::create_dir_all(&staging2).unwrap();
+        std::fs::write(staging2.join("index.theme"), "[Icon Theme]\nName=Flat\n").unwrap();
+        let installed2 = move_extracted_packs(&staging2, "FlatPack", &dest).unwrap();
+        assert_eq!(installed2, vec!["FlatPack"]);
+        assert!(dest.join("FlatPack/index.theme").is_file());
+
+        std::fs::remove_dir_all(root).ok();
     }
 }

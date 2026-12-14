@@ -2625,16 +2625,20 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             Some(t!("Dosya ve klasör simgeleri. Windows sistem simgeleri kullanılır; kendi simge paketlerinizi simge klasörüne ekleyebilirsiniz.").into()),
             {
                 let has_packs = !crate::icon_theme::available_packs().is_empty() || !settings::icon_theme_pack().is_empty();
+                let import_btn = button("icon-theme-import", p, t!("Arşiv ekle…"), |window, cx| {
+                    pick_into(window, cx, t!("Simge paketi arşivi seçin"), PickTarget::IconArchive);
+                });
                 let folder_btn = button("icon-theme-folder", p, t!("Simge klasörünü aç"), open_icon_themes_folder);
+                let actions = h_flex().gap_2().items_center().child(import_btn).child(folder_btn);
                 if has_packs {
                     v_flex()
                         .gap_2()
                         .items_start()
-                        .child(h_flex().gap_2().items_center().child(icon_pack_dropdown(p)).child(folder_btn))
+                        .child(h_flex().gap_2().items_center().child(icon_pack_dropdown(p)).child(actions))
                         .children(icon_variant_dropdown(p))
                         .into_any_element()
                 } else {
-                    folder_btn
+                    actions.into_any_element()
                 }
             },
         )),
@@ -5555,6 +5559,7 @@ enum PickTarget {
     Terminal,
     TextEditor,
     Git,
+    IconArchive,
 }
 
 /// Runs a Windows file dialog on the shell thread and applies the result.
@@ -5564,10 +5569,12 @@ fn pick_into(_window: &mut Window, cx: &mut App, title: &str, target: PickTarget
     let images = [(t!("Resimler"), "*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif")];
     let exe = [(t!("Programlar"), "*.exe;*.cmd;*.bat")];
     let toml = [(t!("Ayar dosyası"), "*.toml")];
-    let (images, exe, toml) = (
+    let archives = [(t!("Arşivler"), "*.zip;*.7z;*.tar;*.gz;*.tgz;*.xz;*.txz;*.zst;*.rar")];
+    let (images, exe, toml, archives) = (
         images.map(|(a, b)| (a.to_string(), b.to_string())),
         exe.map(|(a, b)| (a.to_string(), b.to_string())),
         toml.map(|(a, b)| (a.to_string(), b.to_string())),
+        archives.map(|(a, b)| (a.to_string(), b.to_string())),
     );
     let kind = match target {
         PickTarget::BackgroundImage => 0,
@@ -5577,6 +5584,7 @@ fn pick_into(_window: &mut Window, cx: &mut App, title: &str, target: PickTarget
         PickTarget::Terminal => 4,
         PickTarget::TextEditor => 5,
         PickTarget::Git => 6,
+        PickTarget::IconArchive => 7,
     };
     rf_win::sta::run(move |owner| {
         use rf_win::dialogs::{Pick, pick};
@@ -5587,6 +5595,7 @@ fn pick_into(_window: &mut Window, cx: &mut App, title: &str, target: PickTarget
             0 => pick(owner, &title, Pick::File { filters: &f(&images) }),
             1 | 4 | 5 | 6 => pick(owner, &title, Pick::File { filters: &f(&exe) }),
             2 => pick(owner, &title, Pick::Save { filters: &f(&toml), default_name: t!("Path ayarları.toml") }),
+            7 => pick(owner, &title, Pick::File { filters: &f(&archives) }),
             _ => pick(owner, &title, Pick::File { filters: &f(&toml) }),
         };
         let _ = tx.send(r);
@@ -5605,6 +5614,27 @@ fn pick_into(_window: &mut Window, cx: &mut App, title: &str, target: PickTarget
                 let program = path.display().to_string();
                 rf_win::git_program::forget(&program);
                 settings::update(cx, |s| s.git_path = program)
+            }
+            7 => {
+                let (done_tx, done_rx) = futures::channel::oneshot::channel::<Result<String, String>>();
+                std::thread::spawn(move || {
+                    let _ = done_tx.send(crate::icon_theme::install_archive(&path));
+                });
+                cx.spawn(async move |cx| {
+                    let Ok(res) = done_rx.await else { return };
+                    match res {
+                        Ok(pack) => {
+                            let _ = cx.update(|cx| {
+                                settings::update(cx, |s| {
+                                    s.icon_theme = IconThemePref::Freedesktop;
+                                    s.icon_theme_pack = pack;
+                                });
+                            });
+                        }
+                        Err(e) => log::warn!("icon pack import failed: {e}"),
+                    }
+                })
+                .detach();
             }
             2 => {
                 let s = cx.global::<Settings>().clone();

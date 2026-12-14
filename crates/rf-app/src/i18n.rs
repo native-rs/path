@@ -347,8 +347,7 @@ fn path_label(text: &'static str) -> &'static str {
         let label = text
             .replace("rustyfiles", "Path")
             .replace("RustyFiles", "Path")
-            .replace("Rustyfiles", "Path")
-            .replace("Path.com", "rustyfiles.com");
+            .replace("Rustyfiles", "Path");
         Box::leak(label.into_boxed_str())
     })
 }

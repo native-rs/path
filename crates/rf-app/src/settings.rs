@@ -2977,29 +2977,51 @@ show_hidden = true").unwrap();
     }
 }
 
-/// Where data that can be rebuilt lives (remembered folder sizes): `%LOCALAPPDATA%\rustyfiles`,
-/// or `RUSTYFILES_CONFIG_DIR` when set, so test copies keep their data apart.
+fn config_dir_override() -> Option<std::path::PathBuf> {
+    std::env::var_os("PATH_CONFIG_DIR")
+        .filter(|d| !d.is_empty())
+        .or_else(|| std::env::var_os("RUSTYFILES_CONFIG_DIR").filter(|d| !d.is_empty()))
+        .map(std::path::PathBuf::from)
+}
+
+/// Moves a legacy `rustyfiles` data folder to `Path` once when the new folder does not exist yet.
+/// Falls back to the legacy folder if the rename fails (e.g. an open handle) so settings are never lost.
+fn migrate_dir_if_needed(legacy: std::path::PathBuf, target: std::path::PathBuf) -> std::path::PathBuf {
+    if target.exists() || !legacy.exists() {
+        return target;
+    }
+    match std::fs::rename(&legacy, &target) {
+        Ok(()) => target,
+        Err(e) => {
+            log::warn!("settings: could not migrate {} to {}: {e}", legacy.display(), target.display());
+            legacy
+        }
+    }
+}
+
+/// Where data that can be rebuilt lives (remembered folder sizes): `%LOCALAPPDATA%\Path`,
+/// or `PATH_CONFIG_DIR` / `RUSTYFILES_CONFIG_DIR` when set, so test copies keep their data apart.
 pub fn local_data_dir() -> Option<std::path::PathBuf> {
-    if let Some(d) = std::env::var_os("RUSTYFILES_CONFIG_DIR").filter(|d| !d.is_empty()) {
-        return Some(std::path::PathBuf::from(d));
+    if let Some(d) = config_dir_override() {
+        return Some(d);
     }
     // the portable copy keeps everything in its own folder (issue 71)
     if let Some(d) = rf_win::portable::data_dir() {
         return Some(d);
     }
-    dirs::data_local_dir().map(|d| d.join("rustyfiles"))
+    dirs::data_local_dir().map(|d| migrate_dir_if_needed(d.join("rustyfiles"), d.join("Path")))
 }
 
-/// `%APPDATA%\rustyfiles`, or `RUSTYFILES_CONFIG_DIR` when set (portable use, tests).
+/// `%APPDATA%\Path`, or `PATH_CONFIG_DIR` / `RUSTYFILES_CONFIG_DIR` when set (portable use, tests).
 pub fn app_dir() -> Option<std::path::PathBuf> {
-    if let Some(d) = std::env::var_os("RUSTYFILES_CONFIG_DIR").filter(|d| !d.is_empty()) {
-        return Some(std::path::PathBuf::from(d));
+    if let Some(d) = config_dir_override() {
+        return Some(d);
     }
     // the portable copy: its own `data` folder (`rf_win::portable`, issue 71)
     if let Some(d) = rf_win::portable::data_dir() {
         return Some(d);
     }
-    dirs::config_dir().map(|d| d.join("rustyfiles"))
+    dirs::config_dir().map(|d| migrate_dir_if_needed(d.join("rustyfiles"), d.join("Path")))
 }
 
 #[cfg(test)]
@@ -3313,10 +3335,9 @@ fn sync_name_index(on: bool, excluded: &[String], hard_drives: bool, drives: &[S
             return;
         }
         // a copy with its own settings folder (tests, portable) keeps its index there too
-        let dir = match std::env::var_os("RUSTYFILES_CONFIG_DIR").map(std::path::PathBuf::from).or_else(rf_win::portable::data_dir) {
-            Some(cfg) => cfg.join("index"),
-            None => std::env::var_os("LOCALAPPDATA").map_or_else(std::env::temp_dir, std::path::PathBuf::from).join("rustyfiles").join("index"),
-        };
+        let dir = local_data_dir()
+            .unwrap_or_else(|| std::env::temp_dir().join("Path"))
+            .join("index");
         // RUSTYFILES_INDEX_ROOTS="E:\;F:\" picks the roots (testing)
         let roots = match std::env::var("RUSTYFILES_INDEX_ROOTS") {
             Ok(v) => v.split(';').filter(|s| !s.is_empty()).map(std::path::PathBuf::from).collect(),
