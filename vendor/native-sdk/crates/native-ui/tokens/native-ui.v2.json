@@ -160,6 +160,8 @@
     "compact_row_height": 26,
     "two_line_row_height": 54,
     "two_line_compact_row_height": 44,
+    "tile_min_width": 260,
+    "tile_height": 108,
     "menu_row_height": 32,
     "menu_compact_row_height": 28,
     "menu_item_radius": 4,

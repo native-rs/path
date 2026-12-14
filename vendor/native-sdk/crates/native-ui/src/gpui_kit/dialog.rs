@@ -10,6 +10,8 @@ use gpui::{
 struct DialogState {
     /// The two buttons: cancel, confirm.
     stops: [FocusHandle; 2],
+    /// The buttons of the dialog's own actions, in their order.
+    extra: Vec<FocusHandle>,
     restore: Option<FocusHandle>,
     taken: bool,
 }
@@ -29,6 +31,7 @@ pub struct Dialog {
     cancel: SharedString,
     destructive: bool,
     busy: bool,
+    actions: Vec<(SharedString, Handler<ClickEvent>)>,
     on_confirm: Option<Handler<ClickEvent>>,
     on_cancel: Option<Handler<ClickEvent>>,
 }
@@ -50,6 +53,7 @@ impl Dialog {
             cancel: "Отмена".into(),
             destructive: false,
             busy: false,
+            actions: Vec::new(),
             on_confirm: None,
             on_cancel: None,
         }
@@ -91,6 +95,19 @@ impl Dialog {
         self
     }
 
+    /// One more thing that can be done with the subject of the dialog ("Открыть папку"),
+    /// as a quiet button under the text. The dialog stays open; the program closes it in
+    /// the handler when the action should end it. Tab goes through these before the
+    /// buttons at the bottom.
+    pub fn action(
+        mut self,
+        label: impl Into<SharedString>,
+        f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.actions.push((label.into(), handler(f)));
+        self
+    }
+
     /// The action is running: the main button waits.
     pub fn busy(mut self, busy: bool) -> Self {
         self.busy = busy;
@@ -115,12 +132,17 @@ impl RenderOnce for Dialog {
         let state =
             window.use_keyed_state(sub_id(&self.id, "dialog"), cx, |window, cx| DialogState {
                 stops: [cx.focus_handle(), cx.focus_handle()],
+                extra: Vec::new(),
                 restore: window.focused(cx),
                 taken: false,
             });
-        let (stops, taken, restore) = {
+        if state.read(cx).extra.len() != self.actions.len() {
+            let handles = self.actions.iter().map(|_| cx.focus_handle()).collect();
+            state.update(cx, |s, _| s.extra = handles);
+        }
+        let (stops, extra, taken, restore) = {
             let s = state.read(cx);
-            (s.stops.clone(), s.taken, s.restore.clone())
+            (s.stops.clone(), s.extra.clone(), s.taken, s.restore.clone())
         };
         if !taken {
             window.focus(
@@ -178,8 +200,29 @@ impl RenderOnce for Dialog {
                     .map(|label| button(1, label, confirm.clone())),
             );
 
-        let key_stops = stops.clone();
-        let two = self.confirm.is_some();
+        let actions =
+            (!self.actions.is_empty()).then(|| {
+                div().flex().flex_wrap().gap(dip(m.gap_sm)).children(
+                    self.actions.iter().zip(&extra).enumerate().map(
+                        |(at, ((label, action), stop))| {
+                            let action = action.clone();
+                            Button::new(("dialog-action", at), label.clone())
+                                .focus(stop.clone(), stop.is_focused(window) && ring)
+                                .on_click(move |event, window, cx| action(event, window, cx))
+                        },
+                    ),
+                )
+            });
+        // Tab order: the dialog's own actions, then cancel and the main button.
+        let key_stops: Vec<FocusHandle> = extra
+            .into_iter()
+            .chain(
+                stops
+                    .iter()
+                    .take(1 + usize::from(self.confirm.is_some()))
+                    .cloned(),
+            )
+            .collect();
         let panel = div()
             .id(self.id)
             .occlude()
@@ -201,9 +244,16 @@ impl RenderOnce for Dialog {
                 cx.stop_propagation();
                 match event.keystroke.key.as_str() {
                     "escape" => cancel(&ClickEvent::default(), window, cx),
-                    "tab" | "left" | "right" if two => {
-                        let at = usize::from(key_stops[0].is_focused(window));
-                        window.focus(&key_stops[at], cx);
+                    key @ ("tab" | "left" | "right") if key_stops.len() > 1 => {
+                        let len = key_stops.len();
+                        let at = key_stops
+                            .iter()
+                            .position(|stop| stop.is_focused(window))
+                            .unwrap_or(0);
+                        let back =
+                            key == "left" || (key == "tab" && event.keystroke.modifiers.shift);
+                        let next = if back { at + len - 1 } else { at + 1 } % len;
+                        window.focus(&key_stops[next], cx);
                     }
                     _ => {}
                 }
@@ -215,6 +265,7 @@ impl RenderOnce for Dialog {
                     .child(self.title),
             )
             .children(self.text.map(|text| div().child(text)))
+            .children(actions)
             .children(self.error.map(|error| {
                 div()
                     .flex()

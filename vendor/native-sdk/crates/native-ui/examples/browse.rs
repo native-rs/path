@@ -2,7 +2,7 @@
 //!
 //!   cargo run -p native-ui --features gpui --example browse
 //!
-//! F2 switches system / light / dark. `NATIVE_PROFILE="theme=dark;accent=green;density=compact"`
+//! F2 switches system / light / dark, F3 shows the notes as tiles. `NATIVE_PROFILE="theme=dark;accent=green;density=compact"`
 //! starts with another profile.
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
@@ -76,6 +76,7 @@ mod app {
         search: Entity<InputState>,
         screen: Screen,
         selected: Vec<usize>,
+        tiles: bool,
         newest_first: bool,
         section: usize,
         autosave: bool,
@@ -98,6 +99,7 @@ mod app {
                 search,
                 screen: Screen::Notes,
                 selected: Vec::new(),
+                tiles: false,
                 newest_first: true,
                 section: 0,
                 autosave: true,
@@ -145,6 +147,7 @@ mod app {
                 .collect();
             let view = cx.entity();
             List::new("notes", rows)
+                .tiles(self.tiles)
                 .multiple(true)
                 .selected(self.selected.iter().copied())
                 .empty("Ничего не найдено")
@@ -318,18 +321,27 @@ mod app {
                     self.said.clone(),
                     format!("Заметок: {count}, выбрано: {}", self.selected.len()),
                 )
-                .on_key(|event, _, cx| {
-                    if event.keystroke.key == "f2" {
-                        Self::set_profile(
-                            |p| {
-                                p.mode = match p.mode {
-                                    ThemeMode::System => ThemeMode::Light,
-                                    ThemeMode::Light => ThemeMode::Dark,
-                                    ThemeMode::Dark => ThemeMode::System,
-                                }
-                            },
-                            cx,
-                        );
+                .on_key({
+                    let view = cx.entity();
+                    move |event, _, cx| {
+                        if event.keystroke.key == "f3" {
+                            view.update(cx, |this, cx| {
+                                this.tiles = !this.tiles;
+                                cx.notify();
+                            });
+                        }
+                        if event.keystroke.key == "f2" {
+                            Self::set_profile(
+                                |p| {
+                                    p.mode = match p.mode {
+                                        ThemeMode::System => ThemeMode::Light,
+                                        ThemeMode::Light => ThemeMode::Dark,
+                                        ThemeMode::Dark => ThemeMode::System,
+                                    }
+                                },
+                                cx,
+                            );
+                        }
                     }
                 });
             match self.screen {

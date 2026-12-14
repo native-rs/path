@@ -8,7 +8,7 @@ use crate::{Control, Icon, Interaction};
 use gpui::{
     AnyElement, App, ClickEvent, ElementId, FocusHandle, IntoElement, KeyDownEvent, MouseButton,
     MouseDownEvent, Pixels, Point, RenderOnce, ScrollStrategy, SharedString,
-    UniformListScrollHandle, Window, div, prelude::*, uniform_list,
+    UniformListScrollHandle, Window, canvas, div, prelude::*, uniform_list,
 };
 use std::rc::Rc;
 
@@ -107,6 +107,10 @@ struct ListState {
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
     cursor: usize,
+    /// Items in one line: 1 for rows, the number of columns for tiles.
+    columns: usize,
+    /// The width the list got, known after the first paint.
+    width: Pixels,
     /// Where a Shift selection started.
     anchor: usize,
     /// The open row menu: the row, and the pointer position unless opened by the keyboard.
@@ -119,12 +123,16 @@ struct ListState {
 ///
 /// Rows selected in a run form one block. Only the rows on screen are built, so a long list
 /// costs what its visible part costs.
+///
+/// [`tiles`](Self::tiles) shows the same items as a grid of tiles: the same selection, menu,
+/// actions and keys, and ← → move inside a line of tiles.
 #[derive(IntoElement)]
 pub struct List {
     id: ElementId,
     rows: Vec<ListRow>,
     selected: Vec<usize>,
     multiple: bool,
+    tiles: bool,
     empty: Option<SharedString>,
     on_select: Option<Handler<Vec<usize>>>,
     on_open: Option<Handler<usize>>,
@@ -139,6 +147,7 @@ impl List {
             rows,
             selected: Vec::new(),
             multiple: false,
+            tiles: false,
             empty: None,
             on_select: None,
             on_open: None,
@@ -156,6 +165,14 @@ impl List {
     /// Lets Shift, Ctrl and Ctrl+A select several rows.
     pub fn multiple(mut self, multiple: bool) -> Self {
         self.multiple = multiple;
+        self
+    }
+
+    /// Shows the items as a grid of tiles instead of rows. A tile holds the icon, the title
+    /// and subtitle, and under them the detail and the actions. The number of columns follows
+    /// the width; a narrow window has one.
+    pub fn tiles(mut self, tiles: bool) -> Self {
+        self.tiles = tiles;
         self
     }
 
@@ -210,29 +227,51 @@ impl RenderOnce for List {
             focus: cx.focus_handle().tab_stop(true),
             scroll: UniformListScrollHandle::new(),
             cursor: 0,
+            columns: 1,
+            width: Pixels::ZERO,
             anchor: 0,
             menu: None,
         });
-        let (focus, scroll, cursor, open_menu) = {
+        let (focus, scroll, cursor, open_menu, width) = {
             let s = state.read(cx);
             (
                 s.focus.clone(),
                 s.scroll.clone(),
                 s.cursor.min(len - 1),
                 s.menu,
+                s.width,
             )
         };
+        let tiles = self.tiles;
+        let columns = if tiles {
+            // Before the first paint the window's width stands in for the list's.
+            let width = if width > Pixels::ZERO {
+                f32::from(width)
+            } else {
+                f32::from(window.viewport_size().width) - f32::from(m.sidebar_width)
+            } - f32::from(m.gap_xs) * 2.0;
+            let (tile, gap) = (f32::from(m.tile_min_width), f32::from(m.gap_sm));
+            (((width + gap) / (tile + gap)) as usize).max(1)
+        } else {
+            1
+        };
+        if state.read(cx).columns != columns {
+            state.update(cx, |s, _| s.columns = columns);
+        }
         let ring = focus.is_focused(window) && window.last_input_was_keyboard();
         let narrow = f32::from(window.viewport_size().width) < f32::from(m.command_labels_below);
         let two_lines = self.rows.iter().any(|row| row.subtitle.is_some());
-        let height = if two_lines {
+        let height = if tiles {
+            m.tile_height
+        } else if two_lines {
             m.two_line_row_height
         } else {
             m.row_height
         };
         let page = ((f32::from(window.viewport_size().height) / f32::from(height)) as usize)
             .saturating_sub(4)
-            .max(1);
+            .max(1)
+            * columns;
         let rows = Rc::new(self.rows);
         let selected = Rc::new(self.selected);
         let multiple = self.multiple;
@@ -268,7 +307,8 @@ impl RenderOnce for List {
                         if !extend {
                             s.anchor = row;
                         }
-                        s.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+                        s.scroll
+                            .scroll_to_item(row / s.columns.max(1), ScrollStrategy::Nearest);
                         cx.notify();
                     });
                     if let Some(on_select) = &on_select {
@@ -291,142 +331,205 @@ impl RenderOnce for List {
                 menu_for.is_some(),
             );
             let focus = focus.clone();
-            uniform_list("rows", len, move |range, window, cx| {
-                range
-                    .map(|index| {
-                        let row = &rows[index];
-                        let is_selected = selected.contains(&index);
-                        let interaction = Interaction {
-                            selected: is_selected,
-                            disabled: row.disabled,
-                            keyboard_focus: ring && cursor == index,
-                            ..Default::default()
-                        };
-                        let paint = t.paint(Control::Row, interaction);
-                        let hover = t.paint(
-                            Control::Row,
-                            Interaction {
-                                hovered: true,
-                                ..interaction
-                            },
-                        );
-                        // A run of selected rows is one block: only its outer corners are round.
-                        let joins_up = is_selected && index > 0 && selected.contains(&(index - 1));
-                        let joins_down = is_selected && selected.contains(&(index + 1));
-                        let radius = dip(m.control_radius);
-                        let leading = match (&row.leading, row.icon) {
-                            (Some(leading), _) => Some(leading(window, cx)),
-                            (None, Some(icon)) => {
-                                Some(icon_in(icon, paint.muted, cx).into_any_element())
-                            }
-                            (None, None) => None,
-                        };
-                        let actions = row.actions.iter().enumerate().map(|(at, action)| {
-                            let on_action = on_action.clone();
-                            let click = move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                                if let Some(on_action) = &on_action {
-                                    on_action(&(index, at), window, cx);
-                                }
-                            };
-                            let id = ElementId::NamedInteger(
-                                "row-action".into(),
-                                (index * 8 + at) as u64,
-                            );
-                            match action.icon {
-                                Some(icon) => IconButton::new(id, icon, action.label.clone())
-                                    .disabled(row.disabled)
-                                    .on_click(click)
-                                    .into_any_element(),
-                                None => {
-                                    let button = Button::new(id, action.label.clone())
-                                        .disabled(row.disabled)
-                                        .on_click(click);
-                                    if action.primary {
-                                        button.primary().into_any_element()
-                                    } else {
-                                        button.into_any_element()
-                                    }
-                                }
-                            }
-                        });
-                        let (choose_click, choose_menu) = (choose.clone(), choose.clone());
-                        let (on_open, focus, focus_menu) =
-                            (on_open.clone(), focus.clone(), focus.clone());
-                        let (state, was_selected) = (state.clone(), is_selected);
-                        let mut element = div()
-                            .id(("row", index))
-                            .h(dip(height))
-                            .w_full()
-                            .flex()
-                            .items_center()
-                            .gap(dip(m.gap_md))
-                            .px(dip(m.gap_md))
-                            .bg(fill(paint.fill))
-                            .text_color(gpui_rgb(paint.text))
-                            .when(paint.opacity < 1.0, |s| s.opacity(paint.opacity))
-                            .when(!joins_up, |s| s.rounded_t(radius))
-                            .when(!joins_down, |s| s.rounded_b(radius))
-                            .border(dip(m.focus_width))
-                            .border_color(match paint.focus {
-                                Some(focus) => gpui_rgb(focus),
-                                None => gpui::rgba(0),
-                            })
-                            .children(leading)
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .child(div().truncate().child(row.title.clone()))
-                                    .children(row.subtitle.clone().map(|subtitle| {
-                                        div()
-                                            .truncate()
-                                            .text_size(dip(t.typography.secondary_size))
-                                            .text_color(gpui_rgb(paint.muted))
-                                            .child(subtitle)
-                                    })),
-                            )
-                            .children(row.badge.clone().map(Badge::new))
-                            .children(row.detail.clone().filter(|_| !narrow).map(|detail| {
-                                div()
-                                    .flex_none()
-                                    .text_size(dip(t.typography.secondary_size))
-                                    .text_color(gpui_rgb(paint.muted))
-                                    .child(detail)
-                            }))
-                            .children(actions);
-                        if !row.disabled {
-                            element = element.hover(move |s| s.bg(fill(hover.fill))).on_click(
-                                move |event: &ClickEvent, window, cx| {
-                                    window.focus(&focus, cx);
-                                    let keys = event.modifiers();
-                                    choose_click(index, keys.shift, keys.control, window, cx);
-                                    if event.click_count() == 2
-                                        && let Some(on_open) = &on_open
-                                    {
-                                        on_open(&index, window, cx);
-                                    }
-                                },
-                            );
-                            if has_menu {
-                                element = element.on_mouse_down(
-                                    MouseButton::Right,
-                                    move |event: &MouseDownEvent, window, cx| {
-                                        window.focus(&focus_menu, cx);
-                                        if !was_selected {
-                                            choose_menu(index, false, false, window, cx);
-                                        }
-                                        state.update(cx, |s, cx| {
-                                            s.cursor = index;
-                                            s.menu = Some((index, Some(event.position)));
-                                            cx.notify();
-                                        });
-                                    },
-                                );
+            let item = move |index: usize, window: &mut Window, cx: &mut App| {
+                let row = &rows[index];
+                let is_selected = selected.contains(&index);
+                let interaction = Interaction {
+                    selected: is_selected,
+                    disabled: row.disabled,
+                    keyboard_focus: ring && cursor == index,
+                    ..Default::default()
+                };
+                let paint = t.paint(Control::Row, interaction);
+                let hover = t.paint(
+                    Control::Row,
+                    Interaction {
+                        hovered: true,
+                        ..interaction
+                    },
+                );
+                // A run of selected rows is one block: only its outer corners are round.
+                let joins_up =
+                    !tiles && is_selected && index > 0 && selected.contains(&(index - 1));
+                let joins_down = !tiles && is_selected && selected.contains(&(index + 1));
+                let radius = dip(m.control_radius);
+                let leading = match (&row.leading, row.icon) {
+                    (Some(leading), _) => Some(leading(window, cx)),
+                    (None, Some(icon)) => Some(icon_in(icon, paint.muted, cx).into_any_element()),
+                    (None, None) => None,
+                };
+                let actions = row.actions.iter().enumerate().map(|(at, action)| {
+                    let on_action = on_action.clone();
+                    let click = move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                        if let Some(on_action) = &on_action {
+                            on_action(&(index, at), window, cx);
+                        }
+                    };
+                    let id = ElementId::NamedInteger("row-action".into(), (index * 8 + at) as u64);
+                    match action.icon {
+                        Some(icon) => IconButton::new(id, icon, action.label.clone())
+                            .disabled(row.disabled)
+                            .on_click(click)
+                            .into_any_element(),
+                        None => {
+                            let button = Button::new(id, action.label.clone())
+                                .disabled(row.disabled)
+                                .on_click(click);
+                            if action.primary {
+                                button.primary().into_any_element()
+                            } else {
+                                button.into_any_element()
                             }
                         }
-                        element
+                    }
+                });
+                let (choose_click, choose_menu) = (choose.clone(), choose.clone());
+                let (on_open, focus, focus_menu) = (on_open.clone(), focus.clone(), focus.clone());
+                let (state, was_selected) = (state.clone(), is_selected);
+                let actions: Vec<AnyElement> = actions.collect();
+                let words = div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(div().truncate().child(row.title.clone()))
+                    .children(row.subtitle.clone().map(|subtitle| {
+                        div()
+                            .truncate()
+                            .text_size(dip(t.typography.secondary_size))
+                            .text_color(gpui_rgb(paint.muted))
+                            .child(subtitle)
+                    }));
+                let detail = row.detail.clone().map(|detail| {
+                    div()
+                        .text_size(dip(t.typography.secondary_size))
+                        .text_color(gpui_rgb(paint.muted))
+                        .child(detail)
+                });
+                let element = div()
+                    .id(("row", index))
+                    .bg(fill(paint.fill))
+                    .text_color(gpui_rgb(paint.text))
+                    .when(paint.opacity < 1.0, |s| s.opacity(paint.opacity));
+                let mut element = if tiles {
+                    // A tile keeps a hairline so that it reads as one item at rest;
+                    // the focus ring replaces it without moving what is inside.
+                    let edge = if paint.focus.is_some() {
+                        m.focus_width
+                    } else {
+                        m.hairline_width
+                    };
+                    element
+                        .flex_1()
+                        .min_w_0()
+                        .h(dip(height))
+                        .flex()
+                        .flex_col()
+                        .justify_between()
+                        .p(dip(m.gap_md - edge))
+                        .rounded(radius)
+                        .border(dip(edge))
+                        .border_color(gpui_rgb(paint.focus.unwrap_or(t.colors.rule)))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(dip(m.gap_md))
+                                .children(leading)
+                                .child(words)
+                                .children(row.badge.clone().map(Badge::new)),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(dip(m.gap_sm))
+                                .min_h(dip(m.button_height))
+                                .child(div().flex_1().min_w_0().truncate().children(detail))
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .flex()
+                                        .gap(dip(m.gap_xs))
+                                        .children(actions),
+                                ),
+                        )
+                } else {
+                    element
+                        .h(dip(height))
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .gap(dip(m.gap_md))
+                        .px(dip(m.gap_md))
+                        .when(!joins_up, |s| s.rounded_t(radius))
+                        .when(!joins_down, |s| s.rounded_b(radius))
+                        .border(dip(m.focus_width))
+                        .border_color(match paint.focus {
+                            Some(focus) => gpui_rgb(focus),
+                            None => gpui::rgba(0),
+                        })
+                        .children(leading)
+                        .child(words)
+                        .children(row.badge.clone().map(Badge::new))
+                        .children(detail.filter(|_| !narrow).map(|d| d.flex_none()))
+                        .children(actions)
+                };
+                if !row.disabled {
+                    element = element.hover(move |s| s.bg(fill(hover.fill))).on_click(
+                        move |event: &ClickEvent, window, cx| {
+                            window.focus(&focus, cx);
+                            let keys = event.modifiers();
+                            choose_click(index, keys.shift, keys.control, window, cx);
+                            if event.click_count() == 2
+                                && let Some(on_open) = &on_open
+                            {
+                                on_open(&index, window, cx);
+                            }
+                        },
+                    );
+                    if has_menu {
+                        element = element.on_mouse_down(
+                            MouseButton::Right,
+                            move |event: &MouseDownEvent, window, cx| {
+                                window.focus(&focus_menu, cx);
+                                if !was_selected {
+                                    choose_menu(index, false, false, window, cx);
+                                }
+                                state.update(cx, |s, cx| {
+                                    s.cursor = index;
+                                    s.menu = Some((index, Some(event.position)));
+                                    cx.notify();
+                                });
+                            },
+                        );
+                    }
+                }
+                element
+            };
+            let lines = len.div_ceil(columns);
+            uniform_list("rows", lines, move |range, window, cx| {
+                range
+                    .map(|line| {
+                        if !tiles {
+                            return item(line, window, cx).into_any_element();
+                        }
+                        // One line of tiles: equal shares of the width, the last line padded.
+                        div()
+                            .w_full()
+                            .h(dip(height + m.gap_sm))
+                            .pb(dip(m.gap_sm))
+                            .flex()
+                            .gap(dip(m.gap_sm))
+                            .children((0..columns).map(|column| {
+                                let index = line * columns + column;
+                                if index < len {
+                                    item(index, window, cx).into_any_element()
+                                } else {
+                                    div().flex_1().min_w_0().into_any_element()
+                                }
+                            }))
+                            .into_any_element()
                     })
                     .collect::<Vec<_>>()
             })
@@ -456,6 +559,7 @@ impl RenderOnce for List {
 
         let (on_open, on_select, has_menu) = (self.on_open, self.on_select, self.menu.is_some());
         let key_focus = focus.clone();
+        let measured = state.clone();
         div()
             .id(self.id)
             .track_focus(&focus)
@@ -472,8 +576,11 @@ impl RenderOnce for List {
                 let key = event.keystroke.key.as_str();
                 let mods = event.keystroke.modifiers;
                 let target = match key {
-                    "up" => Some(cursor.saturating_sub(1)),
-                    "down" => Some((cursor + 1).min(len - 1)),
+                    "up" if cursor >= columns => Some(cursor - columns),
+                    "down" if cursor + columns < len => Some(cursor + columns),
+                    "up" | "down" => Some(cursor),
+                    "left" if tiles => Some(cursor.saturating_sub(1)),
+                    "right" if tiles => Some((cursor + 1).min(len - 1)),
                     "home" => Some(0),
                     "end" => Some(len - 1),
                     "pageup" => Some(cursor.saturating_sub(page)),
@@ -524,6 +631,28 @@ impl RenderOnce for List {
                 }
                 cx.stop_propagation();
             })
+            .child(
+                // The width decides how many tiles fit in a line.
+                canvas(
+                    {
+                        let state = measured;
+                        move |area, window, cx| {
+                            if state.read(cx).width != area.size.width {
+                                let state = state.clone();
+                                window.defer(cx, move |_, cx| {
+                                    state.update(cx, |s, cx| {
+                                        s.width = area.size.width;
+                                        cx.notify();
+                                    })
+                                });
+                            }
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
             .child(list)
             .children(menu)
             .into_any_element()
