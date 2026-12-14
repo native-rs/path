@@ -2982,29 +2982,112 @@ show_hidden = true").unwrap();
     }
 }
 
-/// Where data that can be rebuilt lives (remembered folder sizes): `%LOCALAPPDATA%\rustyfiles`,
-/// or `RUSTYFILES_CONFIG_DIR` when set, so test copies keep their data apart.
+fn config_dir_override() -> Option<std::path::PathBuf> {
+    std::env::var_os("PATH_CONFIG_DIR")
+        .filter(|d| !d.is_empty())
+        .or_else(|| std::env::var_os("RUSTYFILES_CONFIG_DIR").filter(|d| !d.is_empty()))
+        .map(std::path::PathBuf::from)
+}
+
+/// Moves a legacy `rustyfiles` data folder to `Path` once when the new folder does not exist yet.
+/// When both folders already exist, keeps any existing files in `target` untouched and fills in
+/// missing top-level entries from `legacy` if `target` has no `settings.toml` yet.
+fn is_real_dir(path: &std::path::Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_dir())
+}
+
+fn move_missing_entries(src: &std::path::Path, dst: &std::path::Path, skip_settings: bool, merge_icon_themes: bool) -> bool {
+    let mut all_moved = true;
+    if let Ok(entries) = std::fs::read_dir(src) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            if skip_settings && name == "settings.toml" {
+                continue;
+            }
+            let src_path = entry.path();
+            let dst_path = dst.join(&name);
+            if !dst_path.exists() {
+                if let Err(e) = std::fs::rename(&src_path, &dst_path) {
+                    log::warn!("settings: could not move {} to {}: {e}", src_path.display(), dst_path.display());
+                    all_moved = false;
+                }
+            } else if merge_icon_themes && (name == "icon-themes" || name == "themes") && is_real_dir(&src_path) && is_real_dir(&dst_path) {
+                if move_missing_entries(&src_path, &dst_path, false, false) {
+                    let _ = std::fs::remove_dir(&src_path);
+                } else {
+                    all_moved = false;
+                }
+            }
+        }
+    }
+    all_moved
+}
+
+/// Falls back to the legacy folder if the initial rename fails (e.g. an open handle) so settings are never lost.
+fn migrate_dir_if_needed(legacy: std::path::PathBuf, target: std::path::PathBuf) -> std::path::PathBuf {
+    if !legacy.exists() {
+        return target;
+    }
+    if !target.exists() {
+        return match std::fs::rename(&legacy, &target) {
+            Ok(()) => target,
+            Err(e) => {
+                log::warn!("settings: could not migrate {} to {}: {e}", legacy.display(), target.display());
+                legacy
+            }
+        };
+    }
+    if !target.join("settings.toml").exists() && legacy.join("settings.toml").exists() {
+        let all_siblings_moved = move_missing_entries(&legacy, &target, true, true);
+        let legacy_settings = legacy.join("settings.toml");
+        let target_settings = target.join("settings.toml");
+        if all_siblings_moved {
+            if let Err(e) = std::fs::rename(&legacy_settings, &target_settings) {
+                log::warn!("settings: could not move {} to {}: {e}", legacy_settings.display(), target_settings.display());
+            } else {
+                let _ = std::fs::remove_dir(&legacy);
+            }
+        } else {
+            // Keep legacy settings.toml as the pending-migration sentinel so the next launch
+            // retries any locked sibling (e.g. bookmarks.toml), while this launch still sees settings.
+            if let Err(e) = std::fs::copy(&legacy_settings, &target_settings) {
+                log::warn!("settings: could not copy {} to {}: {e}", legacy_settings.display(), target_settings.display());
+            }
+        }
+    } else if legacy.join("settings.toml").exists() {
+        // Retry any siblings left behind by an earlier partial migration where settings.toml was copied.
+        let all_siblings_moved = move_missing_entries(&legacy, &target, true, true);
+        if all_siblings_moved {
+            let _ = std::fs::remove_file(legacy.join("settings.toml"));
+            let _ = std::fs::remove_dir(&legacy);
+        }
+    }
+    target
+}
+
+/// Where data that can be rebuilt lives (remembered folder sizes): `%LOCALAPPDATA%\Path`,
+/// or `PATH_CONFIG_DIR` / `RUSTYFILES_CONFIG_DIR` when set, so test copies keep their data apart.
 pub fn local_data_dir() -> Option<std::path::PathBuf> {
-    if let Some(d) = std::env::var_os("RUSTYFILES_CONFIG_DIR").filter(|d| !d.is_empty()) {
-        return Some(std::path::PathBuf::from(d));
+    if let Some(d) = config_dir_override() {
+        return Some(d);
     }
     // the portable copy keeps everything in its own folder (issue 71)
     if let Some(d) = rf_win::portable::data_dir() {
         return Some(d);
     }
-    dirs::data_local_dir().map(|d| d.join("rustyfiles"))
+    dirs::data_local_dir().map(|d| migrate_dir_if_needed(d.join("rustyfiles"), d.join("Path")))
 }
 
-/// `%APPDATA%\rustyfiles`, or `RUSTYFILES_CONFIG_DIR` when set (portable use, tests).
+/// `%APPDATA%\Path`, or `PATH_CONFIG_DIR` / `RUSTYFILES_CONFIG_DIR` when set (portable use, tests).
 pub fn app_dir() -> Option<std::path::PathBuf> {
-    if let Some(d) = std::env::var_os("RUSTYFILES_CONFIG_DIR").filter(|d| !d.is_empty()) {
-        return Some(std::path::PathBuf::from(d));
+    if let Some(d) = config_dir_override() {
+        return Some(d);
     }
     // the portable copy: its own `data` folder (`rf_win::portable`, issue 71)
     if let Some(d) = rf_win::portable::data_dir() {
         return Some(d);
     }
-    dirs::config_dir().map(|d| d.join("rustyfiles"))
+    dirs::config_dir().map(|d| migrate_dir_if_needed(d.join("rustyfiles"), d.join("Path")))
 }
 
 #[cfg(test)]
@@ -3318,10 +3401,9 @@ fn sync_name_index(on: bool, excluded: &[String], hard_drives: bool, drives: &[S
             return;
         }
         // a copy with its own settings folder (tests, portable) keeps its index there too
-        let dir = match std::env::var_os("RUSTYFILES_CONFIG_DIR").map(std::path::PathBuf::from).or_else(rf_win::portable::data_dir) {
-            Some(cfg) => cfg.join("index"),
-            None => std::env::var_os("LOCALAPPDATA").map_or_else(std::env::temp_dir, std::path::PathBuf::from).join("rustyfiles").join("index"),
-        };
+        let dir = local_data_dir()
+            .unwrap_or_else(|| std::env::temp_dir().join("Path"))
+            .join("index");
         // RUSTYFILES_INDEX_ROOTS="E:\;F:\" picks the roots (testing)
         let roots = match std::env::var("RUSTYFILES_INDEX_ROOTS") {
             Ok(v) => v.split(';').filter(|s| !s.is_empty()).map(std::path::PathBuf::from).collect(),
