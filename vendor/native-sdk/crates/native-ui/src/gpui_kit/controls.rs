@@ -455,7 +455,6 @@ impl RenderOnce for Slider {
             } - thumb)
                 .max(1.0)
         };
-        let travel = travel_in(*bounds.read(cx));
         let mut root = div()
             .id(self.id)
             .relative()
@@ -472,14 +471,7 @@ impl RenderOnce for Slider {
                 let bounds = bounds.clone();
                 let (drag, change) = (dragging.clone(), self.on_change.clone());
                 canvas(
-                    move |area, _, cx| {
-                        if *bounds.read(cx) != area {
-                            bounds.update(cx, |b, cx| {
-                                *b = area;
-                                cx.notify();
-                            })
-                        }
-                    },
+                    move |area, _, cx| bounds.update(cx, |b, _| *b = area),
                     move |area, _, window, _| {
                         // A drag follows the pointer anywhere in the window until release.
                         let Some(change) = change else { return };
@@ -506,32 +498,56 @@ impl RenderOnce for Slider {
                     .w_full()
                     .h(dip(m.slider_track))
                     .rounded(dip(m.slider_track / 2))
+                    .relative()
                     .bg(gpui_rgb(theme.colors.pressed))
+                    // The filled part and the thumb are placed as shares of the width the
+                    // slider got in this frame, so they never lag behind a resize.
                     .child(
                         div()
                             .h_full()
-                            .w(px(thumb / 2.0 + travel * value))
-                            .rounded(dip(m.slider_track / 2))
+                            .w(px(thumb / 2.0))
+                            .rounded_l(dip(m.slider_track / 2))
                             .bg(gpui_rgb(theme.colors.action)),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .left(px(thumb / 2.0))
+                            .right(px(thumb / 2.0))
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(gpui::relative(value))
+                                    .bg(gpui_rgb(theme.colors.action)),
+                            ),
                     ),
             )
             .child(
                 div()
                     .absolute()
-                    .left(px(travel * value))
-                    .size(dip(m.slider_thumb))
-                    .rounded(dip(m.slider_thumb / 2))
-                    .bg(gpui_rgb(theme.colors.paper))
-                    .border(dip(if visible {
-                        m.focus_width
-                    } else {
-                        m.hairline_width
-                    }))
-                    .border_color(gpui_rgb(if visible {
-                        theme.colors.focus
-                    } else {
-                        theme.colors.edge
-                    })),
+                    .left_0()
+                    .right(px(thumb))
+                    .h(dip(m.slider_thumb))
+                    .child(
+                        div()
+                            .absolute()
+                            .left(gpui::relative(value))
+                            .size(dip(m.slider_thumb))
+                            .rounded(dip(m.slider_thumb / 2))
+                            .bg(gpui_rgb(theme.colors.paper))
+                            .border(dip(if visible {
+                                m.focus_width
+                            } else {
+                                m.hairline_width
+                            }))
+                            .border_color(gpui_rgb(if visible {
+                                theme.colors.focus
+                            } else {
+                                theme.colors.edge
+                            })),
+                    ),
             );
         let (Some(change), false) = (self.on_change, self.disabled) else {
             return root;
