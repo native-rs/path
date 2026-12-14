@@ -562,8 +562,14 @@ pub(crate) fn switch(id: impl Into<ElementId>, p: &Palette, on: bool, toggle: im
         crate::liquid::switch_track(id, p, on, false, toggle)
     } else {
         // (the sizes and the paint of the switch are the native. design's, the ones Hub's switch has)
-        let m = crate::theme::path_theme(p.dark).metrics;
-        let look = crate::theme::path_theme(p.dark).paint(native_ui::Control::Switch, native_ui::Interaction { selected: on, ..Default::default() });
+        let theme = crate::theme::path_theme(p.dark);
+        let m = theme.metrics;
+        let thumb_color: Hsla = if on {
+            p.accent_text
+        } else {
+            let look = theme.paint(native_ui::Control::Switch, native_ui::Interaction { selected: false, ..Default::default() });
+            rgb(look.muted.hex()).into()
+        };
         let track = h_flex()
             .id(id)
             .w(px(f32::from(m.switch_width)))
@@ -572,9 +578,21 @@ pub(crate) fn switch(id: impl Into<ElementId>, p: &Palette, on: bool, toggle: im
             .items_center()
             .rounded_full()
             .when(on, |d| d.justify_end())
-            .child(div().size(px(f32::from(m.switch_thumb))).rounded_full().bg(rgb(look.muted.hex())))
+            .child(div().size(px(f32::from(m.switch_thumb))).rounded_full().bg(thumb_color))
             .on_click(move |_, window, cx| toggle(window, cx));
-        crate::path_controls::painted(track, p, native_ui::Control::Switch, native_ui::Interaction { selected: on, ..Default::default() }).into_any_element()
+        if on {
+            let fill = p.accent;
+            let track = track
+                .bg(fill)
+                .border(px(f32::from(m.hairline_width)))
+                .border_color(fill)
+                .cursor_pointer()
+                .hover(move |s| s.bg(fill.opacity(0.9)))
+                .active(move |s| s.bg(fill.opacity(0.8)));
+            crate::path_controls::keyboard_stop(track, crate::path_controls::focus_color(p)).into_any_element()
+        } else {
+            crate::path_controls::painted(track, p, native_ui::Control::Switch, native_ui::Interaction { selected: false, ..Default::default() }).into_any_element()
+        }
     };
     h_flex()
         .gap_3()

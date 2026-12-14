@@ -313,7 +313,10 @@ impl Palette {
         // buttons showed no hover while the file rows did. The wash gives the token's own colour over the paper.
         self.hover = if self.dark { hexa(0xFFFFFF, 0.04) } else { hexa(0x000000, 0.05) };
         self.pressed = hex(colors.pressed.hex());
-        self.selection = hex(colors.selected.hex());
+        self.selection = match path_accent() {
+            native_ui::Accent::Graphite => hex(colors.selected.hex()),
+            _ => hexa(colors.action.hex(), if self.dark { 0.22 } else { 0.15 }),
+        };
         self.selection_border = hex(colors.focus.hex());
         self.danger = hex(colors.danger.hex());
     }
