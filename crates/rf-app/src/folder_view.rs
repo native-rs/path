@@ -1712,7 +1712,7 @@ impl FolderView {
             let e = &self.entries[ei as usize];
             let selected = self.selected.contains(&ei);
             let cat = icons::category(e);
-            let shell_icon = self.parent_of(ei).map(|d| d.to_path_buf()).and_then(|d| self.images.update(cx, |c, cx| c.icon(&d, e, cx)));
+            let shell_icon = self.parent_of(ei).map(|d| d.to_path_buf()).and_then(|d| self.images.update(cx, |c, cx| c.icon(&d, e, cx))).or_else(|| self.pathless_icon(ei, cx));
             let overlay = self.overlay_of(ei, px(16.), cx);
             let e = &self.entries[ei as usize];
             let is_dir = e.is_dir();
@@ -6545,6 +6545,17 @@ impl FolderView {
         self.images.update(cx, |cache, cx| cache.namespace_icon_ui(&item.parsing, size, cx))
     }
 
+    /// The row icon of an item of a shell folder that has no file on disk (a phone's folder or photo): Windows' icon for a folder
+    /// or for the file's type. No picture was asked for such a row, and with "Windows' icons while pictures load" its place stayed empty.
+    fn pathless_icon(&self, ei: u32, cx: &mut Context<Self>) -> Option<Arc<RenderImage>> {
+        let item = self.shell_items.get(ei as usize)?;
+        if item.fs_path.is_some() || item.network_kind.is_some() {
+            return None;
+        }
+        let e = self.entries.get(ei as usize)?;
+        self.images.update(cx, |cache, _| cache.row_type_icon(e))
+    }
+
     fn item_type(&self, ei: u32, entry: &Entry) -> String {
         self.network_kind(ei).map_or_else(|| icons::type_label(entry), |kind| icons::network_list_label(kind).into())
     }
@@ -7911,7 +7922,8 @@ impl FolderView {
                 .parent_of(ei)
                 .map(|d| d.to_path_buf())
                 .and_then(|d| self.images.update(cx, |c, cx| c.icon(&d, e, cx)))
-                .or_else(|| self.network_icon(ei, 16, cx));
+                .or_else(|| self.network_icon(ei, 16, cx))
+                .or_else(|| self.pathless_icon(ei, cx));
             let overlay = self.overlay_of(ei, px(16.), cx);
             let e = &self.entries[ei as usize];
             let git_state = self.git.as_ref().and_then(|g| rf_win::git::state_for_child(g, self.parent_of(ei)?, &e.name));

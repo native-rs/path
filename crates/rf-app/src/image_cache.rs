@@ -948,6 +948,11 @@ impl ImageCache {
         (key_of(&[&"system-type-icon", &e.is_dir(), &ext, &size]), ext)
     }
 
+    /// Windows' icon for what a row is (a plain folder's, or its file type's), for an item that has no file on disk to ask about.
+    pub fn row_type_icon(&mut self, e: &Entry) -> Option<Arc<RenderImage>> {
+        self.type_icon(e, ICON_PX)
+    }
+
     fn type_icon(&mut self, e: &Entry, size: u32) -> Option<Arc<RenderImage>> {
         let (key, ext) = Self::type_icon_id(e, size);
         self.lookup(key, || {
