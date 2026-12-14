@@ -50,7 +50,7 @@ try {
         New-Item -ItemType Directory -Path (Join-Path $stage $directory) -Force | Out-Null
     }
     Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination (Join-Path $stage 'licenses/LICENSE-upstream.txt')
-    Copy-Item -LiteralPath (Join-Path $root 'crates/rf-app/assets/gravity/LICENSE') -Destination (Join-Path $stage 'licenses/LICENSE-gravity.txt')
+    Copy-Item -LiteralPath (Join-Path $root 'crates/rf-app/assets/fluent/LICENSE') -Destination (Join-Path $stage 'licenses/LICENSE-fluent-icons.txt')
     Copy-Item -LiteralPath $settings -Destination (Join-Path $stage 'data/settings.toml')
     Set-Content -LiteralPath (Join-Path $stage 'current/installed.path') -Value 'native.Path.Preview' -NoNewline -Encoding ascii
     New-Item -ItemType File -Path (Join-Path $stage '.portable') | Out-Null

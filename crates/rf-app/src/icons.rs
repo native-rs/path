@@ -1,4 +1,4 @@
-//! File categorization → symbol icon (Gravity) + type label.
+//! File categorization → symbol icon (Fluent) + type label.
 //! Native shell icons/thumbnails come later via rf-win; this is the instant, zero-I/O fallback.
 
 use crate::t;

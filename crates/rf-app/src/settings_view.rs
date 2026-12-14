@@ -5510,7 +5510,7 @@ fn about(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
                     ("gpui-kit", "Apache-2.0"),
                     ("Velopack", "MIT"),
                     ("windows-rs", "MIT / Apache-2.0"),
-                    ("Gravity UI Icons", "MIT"),
+                    ("Fluent UI System Icons", "MIT"),
                     ("Lucide icons", "ISC"),
                     ("RustyFiles — Özer Güzel", "MIT"),
                     ("Icons8", "icons8.com"),
