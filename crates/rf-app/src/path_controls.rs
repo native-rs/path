@@ -21,7 +21,25 @@ pub(crate) fn button(element: Stateful<Div>, palette: &Palette, enabled: bool, t
     keyboard_stop(element.cursor_pointer(), focus_color(palette))
 }
 
-pub(crate) fn keyboard_stop(element: Stateful<Div>, ring: Hsla) -> Stateful<Div> {
+thread_local! {
+    /// The control Tab on the settings page has just come to, until the key is let go: the control that then hears the key is it.
+    static COMING: std::cell::RefCell<Option<FocusHandle>> = const { std::cell::RefCell::new(None) };
+    /// The control to bring into view when it is next laid out.
+    static REVEAL: std::cell::RefCell<Option<ElementId>> = const { std::cell::RefCell::new(None) };
+    /// The settings page's scroll, as last drawn.
+    static PAGE: std::cell::RefCell<Option<ScrollHandle>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Tab has moved the keyboard to `stop` on the settings page: the page scrolls to it if it lies outside the part on screen (a
+/// control below the fold took the keyboard and its frame could not be seen).
+pub(crate) fn reveal(stop: FocusHandle, page: &ScrollHandle) {
+    COMING.with(|c| *c.borrow_mut() = Some(stop));
+    PAGE.with(|p| *p.borrow_mut() = Some(page.clone()));
+}
+
+pub(crate) fn keyboard_stop(mut element: Stateful<Div>, ring: Hsla) -> Stateful<Div> {
+    let id = element.interactivity().element_id.clone();
+    let laid = id.clone();
     element.tab_index(0).focus_visible(move |style| style.border_color(ring))
         .on_key_down(|event: &KeyDownEvent, window, cx| {
             let key = &event.keystroke;
@@ -34,6 +52,78 @@ pub(crate) fn keyboard_stop(element: Stateful<Div>, ring: Hsla) -> Stateful<Div>
                 cx.stop_propagation();
             }
         })
+        // (the control Tab came to hears the key let go, the innermost first; its place is known only when it is laid out)
+        .on_key_up(move |event: &KeyUpEvent, window, cx| {
+            if event.keystroke.key != "tab" {
+                return;
+            }
+            let here = COMING.with(|c| c.borrow().clone()).is_some_and(|stop| window.focused(cx).as_ref() == Some(&stop));
+            if COMING.with(|c| c.borrow_mut().take()).is_some() && here {
+                REVEAL.with(|r| *r.borrow_mut() = id.clone());
+                window.refresh();
+            }
+        })
+        .child(
+            canvas(
+                move |bounds, window, _| {
+                    if laid.is_none() || REVEAL.with(|r| *r.borrow() != laid) {
+                        return;
+                    }
+                    REVEAL.with(|r| *r.borrow_mut() = None);
+                    let Some(page) = PAGE.with(|p| p.borrow().clone()) else { return };
+                    let view = page.bounds();
+                    // (a control beside the page, in the list of pages, is not the page's to scroll to)
+                    if bounds.left() < view.left() || bounds.right() > view.right() {
+                        return;
+                    }
+                    let mut offset = page.offset();
+                    let margin = px(12.);
+                    if bounds.bottom() + margin > view.bottom() {
+                        offset.y -= bounds.bottom() + margin - view.bottom();
+                    } else if bounds.top() - margin < view.top() {
+                        offset.y += view.top() - (bounds.top() - margin);
+                    } else {
+                        return;
+                    }
+                    offset.y = offset.y.max(-page.max_offset().y).min(px(0.));
+                    page.set_offset(offset);
+                    window.request_animation_frame();
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_full(),
+        )
+}
+
+/// A fill of the native. design as a colour GPUI can paint: a wash keeps its opacity, so it reads over any surface.
+pub(crate) fn fill(fill: native_ui::Fill) -> Hsla {
+    match fill {
+        native_ui::Fill::Clear => transparent_black(),
+        native_ui::Fill::Solid(color) => rgb(color.hex()).into(),
+        native_ui::Fill::Wash { tint, opacity } => Hsla { a: opacity, ..rgb(tint.hex()).into() },
+    }
+}
+
+/// A control painted by the native. design: its fill at rest, under the pointer and pressed, its border, its words' colour and the
+/// keyboard's frame all come from `native_ui::Theme::paint`, the same call Hub's controls are painted with. Tab stops on it.
+pub(crate) fn painted(element: Stateful<Div>, palette: &Palette, control: native_ui::Control, state: native_ui::Interaction) -> Stateful<Div> {
+    let theme = crate::theme::path_theme(palette.dark);
+    let rest = theme.paint(control, state);
+    let hover = theme.paint(control, native_ui::Interaction { hovered: true, ..state });
+    let pressed = theme.paint(control, native_ui::Interaction { pressed: true, ..state });
+    let ring = theme.paint(control, native_ui::Interaction { keyboard_focus: true, ..state }).focus;
+    let element = element
+        // (the words keep the colour of the page they are on: a theme of the user's own sets it, and the washes read over any page)
+        .bg(fill(rest.fill))
+        .border(px(f32::from(theme.metrics.hairline_width)))
+        .border_color(rest.border.map_or(transparent_black(), |c| rgb(c.hex()).into()))
+        .opacity(rest.opacity);
+    if state.disabled || state.busy {
+        return element;
+    }
+    let element = element.cursor_pointer().hover(move |s| s.bg(fill(hover.fill))).active(move |s| s.bg(fill(pressed.fill)));
+    keyboard_stop(element, ring.map_or(focus_color(palette), |c| rgb(c.hex()).into()))
 }
 
 pub(crate) fn focus_color(palette: &Palette) -> Hsla {

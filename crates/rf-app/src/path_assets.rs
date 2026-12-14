@@ -3,14 +3,18 @@ use std::borrow::Cow;
 
 pub(crate) struct PathAssets;
 
+/// A command icon of native. by its file name in `native-rs/design`: the one set every native. app draws, read from `native-ui`
+/// so Path carries no copy of it.
+fn fluent(file: &str) -> Option<&'static [u8]> {
+    native_ui::Icon::ALL.iter().find(|icon| icon.name() == file)?.svg()
+}
+
 macro_rules! path_icons {
     ($($family:ident { $($name:literal => $file:literal,)* })+) => {
         impl AssetSource for PathAssets {
             fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
                 match path {
-                    $($(concat!("icons/", $name, ".svg") => Ok(Some(Cow::Borrowed(
-                        include_bytes!(concat!("../assets/", stringify!($family), "/", $file, ".svg"))
-                    ))),)*)+
+                    $($(concat!("icons/", $name, ".svg") => Ok($family($file).map(Cow::Borrowed)),)*)+
                     _ => AllAssets.load(path),
                 }
             }

@@ -175,10 +175,10 @@ pub fn parse_hex(s: &str) -> Option<Hsla> {
     }
 }
 
-/// Puts the theme's colours over a palette (its dark or light set, as the palette is).
-pub fn apply(p: &mut Palette) {
+/// Puts the theme's colours over a palette: its dark set or its light one.
+pub fn apply(p: &mut Palette, dark: bool) {
     let Some(t) = current() else { return };
-    let set = if p.dark { &t.dark } else { &t.light };
+    let set = if dark { &t.dark } else { &t.light };
     for (k, c) in set {
         if let Some(slot) = field(p, k) {
             *slot = *c;

@@ -2658,6 +2658,11 @@ pub fn apply_component_theme(cx: &mut App) {
         ThemePref::Dark | ThemePref::Black => Theme::change(ThemeMode::Dark, None, cx),
         ThemePref::System => Theme::sync_system_appearance(None, cx),
     }
+    let base_dark = Theme::global(cx).mode.is_dark();
+    let eff_dark = crate::theme::effective_dark(base_dark);
+    if eff_dark != base_dark {
+        Theme::change(if eff_dark { ThemeMode::Dark } else { ThemeMode::Light }, None, cx);
+    }
     // The component root paints the theme background under every window; keep it clear so
     // the Mica backdrop shows through (our own surfaces bring their own fills).
     Theme::update(cx, |t| t.background = gpui_kit::transparent_black());

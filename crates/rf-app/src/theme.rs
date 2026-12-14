@@ -214,6 +214,19 @@ impl Palette {
     }
 
     pub fn for_window(window: &Window) -> Self {
+        let p = Self::worn(window, None);
+        // A theme of the user's own may put dark words on light pages in its dark set (or the reverse) and name nothing else. What it
+        // left out then comes from the scheme its pages read as, not from the one it is worn in: the selected tab, the chosen row, the
+        // row under the pointer and the window's buttons were dark on a light page, and could not be read.
+        match scheme_read(p.dark, p.content_bg, p.text) {
+            Some(dark) if crate::settings::theme_override() != crate::settings::ThemePref::Black => Self::worn(window, Some((dark, p.dark))),
+            _ => p,
+        }
+    }
+
+    /// `rebase`: the scheme the built-in colours are taken from, and which of the theme's two sets goes over them (`None`: both are
+    /// the scheme Windows or the user chose).
+    fn worn(window: &Window, rebase: Option<(bool, bool)>) -> Self {
         let mut p = match crate::settings::theme_override() {
             crate::settings::ThemePref::Light => Self::light(),
             crate::settings::ThemePref::Dark => Self::dark(),
@@ -223,6 +236,10 @@ impl Palette {
                 _ => Self::light(),
             },
         };
+        let set_dark = rebase.map_or(p.dark, |(_, set)| set);
+        if let Some((dark, _)) = rebase {
+            p = if dark { Self::dark() } else { Self::light() };
+        }
         let explorer_look = crate::settings::windows_file_explorer_theme();
         // with Explorer's measures, its black text (the classic File Explorer draws names in black, not 1A1A1A)
         if explorer_look && !p.dark && crate::settings::explorer_metrics() {
@@ -241,7 +258,7 @@ impl Palette {
             p.apply_flat_chrome();
         }
         // The selected theme can still override the default colours.
-        crate::themes::apply(&mut p);
+        crate::themes::apply(&mut p, set_dark);
         if crate::settings::theme_override() == crate::settings::ThemePref::Black {
             // (opaque black whatever the material: no glass, no washes)
             return p;
@@ -303,6 +320,49 @@ impl Palette {
         self.window_bg = if self.dark { hex(0x202020) } else { hex(0xF3F3F3) };
         self
     }
+}
+
+/// The scheme a palette reads as when that is not the one it was built in: pages brighter than their words in a dark palette, or
+/// darker in a light one. By the brightness the eye sees, so that a saturated page (yellow under dark blue) is read as it looks.
+/// `None` when the two agree, or when the page and the words are too close to say. Pure.
+pub(crate) fn scheme_read(dark: bool, page: Hsla, words: Hsla) -> Option<bool> {
+    let seen = |c: Hsla| {
+        let c = Rgba::from(c);
+        0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b
+    };
+    // (a page the backdrop shows through is as bright as the backdrop, which the theme does not say)
+    if page.a < 0.5 {
+        return None;
+    }
+    let (page, words) = (seen(page), seen(words));
+    if (page - words).abs() < 0.2 {
+        return None;
+    }
+    let reads_dark = page < words;
+    (reads_dark != dark).then_some(reads_dark)
+}
+
+/// The light/dark scheme the active custom theme actually reads as when worn in `base_dark`, so
+/// toolkit chrome (TitleBar window buttons, input text) matches a light custom theme on dark mode
+/// and vice versa.
+pub(crate) fn effective_dark(base_dark: bool) -> bool {
+    if crate::settings::theme_override() == crate::settings::ThemePref::Black {
+        return true;
+    }
+    let mut p = if base_dark { Palette::dark() } else { Palette::light() };
+    crate::themes::apply(&mut p, base_dark);
+    scheme_read(base_dark, p.content_bg, p.text).unwrap_or(base_dark)
+}
+
+/// The appearance of native. as Path has it now: the scheme of the palette on screen and the window material the user chose. The
+/// shared controls of native. are painted from this, so a switch or a button here looks and answers as it does in Hub.
+pub(crate) fn path_theme(dark: bool) -> native_ui::Theme {
+    native_ui::Profile {
+        mode: if dark { native_ui::ThemeMode::Dark } else { native_ui::ThemeMode::Light },
+        material: if crate::settings::solid_backdrop() { native_ui::Material::Solid } else { native_ui::Profile::DEFAULT.material },
+        ..native_ui::Profile::DEFAULT
+    }
+    .theme(dark)
 }
 
 pub(crate) const fn path_tokens(dark: bool) -> native_ui::Theme {
@@ -570,7 +630,21 @@ pub fn command_bar_h(explorer: bool) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{Palette, apply_explorer_light, glass_bar_wash, glass_washes};
+    use super::{Palette, apply_explorer_light, glass_bar_wash, glass_washes, hex, scheme_read};
+
+    #[test]
+    fn a_palette_reads_as_the_scheme_of_its_pages_and_words() {
+        let (white, black) = (hex(0xFAF7F0), hex(0x1A1A1A));
+        assert_eq!(scheme_read(true, white, black), Some(false), "light pages and dark words in a dark palette");
+        assert_eq!(scheme_read(false, black, white), Some(true), "dark pages and light words in a light palette");
+        assert_eq!(scheme_read(true, black, white), None);
+        assert_eq!(scheme_read(false, white, black), None);
+        assert_eq!(scheme_read(true, white, white), None, "the page alone does not say");
+        let (yellow, navy) = (hex(0xFFFF00), hex(0x000080));
+        assert_eq!(scheme_read(true, yellow, navy), Some(false), "a saturated page is as bright as it looks");
+        assert_eq!(scheme_read(false, yellow, navy), None);
+        assert_eq!(scheme_read(false, gpui_kit::Hsla { a: 0.1, ..hex(0x000000) }, hex(0x808080)), None, "a clear page does not say");
+    }
 
     #[test]
     fn light_explorer_look_keeps_bars_and_tabs_translucent_over_materials() {
