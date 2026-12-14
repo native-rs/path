@@ -118,7 +118,8 @@ pub fn apply_import(text: String, dialogs: Option<bool>, take_programs: bool, cx
         }
         crate::FILE_DIALOGS.store(rf_win::dialog_reg::is_enabled(classes), std::sync::atomic::Ordering::Relaxed);
     }
-    if let Ok(new) = crate::settings::Settings::parse_lenient_pub(&text) {
+    if let Ok(mut new) = crate::settings::Settings::parse_lenient_pub(&text) {
+        new.migrate();
         crate::settings::update(cx, |s| {
             let old = s.clone();
             *s = new;
