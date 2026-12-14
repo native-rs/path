@@ -561,21 +561,20 @@ pub(crate) fn switch(id: impl Into<ElementId>, p: &Palette, on: bool, toggle: im
     let track: AnyElement = if p.liquid {
         crate::liquid::switch_track(id, p, on, false, toggle)
     } else {
+        // (the sizes and the paint of the switch are the native. design's, the ones Hub's switch has)
+        let m = crate::theme::path_theme(p.dark).metrics;
+        let look = crate::theme::path_theme(p.dark).paint(native_ui::Control::Switch, native_ui::Interaction { selected: on, ..Default::default() });
         let track = h_flex()
             .id(id)
-            .w(px(40.))
-            .h(px(20.))
-            .px(px(3.))
+            .w(px(f32::from(m.switch_width)))
+            .h(px(f32::from(m.switch_height)))
+            .px(px(f32::from(m.switch_inset - m.hairline_width)))
             .items_center()
             .rounded_full()
-            .border_1()
-            .border_color(p.text_secondary)
-            .when(on, |d| d.bg(p.selection).justify_end())
-            .hover(|style| style.bg(if on { p.pressed } else { p.hover }))
-            .cursor_pointer()
-            .child(div().size(px(12.)).rounded_full().bg(p.text_secondary))
+            .when(on, |d| d.justify_end())
+            .child(div().size(px(f32::from(m.switch_thumb))).rounded_full().bg(rgb(look.muted.hex())))
             .on_click(move |_, window, cx| toggle(window, cx));
-        crate::path_controls::keyboard_stop(track, crate::path_controls::focus_color(p)).into_any_element()
+        crate::path_controls::painted(track, p, native_ui::Control::Switch, native_ui::Interaction { selected: on, ..Default::default() }).into_any_element()
     };
     h_flex()
         .gap_3()
@@ -711,22 +710,15 @@ fn icon_variant_dropdown(p: &Palette) -> Option<AnyElement> {
 }
 
 pub(crate) fn button(id: impl Into<ElementId>, p: &Palette, label: impl Into<SharedString>, run: impl Fn(&mut Window, &mut App) + 'static) -> AnyElement {
-    div()
-        .id(id)
-        .h(px(32.))
-        .px_4()
+    let m = crate::theme::path_theme(p.dark).metrics;
+    // (painted by the native. design; Tab reaches the button, Enter / Space presses it)
+    crate::path_controls::painted(div().id(id), p, native_ui::Control::Button(native_ui::ButtonKind::Quiet), Default::default())
+        .h(px(f32::from(m.button_height)))
+        .px(px(f32::from(m.gap_lg)))
         .flex()
         .items_center()
-        .rounded(theme::RADIUS_SM)
-        .bg(p.hover)
-        .border_1()
-        .border_color(p.border)
+        .rounded(px(f32::from(m.control_radius)))
         .text_sm()
-        .cursor_pointer()
-        // Tab reaches the button, Enter / Space presses it
-        .tab_index(0)
-        .hover(|s| s.bg(p.pressed))
-        .active(|s| s.opacity(0.8))
         .child(label.into())
         .on_click(move |_, window, cx| run(window, cx))
         .into_any_element()
@@ -735,29 +727,22 @@ pub(crate) fn button(id: impl Into<ElementId>, p: &Palette, label: impl Into<Sha
 fn icon_button(id: impl Into<ElementId>, p: &Palette, icon: L, tip: impl Into<SharedString>, run: impl Fn(&mut Window, &mut App) + 'static) -> AnyElement {
     let tip: SharedString = tip.into();
     let dark = p.dark;
-    let base = div()
-        .id(id)
-        .size(px(32.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .cursor_pointer()
-        .tab_index(0)
-        .active(|s| s.opacity(0.8));
+    let m = crate::theme::path_theme(p.dark).metrics;
+    let base = div().id(id).size(px(f32::from(m.button_height))).flex().items_center().justify_center();
     let styled = if p.liquid {
-        base.rounded_full()
+        base.cursor_pointer()
+            .tab_index(0)
+            .active(|s| s.opacity(0.8))
+            .rounded_full()
             .bg(crate::liquid::dropdown_fill(dark, false))
             .hover(move |s| s.bg(crate::liquid::dropdown_fill(dark, true)))
     } else {
-        base.rounded(theme::RADIUS_SM)
-            .bg(p.hover)
-            .border_1()
-            .border_color(p.border)
-            .hover(|s| s.bg(p.pressed))
+        crate::path_controls::painted(base, p, native_ui::Control::Button(native_ui::ButtonKind::Quiet), Default::default())
+            .rounded(px(f32::from(m.control_radius)))
     };
     styled
         .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
-        .child(Icon::new(icon).size(px(16.)).text_color(p.text_secondary))
+        .child(Icon::new(icon).size(px(f32::from(m.icon_size))).text_color(p.text_secondary))
         .on_click(move |_, window, cx| run(window, cx))
         .into_any_element()
 }
@@ -781,9 +766,10 @@ pub(crate) fn beside(control: AnyElement) -> Div {
 pub(crate) fn card_body(p: &Palette, icon: L, title: SharedString, desc: Option<SharedString>, control: Option<AnyElement>) -> Div {
     note_setting(&title, desc.as_deref());
     let marked = title.clone();
+    let m = crate::theme::path_theme(p.dark).metrics;
     let row = h_flex()
-        .min_h(px(54.))
-        .px_3()
+        .min_h(px(f32::from(m.settings_row_min_height)))
+        .px(px(f32::from(m.settings_row_padding)))
         .py_2p5()
         .gap_x_4()
         .gap_y_2()
@@ -796,7 +782,7 @@ pub(crate) fn card_body(p: &Palette, icon: L, title: SharedString, desc: Option<
                 .min_w(px(WORDS_MIN + 34.))
                 .gap_4()
                 .items_center()
-                .child(Icon::new(icon).size(px(16.)).flex_shrink_0().text_color(p.text_secondary))
+                .child(Icon::new(icon).size(px(f32::from(m.icon_size))).flex_shrink_0().text_color(p.text_secondary))
                 .child(
                     v_flex()
                         .flex_1()

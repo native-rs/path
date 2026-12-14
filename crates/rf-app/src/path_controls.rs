@@ -36,6 +36,36 @@ pub(crate) fn keyboard_stop(element: Stateful<Div>, ring: Hsla) -> Stateful<Div>
         })
 }
 
+/// A fill of the native. design as a colour GPUI can paint: a wash keeps its opacity, so it reads over any surface.
+pub(crate) fn fill(fill: native_ui::Fill) -> Hsla {
+    match fill {
+        native_ui::Fill::Clear => transparent_black(),
+        native_ui::Fill::Solid(color) => rgb(color.hex()).into(),
+        native_ui::Fill::Wash { tint, opacity } => Hsla { a: opacity, ..rgb(tint.hex()).into() },
+    }
+}
+
+/// A control painted by the native. design: its fill at rest, under the pointer and pressed, its border, its words' colour and the
+/// keyboard's frame all come from `native_ui::Theme::paint`, the same call Hub's controls are painted with. Tab stops on it.
+pub(crate) fn painted(element: Stateful<Div>, palette: &Palette, control: native_ui::Control, state: native_ui::Interaction) -> Stateful<Div> {
+    let theme = crate::theme::path_theme(palette.dark);
+    let rest = theme.paint(control, state);
+    let hover = theme.paint(control, native_ui::Interaction { hovered: true, ..state });
+    let pressed = theme.paint(control, native_ui::Interaction { pressed: true, ..state });
+    let ring = theme.paint(control, native_ui::Interaction { keyboard_focus: true, ..state }).focus;
+    let element = element
+        .bg(fill(rest.fill))
+        .text_color(rgb(rest.text.hex()))
+        .border(px(f32::from(theme.metrics.hairline_width)))
+        .border_color(rest.border.map_or(transparent_black(), |c| rgb(c.hex()).into()))
+        .opacity(rest.opacity);
+    if state.disabled || state.busy {
+        return element;
+    }
+    let element = element.cursor_pointer().hover(move |s| s.bg(fill(hover.fill))).active(move |s| s.bg(fill(pressed.fill)));
+    keyboard_stop(element, ring.map_or(focus_color(palette), |c| rgb(c.hex()).into()))
+}
+
 pub(crate) fn focus_color(palette: &Palette) -> Hsla {
     rgb(crate::theme::path_tokens(palette.dark).colors.focus.hex()).into()
 }

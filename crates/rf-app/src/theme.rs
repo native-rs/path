@@ -305,6 +305,17 @@ impl Palette {
     }
 }
 
+/// The appearance of native. as Path has it now: the scheme of the palette on screen and the window material the user chose. The
+/// shared controls of native. are painted from this, so a switch or a button here looks and answers as it does in Hub.
+pub(crate) fn path_theme(dark: bool) -> native_ui::Theme {
+    native_ui::Profile {
+        mode: if dark { native_ui::ThemeMode::Dark } else { native_ui::ThemeMode::Light },
+        material: if crate::settings::solid_backdrop() { native_ui::Material::Solid } else { native_ui::Profile::DEFAULT.material },
+        ..native_ui::Profile::DEFAULT
+    }
+    .theme(dark)
+}
+
 pub(crate) const fn path_tokens(dark: bool) -> native_ui::Theme {
     native_ui::Theme::for_scheme(if dark { native_ui::ColorScheme::Dark } else { native_ui::ColorScheme::Light })
 }
