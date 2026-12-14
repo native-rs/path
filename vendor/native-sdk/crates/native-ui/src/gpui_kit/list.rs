@@ -256,7 +256,12 @@ impl RenderOnce for List {
             1
         };
         if state.read(cx).columns != columns {
-            state.update(cx, |s, _| s.columns = columns);
+            // The line of the active item differs between the two layouts.
+            state.update(cx, |s, _| {
+                s.columns = columns;
+                s.scroll
+                    .scroll_to_item(cursor / columns, ScrollStrategy::Nearest);
+            });
         }
         let ring = focus.is_focused(window) && window.last_input_was_keyboard();
         let narrow = f32::from(window.viewport_size().width) < f32::from(m.command_labels_below);
@@ -268,10 +273,9 @@ impl RenderOnce for List {
         } else {
             m.row_height
         };
-        let page = ((f32::from(window.viewport_size().height) / f32::from(height)) as usize)
-            .saturating_sub(4)
-            .max(1)
-            * columns;
+        // The window's frame, command bar and status take about four plain rows.
+        let room = f32::from(window.viewport_size().height) - f32::from(m.row_height) * 4.0;
+        let page = ((room / f32::from(height)) as usize).max(1) * columns;
         let rows = Rc::new(self.rows);
         let selected = Rc::new(self.selected);
         let multiple = self.multiple;
@@ -579,8 +583,11 @@ impl RenderOnce for List {
                     "up" if cursor >= columns => Some(cursor - columns),
                     "down" if cursor + columns < len => Some(cursor + columns),
                     "up" | "down" => Some(cursor),
-                    "left" if tiles => Some(cursor.saturating_sub(1)),
-                    "right" if tiles => Some((cursor + 1).min(len - 1)),
+                    "left" if tiles && cursor % columns > 0 => Some(cursor - 1),
+                    "right" if tiles && cursor % columns + 1 < columns => {
+                        Some((cursor + 1).min(len - 1))
+                    }
+                    "left" | "right" if tiles => Some(cursor),
                     "home" => Some(0),
                     "end" => Some(len - 1),
                     "pageup" => Some(cursor.saturating_sub(page)),
