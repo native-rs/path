@@ -137,7 +137,16 @@ impl RenderOnce for Dialog {
                 taken: false,
             });
         if state.read(cx).extra.len() != self.actions.len() {
-            let handles = self.actions.iter().map(|_| cx.focus_handle()).collect();
+            // An action that went away while in focus hands the focus to the first button.
+            let mut handles = state.read(cx).extra.clone();
+            let gone = handles.split_off(self.actions.len().min(handles.len()));
+            while handles.len() < self.actions.len() {
+                handles.push(cx.focus_handle());
+            }
+            if gone.iter().any(|handle| handle.is_focused(window)) {
+                let first = state.read(cx).stops[0].clone();
+                window.focus(&first, cx);
+            }
             state.update(cx, |s, _| s.extra = handles);
         }
         let (stops, extra, taken, restore) = {

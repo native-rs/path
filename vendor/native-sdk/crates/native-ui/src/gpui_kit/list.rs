@@ -109,8 +109,8 @@ struct ListState {
     cursor: usize,
     /// Items in one line: 1 for rows, the number of columns for tiles.
     columns: usize,
-    /// The width the list got, known after the first paint.
-    width: Pixels,
+    /// The room the list got, known after the first paint.
+    room: gpui::Size<Pixels>,
     /// Where a Shift selection started.
     anchor: usize,
     /// The open row menu: the row, and the pointer position unless opened by the keyboard.
@@ -228,25 +228,25 @@ impl RenderOnce for List {
             scroll: UniformListScrollHandle::new(),
             cursor: 0,
             columns: 1,
-            width: Pixels::ZERO,
+            room: gpui::Size::default(),
             anchor: 0,
             menu: None,
         });
-        let (focus, scroll, cursor, open_menu, width) = {
+        let (focus, scroll, cursor, open_menu, room) = {
             let s = state.read(cx);
             (
                 s.focus.clone(),
                 s.scroll.clone(),
                 s.cursor.min(len - 1),
                 s.menu,
-                s.width,
+                s.room,
             )
         };
         let tiles = self.tiles;
         let columns = if tiles {
             // Before the first paint the window's width stands in for the list's.
-            let width = if width > Pixels::ZERO {
-                f32::from(width)
+            let width = if room.width > Pixels::ZERO {
+                f32::from(room.width)
             } else {
                 f32::from(window.viewport_size().width) - f32::from(m.sidebar_width)
             } - f32::from(m.gap_xs) * 2.0;
@@ -256,11 +256,15 @@ impl RenderOnce for List {
             1
         };
         if state.read(cx).columns != columns {
-            // The line of the active item differs between the two layouts.
+            // The line of the active item differs between the two layouts. A list that is
+            // not in use keeps the place the pointer scrolled it to.
+            let follow = focus.is_focused(window);
             state.update(cx, |s, _| {
                 s.columns = columns;
-                s.scroll
-                    .scroll_to_item(cursor / columns, ScrollStrategy::Nearest);
+                if follow {
+                    s.scroll
+                        .scroll_to_item(cursor / columns, ScrollStrategy::Nearest);
+                }
             });
         }
         let ring = focus.is_focused(window) && window.last_input_was_keyboard();
@@ -273,9 +277,14 @@ impl RenderOnce for List {
         } else {
             m.row_height
         };
-        // The window's frame, command bar and status take about four plain rows.
-        let room = f32::from(window.viewport_size().height) - f32::from(m.row_height) * 4.0;
-        let page = ((room / f32::from(height)) as usize).max(1) * columns;
+        // Before the first paint the frame, command bar and status are taken as four rows.
+        let tall = if room.height > Pixels::ZERO {
+            f32::from(room.height)
+        } else {
+            f32::from(window.viewport_size().height) - f32::from(m.row_height) * 4.0
+        };
+        let line = f32::from(height) + if tiles { f32::from(m.gap_sm) } else { 0.0 };
+        let page = ((tall / line) as usize).max(1) * columns;
         let rows = Rc::new(self.rows);
         let selected = Rc::new(self.selected);
         let multiple = self.multiple;
@@ -644,11 +653,11 @@ impl RenderOnce for List {
                     {
                         let state = measured;
                         move |area, window, cx| {
-                            if state.read(cx).width != area.size.width {
+                            if state.read(cx).room != area.size {
                                 let state = state.clone();
                                 window.defer(cx, move |_, cx| {
                                     state.update(cx, |s, cx| {
-                                        s.width = area.size.width;
+                                        s.room = area.size;
                                         cx.notify();
                                     })
                                 });
