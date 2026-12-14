@@ -15,7 +15,7 @@ mod app {
         NativeTheme, NavItem, Navigation, SettingsGroup, SettingsPage, SettingsRow, Slider, Switch,
         TextField, WindowSpec, group, init, open_window,
     };
-    use native_ui::{Accent, Density, Icon, Profile, ThemeMode};
+    use native_ui::{Accent, Density, Icon, Material, Profile, ThemeMode};
 
     struct Note {
         title: &'static str,
@@ -63,6 +63,11 @@ mod app {
             title: "Список литературы",
             place: "Учёба",
             changed: "3 ноя",
+        },
+        Note {
+            title: "Показания счётчиков",
+            place: "Личное",
+            changed: "28 окт",
         },
     ];
 
@@ -242,6 +247,15 @@ mod app {
                             choice("accent-orange", "Оранжевый", profile.accent == Accent::Orange, |p| p.accent = Accent::Orange),
                             choice("accent-rose", "Розовый", profile.accent == Accent::Rose, |p| p.accent = Accent::Rose),
                         ])))
+                        .row(
+                            SettingsRow::new("Материал окна")
+                                .description("Mica доступна в Windows 11 22H2 и новее; иначе окно сплошное")
+                                .control(row(vec![
+                                    choice("material-mica-alt", "Mica Alt", profile.material == Material::MicaAlt, |p| p.material = Material::MicaAlt),
+                                    choice("material-mica", "Mica", profile.material == Material::Mica, |p| p.material = Material::Mica),
+                                    choice("material-solid", "Сплошной", profile.material == Material::Solid, |p| p.material = Material::Solid),
+                                ])),
+                        )
                         .row(
                             SettingsRow::new("Компактные строки")
                                 .description("Больше строк на экране: меньше высота строк, меню и панели команд")

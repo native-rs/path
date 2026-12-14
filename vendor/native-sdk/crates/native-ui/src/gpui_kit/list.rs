@@ -10,7 +10,7 @@ use gpui::{
     MouseDownEvent, Pixels, Point, RenderOnce, ScrollStrategy, SharedString,
     UniformListScrollHandle, Window, canvas, div, prelude::*, uniform_list,
 };
-use std::rc::Rc;
+use std::{collections::HashMap, rc::Rc};
 
 type Leading = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
 
@@ -106,6 +106,8 @@ impl ListRow {
 struct ListState {
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
+    /// The buttons of the rows, by row and place: only those of the active row are Tab stops.
+    stops: HashMap<usize, FocusHandle>,
     cursor: usize,
     /// Items in one line: 1 for rows, the number of columns for tiles.
     columns: usize,
@@ -226,6 +228,7 @@ impl RenderOnce for List {
         let state = window.use_keyed_state(sub_id(&self.id, "list"), cx, |_, cx| ListState {
             focus: cx.focus_handle().tab_stop(true),
             scroll: UniformListScrollHandle::new(),
+            stops: HashMap::new(),
             cursor: 0,
             columns: 1,
             room: gpui::Size::default(),
@@ -371,6 +374,7 @@ impl RenderOnce for List {
                     (None, Some(icon)) => Some(icon_in(icon, paint.muted, cx).into_any_element()),
                     (None, None) => None,
                 };
+                let action_state = state.clone();
                 let actions = row.actions.iter().enumerate().map(|(at, action)| {
                     let on_action = on_action.clone();
                     let click = move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
@@ -378,15 +382,29 @@ impl RenderOnce for List {
                             on_action(&(index, at), window, cx);
                         }
                     };
-                    let id = ElementId::NamedInteger("row-action".into(), (index * 8 + at) as u64);
+                    let key = index * 8 + at;
+                    let id = ElementId::NamedInteger("row-action".into(), key as u64);
+                    // Tab goes from the list to the buttons of the active row and then on,
+                    // not through the buttons of every row.
+                    let stop = action_state
+                        .update(cx, |s, cx| {
+                            s.stops
+                                .entry(key)
+                                .or_insert_with(|| cx.focus_handle())
+                                .clone()
+                        })
+                        .tab_stop(index == cursor);
+                    let ring = stop.is_focused(window) && window.last_input_was_keyboard();
                     match action.icon {
                         Some(icon) => IconButton::new(id, icon, action.label.clone())
                             .disabled(row.disabled)
+                            .focus(stop, ring)
                             .on_click(click)
                             .into_any_element(),
                         None => {
                             let button = Button::new(id, action.label.clone())
                                 .disabled(row.disabled)
+                                .focus(stop, ring)
                                 .on_click(click);
                             if action.primary {
                                 button.primary().into_any_element()
@@ -458,7 +476,17 @@ impl RenderOnce for List {
                                 .items_center()
                                 .gap(dip(m.gap_sm))
                                 .min_h(dip(m.button_height))
-                                .child(div().flex_1().min_w_0().truncate().children(detail))
+                                // Beside two buttons the detail takes a second line
+                                // instead of losing its end.
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .line_height(dip(m.button_height / 2))
+                                        .line_clamp(2)
+                                        .text_ellipsis()
+                                        .children(detail),
+                                )
                                 .child(
                                     div()
                                         .flex_none()
@@ -539,7 +567,12 @@ impl RenderOnce for List {
                                 if index < len {
                                     item(index, window, cx).into_any_element()
                                 } else {
-                                    div().flex_1().min_w_0().into_any_element()
+                                    // Padded like a tile, so that it takes the same share.
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .px(dip(m.gap_md))
+                                        .into_any_element()
                                 }
                             }))
                             .into_any_element()
@@ -582,11 +615,15 @@ impl RenderOnce for List {
             .min_w_0()
             .p(dip(m.gap_xs))
             .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                // Keys pressed on a row's own button belong to that button.
-                if !key_focus.is_focused(window) {
-                    return;
-                }
                 let key = event.keystroke.key.as_str();
+                // Keys pressed on a row's own button belong to that button, except the two
+                // that turn the page: they go back to the list.
+                if !key_focus.is_focused(window) {
+                    if !matches!(key, "pageup" | "pagedown") {
+                        return;
+                    }
+                    window.focus(&key_focus, cx);
+                }
                 let mods = event.keystroke.modifiers;
                 let target = match key {
                     "up" if cursor >= columns => Some(cursor - columns),

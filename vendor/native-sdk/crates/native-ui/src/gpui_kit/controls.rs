@@ -239,16 +239,24 @@ pub struct IconButton {
     icon: Icon,
     label: SharedString,
     state: Interaction,
+    focus: Option<(FocusHandle, bool)>,
     on_click: Option<Handler<ClickEvent>>,
 }
 
 impl IconButton {
+    /// Uses a focus handle the caller owns, as [`Button::focus`] does.
+    pub fn focus(mut self, handle: FocusHandle, ring: bool) -> Self {
+        self.focus = Some((handle, ring));
+        self
+    }
+
     pub fn new(id: impl Into<ElementId>, icon: Icon, label: impl Into<SharedString>) -> Self {
         Self {
             id: id.into(),
             icon,
             label: label.into(),
             state: Interaction::default(),
+            focus: None,
             on_click: None,
         }
     }
@@ -279,7 +287,7 @@ impl RenderOnce for IconButton {
             control,
             self.state,
             self.on_click,
-            None,
+            self.focus,
             window,
             cx,
         )
