@@ -107,11 +107,18 @@ pub fn available_packs() -> Vec<String> {
 }
 
 const MAX_ARCHIVE_UNPACKED_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_ARCHIVE_STREAM_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_ARCHIVE_ENTRIES: usize = 100_000;
 
 /// Extracts an icon-pack archive (zip, 7z, tar.*, rar) into `icon-themes/` and returns the first
 /// installed pack name. Blocks on disk I/O — call off the UI thread.
 pub fn install_archive(archive: &Path) -> Result<String, String> {
+    let file_len = std::fs::metadata(archive)
+        .map_err(|e| e.to_string())?
+        .len();
+    if file_len > MAX_ARCHIVE_UNPACKED_BYTES {
+        return Err("icon pack archive exceeds 256 MiB size limit".to_string());
+    }
     let entries = rf_archive::list(archive).map_err(|e| e.to_string())?;
     if entries.len() > MAX_ARCHIVE_ENTRIES {
         return Err("icon pack archive has too many entries".to_string());
@@ -128,11 +135,10 @@ pub fn install_archive(archive: &Path) -> Result<String, String> {
         if !entry.is_dir {
             let parts: Vec<&str> = entry
                 .path
-                .trim_matches('/')
-                .split('/')
-                .filter(|p| !p.is_empty())
+                .split(['/', '\\'])
+                .filter(|p| !p.is_empty() && *p != ".")
                 .collect();
-            if parts.len() <= 3 && parts.last() == Some(&"index.theme") {
+            if parts.len() <= 3 && parts.last().is_some_and(|p| p.eq_ignore_ascii_case("index.theme")) {
                 has_index = true;
             }
         }
@@ -154,7 +160,7 @@ pub fn install_archive(archive: &Path) -> Result<String, String> {
             archive,
             &staging,
             &mut |prog| {
-                if prog.done_bytes > MAX_ARCHIVE_UNPACKED_BYTES {
+                if prog.done_bytes > MAX_ARCHIVE_STREAM_BYTES {
                     over_limit.store(true, std::sync::atomic::Ordering::Relaxed);
                 }
             },
@@ -162,7 +168,7 @@ pub fn install_archive(archive: &Path) -> Result<String, String> {
         )
         .map_err(|e| {
             if over_limit.load(std::sync::atomic::Ordering::Relaxed) {
-                "icon pack archive exceeds 256 MiB size limit".to_string()
+                "icon pack archive exceeds size limit".to_string()
             } else {
                 e.to_string()
             }
