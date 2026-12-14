@@ -106,9 +106,40 @@ pub fn available_packs() -> Vec<String> {
     packs
 }
 
+const MAX_ARCHIVE_UNPACKED_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_ARCHIVE_ENTRIES: usize = 100_000;
+
 /// Extracts an icon-pack archive (zip, 7z, tar.*, rar) into `icon-themes/` and returns the first
 /// installed pack name. Blocks on disk I/O — call off the UI thread.
 pub fn install_archive(archive: &Path) -> Result<String, String> {
+    let entries = rf_archive::list(archive).map_err(|e| e.to_string())?;
+    if entries.len() > MAX_ARCHIVE_ENTRIES {
+        return Err("icon pack archive has too many entries".to_string());
+    }
+    let mut total_bytes: u64 = 0;
+    let mut has_index = false;
+    for entry in &entries {
+        total_bytes = total_bytes
+            .checked_add(entry.size)
+            .ok_or_else(|| "icon pack archive exceeds size limit".to_string())?;
+        if total_bytes > MAX_ARCHIVE_UNPACKED_BYTES {
+            return Err("icon pack archive exceeds 256 MiB size limit".to_string());
+        }
+        if !entry.is_dir {
+            let parts: Vec<&str> = entry
+                .path
+                .trim_matches('/')
+                .split('/')
+                .filter(|p| !p.is_empty())
+                .collect();
+            if parts.len() <= 3 && parts.last() == Some(&"index.theme") {
+                has_index = true;
+            }
+        }
+    }
+    if !has_index {
+        return Err("no icon pack (index.theme) found in archive".to_string());
+    }
     let root = themes_dir().ok_or_else(|| "cannot locate Path settings folder".to_string())?;
     std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
     let stamp = std::time::SystemTime::now()
@@ -117,9 +148,25 @@ pub fn install_archive(archive: &Path) -> Result<String, String> {
         .unwrap_or(0);
     let staging = root.join(format!(".import-{}-{stamp}", std::process::id()));
     std::fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
+    let over_limit = std::sync::atomic::AtomicBool::new(false);
     let res = (|| -> Result<String, String> {
-        rf_archive::extract(archive, &staging, &mut |_| {}, &|| false)
-            .map_err(|e| e.to_string())?;
+        rf_archive::extract(
+            archive,
+            &staging,
+            &mut |prog| {
+                if prog.done_bytes > MAX_ARCHIVE_UNPACKED_BYTES {
+                    over_limit.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            },
+            &|| over_limit.load(std::sync::atomic::Ordering::Relaxed),
+        )
+        .map_err(|e| {
+            if over_limit.load(std::sync::atomic::Ordering::Relaxed) {
+                "icon pack archive exceeds 256 MiB size limit".to_string()
+            } else {
+                e.to_string()
+            }
+        })?;
         let stem = archive
             .file_stem()
             .and_then(|s| s.to_str())
