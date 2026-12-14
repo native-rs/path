@@ -3011,7 +3011,7 @@ fn move_missing_entries(src: &std::path::Path, dst: &std::path::Path, skip_setti
                     log::warn!("settings: could not move {} to {}: {e}", src_path.display(), dst_path.display());
                     all_moved = false;
                 }
-            } else if merge_icon_themes && name == "icon-themes" && is_real_dir(&src_path) && is_real_dir(&dst_path) {
+            } else if merge_icon_themes && (name == "icon-themes" || name == "themes") && is_real_dir(&src_path) && is_real_dir(&dst_path) {
                 if move_missing_entries(&src_path, &dst_path, false, false) {
                     let _ = std::fs::remove_dir(&src_path);
                 } else {
