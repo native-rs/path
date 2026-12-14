@@ -173,7 +173,7 @@ fn learn_importance(target: &str) {
     let api = REPO.replace("https://github.com/", "https://api.github.com/repos/") + "/releases?per_page=15";
     let releases: Vec<(String, String)> = agent
         .get(api)
-        .header("User-Agent", format!("rustyfiles/{}", version()))
+        .header("User-Agent", format!("Path/{}", version()))
         .header("Accept", "application/vnd.github+json")
         .call()
         .ok()
