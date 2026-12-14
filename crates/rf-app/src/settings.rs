@@ -2434,7 +2434,7 @@ impl Settings {
     }
 
     /// Brings settings written by older versions up to date.
-    fn migrate(&mut self) {
+    pub(crate) fn migrate(&mut self) {
         self.backdrop = self.backdrop.path_material();
         if self.menu_material == MenuMaterial::Glass {
             self.menu_material = MenuMaterial::Acrylic;
