@@ -1292,6 +1292,9 @@ impl Workspace {
         cx.observe_global::<crate::tags::Tags>(|_, cx| cx.notify()).detach();
         // The system's light / dark switch reaches the window as an event only; nothing else redraws it. The palette and the glass's tint
         // (`set_dark`) are decided in `render`, so a window left alone would keep the old theme until the next click.
+        // The control that had the keyboard is gone (a search result of the settings that was just opened, a row that was removed):
+        // the keyboard goes back to the pane, so that the keys, Tab among them, are still heard.
+        cx.on_focus_lost(window, |this: &mut Self, window, cx| this.focus_active(window, cx)).detach();
         cx.observe_window_appearance(window, |_: &mut Self, window, cx| {
             let dark = matches!(window.appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark);
             // (once per real switch: the other windows, and a window just made, only draw again)
