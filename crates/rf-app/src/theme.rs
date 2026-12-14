@@ -330,6 +330,10 @@ pub(crate) fn scheme_read(dark: bool, page: Hsla, words: Hsla) -> Option<bool> {
         let c = Rgba::from(c);
         0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b
     };
+    // (a page the backdrop shows through is as bright as the backdrop, which the theme does not say)
+    if page.a < 0.5 {
+        return None;
+    }
     let (page, words) = (seen(page), seen(words));
     if (page - words).abs() < 0.2 {
         return None;
@@ -627,6 +631,7 @@ mod tests {
         let (yellow, navy) = (hex(0xFFFF00), hex(0x000080));
         assert_eq!(scheme_read(true, yellow, navy), Some(false), "a saturated page is as bright as it looks");
         assert_eq!(scheme_read(false, yellow, navy), None);
+        assert_eq!(scheme_read(false, Hsla { a: 0.1, ..hex(0x000000) }, hex(0x808080)), None, "a clear page does not say");
     }
 
     #[test]
