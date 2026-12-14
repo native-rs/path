@@ -310,6 +310,15 @@ impl RenderOnce for List {
         };
         let line = f32::from(height) + if tiles { f32::from(m.gap_sm) } else { 0.0 };
         let page = ((tall / line) as usize).max(1) * columns;
+        // A focused button that scrolled out of sight is no longer drawn: the list takes the
+        // focus back, or the keyboard would be left with nothing.
+        if let Some(row) = held.filter(|_| room.height > Pixels::ZERO) {
+            let top = -f32::from(scroll.0.borrow().base_handle.offset().y);
+            let at = (row / columns) as f32 * line;
+            if at + line <= top || at >= top + tall {
+                window.focus(&focus, cx);
+            }
+        }
         let rows = Rc::new(self.rows);
         let selected = Rc::new(self.selected);
         let multiple = self.multiple;
@@ -368,7 +377,6 @@ impl RenderOnce for List {
                 self.on_action.clone(),
                 menu_for.is_some(),
             );
-            let list_focus = focus.clone();
             let focus = focus.clone();
             let item = move |index: usize, window: &mut Window, cx: &mut App| {
                 let row = &rows[index];
@@ -573,11 +581,6 @@ impl RenderOnce for List {
             };
             let lines = len.div_ceil(columns);
             uniform_list("rows", lines, move |range, window, cx| {
-                // A focused button that scrolled out of the list is no longer drawn: the
-                // list takes the focus back, or the keyboard would be left with nothing.
-                if held.is_some_and(|row| !range.contains(&(row / columns))) {
-                    window.focus(&list_focus, cx);
-                }
                 range
                     .map(|line| {
                         if !tiles {
