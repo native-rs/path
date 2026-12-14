@@ -54,8 +54,8 @@ pub(crate) fn painted(element: Stateful<Div>, palette: &Palette, control: native
     let pressed = theme.paint(control, native_ui::Interaction { pressed: true, ..state });
     let ring = theme.paint(control, native_ui::Interaction { keyboard_focus: true, ..state }).focus;
     let element = element
+        // (the words keep the colour of the page they are on: a theme of the user's own sets it, and the washes read over any page)
         .bg(fill(rest.fill))
-        .text_color(rgb(rest.text.hex()))
         .border(px(f32::from(theme.metrics.hairline_width)))
         .border_color(rest.border.map_or(transparent_black(), |c| rgb(c.hex()).into()))
         .opacity(rest.opacity);
