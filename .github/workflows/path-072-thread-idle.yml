@@ -1,0 +1,77 @@
+name: Path 0.3.72 foreground idle thread diagnostic
+
+on:
+  push:
+    branches: ['bench/path-072-thread-idle', 'bench/path-072-thread-idle-index']
+
+permissions:
+  contents: read
+
+jobs:
+  diagnose:
+    if: github.repository == 'native-rs/path' && github.event_name == 'push' && !github.event.deleted && (github.ref == 'refs/heads/bench/path-072-thread-idle' || github.ref == 'refs/heads/bench/path-072-thread-idle-index')
+    runs-on: windows-latest
+    timeout-minutes: 18
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      EXACT_BASE: 06adeaf67eafd74067c10e2618a6c7a31d00fd47
+      PROVEN_TOOLS: d08be69346abf33da4c3525fe5303c529be97f1a
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the exact .72 source and diagnostics-only changes
+        run: |
+          git merge-base --is-ancestor $env:EXACT_BASE HEAD
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $actual = @(git diff --name-only $env:EXACT_BASE HEAD)
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $allowed = @('.github/workflows/path-072-thread-idle.yml','tools/path-idle-threads/Measure.ps1',
+                       'tools/path-idle-threads/ThreadProbe.cs','tools/path-idle-threads/README.md')
+          if (@(Compare-Object @($actual | Sort-Object) @($allowed | Sort-Object)).Count) {
+            throw ('Unexpected changes versus .72: ' + ($actual -join ', '))
+          }
+          if ((Get-Content installer/preview-version.txt -Raw).Trim() -cne '0.3.72') { throw 'Wrong Path version' }
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Verify the existing probe and extract the published binaries without executing Setup
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP "path-thread-idle-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          $null = New-Item -ItemType Directory -Force -Path $root,(Join-Path $root 'evidence')
+          $files = @{
+            'PathAB.cs' = '490234e5d95e8f22d870e659fa130dabbeb31b34f518acba190c77d0632efc20'
+            'extract-path-0372.py' = '90483c6babbc32607bd7725d95a9b3ccaaa9c662f8350ad29b1d83d7e749f4c6'
+            'requirements-windows.txt' = 'f2a8fa6ede2f41ae155bc2c70e978ea3e9846c8cd4cd27b01dff0354666660f6'
+          }
+          foreach ($item in $files.GetEnumerator()) {
+            $dst = Join-Path $root $item.Key
+            Invoke-WebRequest "https://raw.githubusercontent.com/native-rs/path/$env:PROVEN_TOOLS/tools/path-idle/$($item.Key)" -OutFile $dst -MaximumRetryCount 3
+            if ((Get-FileHash -LiteralPath $dst -Algorithm SHA256).Hash -ine $item.Value) { throw "Pinned probe differs: $($item.Key)" }
+          }
+          python -m pip install --only-binary=:all: --require-hashes -r "$root/requirements-windows.txt"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $setup = Join-Path $root 'Path-Rebuilt-Preview-Setup-0.3.72.exe'
+          Invoke-WebRequest 'https://github.com/native-rs/path/releases/download/v0.3.72/Path-Rebuilt-Preview-Setup-0.3.72.exe' -OutFile $setup -MaximumRetryCount 3
+          $facts = python "$root/extract-path-0372.py" $setup "$root/Path.exe"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $facts | Set-Content -LiteralPath "$root/evidence/exact-payload.json" -Encoding utf8
+          Remove-Item -LiteralPath $setup
+      - name: Check real Details and collect process/thread clocks at 0, 60 and 120 seconds
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP "path-thread-idle-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          $opt = @('-Pairs','1')
+          if ($env:GITHUB_REF.EndsWith('-index')) { $opt = @('-Pairs','2','-IndexDiagnostic') }
+          powershell.exe -STA -NoLogo -NoProfile -File tools/path-idle-threads/Measure.ps1 `
+            -PathApp "$root/Path.exe" -PriorProbe "$root/PathAB.cs" -Result "$root/evidence/path-thread-idle.json" @opt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: path-072-thread-idle-evidence
+          path: ${{ runner.temp }}/path-thread-idle-${{ github.run_id }}-${{ github.run_attempt }}/evidence/*.json
+          if-no-files-found: warn
