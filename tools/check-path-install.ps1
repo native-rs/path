@@ -26,15 +26,24 @@ public static class PathShortcut {
         void GetValue(ref Key key, out Variant value);
     }
     [DllImport("ole32.dll")] private static extern int PropVariantClear(ref Variant value);
-    public static string AppId(string path) {
+    public static string AppId(string path, out ushort type) {
         var instance = Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("00021401-0000-0000-C000-000000000046")));
         try {
             ((IPersistFile)instance).Load(path, 0);
             var key = new Key { fmtid = new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3"), pid = 5 };
             Variant value;
             ((Store)instance).GetValue(ref key, out value);
-            try { return value.vt == 31 ? Marshal.PtrToStringUni(value.pointer) : null; }
-            finally { PropVariantClear(ref value); }
+            type = value.vt;
+            try {
+                if (value.pointer == IntPtr.Zero) return null;
+                // native-setup builds its string variant from BSTR. Windows may expose
+                // the stored property as BSTR (8) or as the canonical LPWSTR (31).
+                return type switch {
+                    8 => Marshal.PtrToStringBSTR(value.pointer),
+                    31 => Marshal.PtrToStringUni(value.pointer),
+                    _ => null
+                };
+            } finally { PropVariantClear(ref value); }
         } finally { Marshal.FinalReleaseComObject(instance); }
     }
 }
@@ -58,10 +67,16 @@ $uninstall = Join-Path $dir 'Uninstall.exe'
 $settings = Join-Path $dir 'data\settings.toml'
 $expectedId = 'native.Path.Rebuilt.Preview'
 $shell = New-Object -ComObject WScript.Shell
-function Assert-Link {
-    if (!(Test-Path -LiteralPath $link)) { throw 'No Path Start menu shortcut' }
-    if ($shell.CreateShortcut($link).TargetPath -ne $exe) { throw 'Path shortcut points to a different exe' }
-    if ([PathShortcut]::AppId($link) -ne $expectedId) { throw 'Path shortcut AppUserModelID changed' }
+function Assert-Link([string] $Stage) {
+    if (!(Test-Path -LiteralPath $link)) { throw "${Stage}: no Path Start menu shortcut at '$link'" }
+    $target = $shell.CreateShortcut($link).TargetPath
+    if ($target -ne $exe) { throw "${Stage}: shortcut targets '$target', expected '$exe'" }
+    [UInt16] $type = 0
+    $appId = [PathShortcut]::AppId($link, [ref] $type)
+    if ($appId -cne $expectedId) {
+        throw "${Stage}: shortcut AppUserModelID is '$appId' (VT=$type), expected '$expectedId'"
+    }
+    Write-Host "${Stage}: verified Start menu shortcut -> '$target', AppUserModelID='$appId' (VT=$type)."
 }
 
 $routes = @(
@@ -92,7 +107,7 @@ if ((Get-FileHash -LiteralPath $baseline).Hash -ne 'f3855a7f0942a6b829f859b46212
 try {
     Invoke-Wait $baseline '/silent', "`"/DIR=$dir`""
     if ((Get-ItemProperty $key).DisplayVersion -ne '0.3.70') { throw 'Baseline did not install' }
-    Assert-Link
+    Assert-Link 'Baseline 0.3.70'
     Add-Content -LiteralPath $settings '# CI retained settings'
 
     Invoke-Wait $Setup '/silent', "`"/DIR=$dir`""
@@ -106,7 +121,7 @@ try {
     if ((Get-Content -LiteralPath $settings)[-1] -ne '# CI retained settings') {
         throw 'The update replaced the settings'
     }
-    Assert-Link
+    Assert-Link "Updated $Version"
     Write-Host "0.3.70 -> ${Version}: upgrade preserved the Path shortcut's target, AppUserModelID and settings."
 
     # Folder integration is separate from taskbar pinning. Test the same program routes as the install option.
