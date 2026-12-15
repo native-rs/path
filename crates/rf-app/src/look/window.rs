@@ -63,8 +63,8 @@ pub struct LookWindow {
     pub(crate) drag_by_body: bool,
     drag_from: Option<Point<Pixels>>,
     pub(crate) hwnd: isize,
-    /// Her yüklemede artar: içerik geçiş animasyonu yeniden başlar.
-    load_gen: u64,
+    /// Zero for a new window, including its initial slow-file placeholder and its completion.
+    change_gen: u64,
     /// Otomatik yeniden yükleme: dosyanın klasörü izlenir.
     _watch: Option<rf_win::watch::DirWatch>,
     _watch_task: Option<Task<()>>,
@@ -80,6 +80,12 @@ pub struct LookWindow {
     user_size: Option<(f32, f32)>,
     /// Az önce biz boyutladık: bu süre içindeki boyut değişikliği bizimdir, kullanıcının değil.
     resizing_until: Option<std::time::Instant>,
+}
+
+/// A transition belongs to a change in an open preview, never to its first visible frame.
+/// Neither the initial content nor a slow-file placeholder should start transparent.
+fn animate_change(enabled: bool, change_gen: u64, busy: bool) -> bool {
+    enabled && change_gen != 0 && !busy
 }
 
 /// Dosyanın klasöründe değişiklik oldu: yeniden yüklensin mi? Silinme ya da geri gelme her zaman
@@ -240,7 +246,7 @@ impl LookWindow {
             drag_by_body: true,
             drag_from: None,
             hwnd,
-            load_gen: 0,
+            change_gen: 0,
             _watch: None,
             _watch_task: None,
             focus,
@@ -260,6 +266,8 @@ impl LookWindow {
 
     /// Dosyayı yeniden okur ve gösterir. `resize`: yeni dosya, pencere içeriğe göre boyutlanır.
     fn reload_viewer(&mut self, resize: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // Count requests, not apply() calls: a slow first file is applied twice.
+        self.change_gen += 1;
         self.viewer.cleanup();
         self._loading = None;
         self.busy = false;
@@ -345,7 +353,6 @@ impl LookWindow {
     fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.set_window_title(&self.title);
         self.more_open = false;
-        self.load_gen += 1;
         self.watch(window, cx);
         cx.notify();
     }
@@ -672,11 +679,11 @@ impl Render for LookWindow {
         let show_bar = !overlay || self.chrome_shown || self.more_open;
         let content = self.render_content(window, cx);
         // geçiş: yeni içerik kısa bir solmayla gelir
-        let content = if cx.global::<LookSettings>().look_transition {
+        let content = if animate_change(cx.global::<LookSettings>().look_transition, self.change_gen, self.busy) {
             div()
                 .size_full()
                 .child(content)
-                .with_animation(("look-fade", self.load_gen), Animation::new(Duration::from_millis(140)), |d, t| d.opacity(t))
+                .with_animation(("look-fade", self.change_gen), Animation::new(Duration::from_millis(140)), |d, t| d.opacity(t))
                 .into_any_element()
         } else {
             content
@@ -763,7 +770,24 @@ impl Render for LookWindow {
 
 #[cfg(test)]
 mod tests {
-    use super::{BAR_AWAY_LOOKS, BarAway, should_reload};
+    use super::{BAR_AWAY_LOOKS, BarAway, animate_change, should_reload};
+
+    #[test]
+    fn opening_a_preview_never_delays_the_first_picture() {
+        // First local frame, initial network placeholder and its completion.
+        assert!(!animate_change(true, 0, false));
+        assert!(!animate_change(true, 0, true));
+    }
+
+    #[test]
+    fn only_a_ready_replacement_uses_the_users_transition_setting() {
+        for generation in [1, 2, u64::MAX] {
+            assert!(animate_change(true, generation, false));
+            assert!(!animate_change(true, generation, true));
+            assert!(!animate_change(false, generation, false));
+            assert!(!animate_change(false, generation, true));
+        }
+    }
 
     #[test]
     fn the_bar_goes_after_the_pointer_was_away_a_few_looks_in_a_row() {
