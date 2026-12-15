@@ -97,6 +97,18 @@ jobs:
         run: |
           $binary = (Resolve-Path target/x86_64-pc-windows-msvc/fast/Path.exe).Path
           ./tools/check-path-ui.ps1 -Binary $binary -Screenshots "$env:RUNNER_TEMP/path-ui"
+      - name: Check Path settings with real mouse, keyboard and Windows state
+        if: (github.event_name == 'pull_request' && github.head_ref == 'path/settings-runtime') || (github.event_name == 'workflow_dispatch' && inputs.check_ui)
+        shell: pwsh
+        run: |
+          $binary = (Resolve-Path target/x86_64-pc-windows-msvc/fast/Path.exe).Path
+          pwsh -NoLogo -NoProfile -STA -File ./tools/check-path-settings.ps1 -Binary $binary -Screenshots "$env:RUNNER_TEMP/path-settings-ui"
+      - uses: actions/upload-artifact@v4
+        if: always() && ((github.event_name == 'pull_request' && github.head_ref == 'path/settings-runtime') || (github.event_name == 'workflow_dispatch' && inputs.check_ui))
+        with:
+          name: path-settings-runtime-screenshots
+          path: ${{ runner.temp }}/path-settings-ui
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         if: always() && ((github.event_name == 'pull_request' && github.head_ref == 'path/0.3.71-windows-integration') || (github.event_name == 'workflow_dispatch' && inputs.check_ui))
         with:

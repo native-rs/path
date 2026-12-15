@@ -105,7 +105,9 @@ impl LookSettings {
             s.look_topmost = false;
             s.look_topmost_settled = true;
             if p.exists() {
-                s.save_to(&p);
+                if let Err(e) = s.save_to(&p) {
+                    log::warn!("directlook.toml migration: {e}");
+                }
             }
         }
         s
@@ -122,24 +124,31 @@ impl LookSettings {
     }
 
     pub fn save(&self) {
-        if let Some(p) = path() {
-            self.save_to(&p);
+        if let Err(e) = self.try_save() {
+            log::warn!("directlook.toml: {e}");
         }
     }
 
-    /// Yaz-sonra-yeniden-adlandır (yarım dosya kalmaz).
-    pub fn save_to(&self, p: &Path) {
+    pub fn try_save(&self) -> std::io::Result<()> {
+        let p = path().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "DirectLook settings directory"))?;
+        self.save_to(&p)
+    }
+
+    /// Write, then rename; tell the caller whether the change actually reached the file.
+    pub fn save_to(&self, p: &Path) -> std::io::Result<()> {
         static LOCK: parking_lot::Mutex<u64> = parking_lot::Mutex::new(0);
         let mut n = LOCK.lock();
         *n += 1;
-        let Ok(text) = toml::to_string_pretty(self) else { return };
+        let text = toml::to_string_pretty(self).map_err(std::io::Error::other)?;
         if let Some(dir) = p.parent() {
-            let _ = std::fs::create_dir_all(dir);
+            std::fs::create_dir_all(dir)?;
         }
         let tmp = p.with_extension(format!("toml.{}.{}.tmp", std::process::id(), *n));
-        if std::fs::write(&tmp, text).is_ok() && std::fs::rename(&tmp, p).is_err() {
+        let result = std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, p));
+        if result.is_err() {
             let _ = std::fs::remove_file(&tmp);
         }
+        result
     }
 }
 
@@ -181,7 +190,7 @@ mod tests {
         let mut s = LookSettings::default();
         s.look_topmost = false;
         s.look_volume = 0.5;
-        s.save_to(&p);
+        s.save_to(&p).unwrap();
         assert_eq!(LookSettings::load_from(&p), s);
         // eski/eksik/bilinmeyen alanlar: varsayılanla doldurulur, dosya bozuk sayılmaz
         std::fs::write(&p, "look_topmost = false\nbilinmeyen = 3\n").unwrap();
