@@ -9,10 +9,7 @@
   "display": "Path",
   "aumid": "native.Path.Rebuilt.Preview",
   "register": ["--native-register-preview"],
+  "unregister": ["--restore-path-integrations"],
   "keep": ["data\\settings.toml"],
-  "obsolete": ["unins000.exe", "unins000.dat", "unins000.msg"],
-  "commands": [
-    { "run": ["--register-path-folders"], "undo": ["--restore-explorer-folders"], "first": true, "optional": true },
-    { "run": ["--register-path-dialogs"], "undo": ["--restore-windows-dialogs"], "first": true, "optional": true }
-  ]
+  "obsolete": ["unins000.exe", "unins000.dat", "unins000.msg"]
 }
