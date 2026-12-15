@@ -88,17 +88,35 @@ $fixture = Join-Path $root 'Columns fixture'
 New-Item -ItemType Directory -Force $fixture | Out-Null
 Set-Content -LiteralPath (Join-Path $fixture 'Fixture.txt') -Value 'test'
 
-function Header([string] $Name) {
-    $app = [System.Windows.Automation.AutomationElement]::FromHandle($script:RF.MainWindowHandle)
+function Header([string] $Name, [switch] $WaitForFirstTree) {
     $nameCondition = [System.Windows.Automation.PropertyCondition]::new(
         [System.Windows.Automation.AutomationElement]::NameProperty, $Name)
-    foreach ($item in $app.FindAll([System.Windows.Automation.TreeScope]::Descendants, $nameCondition)) {
-        $current = $item.Current
-        $r = $current.BoundingRectangle
-        if ($current.ControlType -eq [System.Windows.Automation.ControlType]::DataItem -and
-            !$current.IsOffscreen -and !$r.IsEmpty -and $r.Width -gt 40) { return $r }
+    # The first UIA lookup activates AccessKit; a painted folder title is not
+    # a guarantee that its first accessibility tree has been delivered.
+    $attempts = if ($WaitForFirstTree) { 50 } else { 1 }
+    for ($probe = 0; $probe -lt $attempts; $probe++) {
+        if ($script:RF.HasExited) { throw 'Path exited while querying the Details header' }
+        $seen = @()
+        $headerBounds = @()
+        try {
+            $app = [System.Windows.Automation.AutomationElement]::FromHandle($script:RF.MainWindowHandle)
+            foreach ($item in $app.FindAll([System.Windows.Automation.TreeScope]::Descendants, $nameCondition)) {
+                $current = $item.Current
+                $r = $current.BoundingRectangle
+                $seen += "$($current.ControlType.ProgrammaticName), $r, offscreen=$($current.IsOffscreen)"
+                if ($current.ControlType -eq [System.Windows.Automation.ControlType]::DataItem -and
+                    !$current.IsOffscreen -and !$r.IsEmpty -and $r.Width -gt 40) { $headerBounds += $r }
+            }
+        } catch [System.Windows.Automation.ElementNotAvailableException] {
+            $seen += 'provider still updating'
+        }
+        if ($headerBounds.Count -eq 1) {
+            if ($probe -gt 0) { Write-Host "Details UIA header '$Name' became ready after $probe retries." }
+            return $headerBounds[0]
+        }
+        if ($probe + 1 -lt $attempts) { Start-Sleep -Milliseconds 100 }
     }
-    throw "Details header '$Name' was not accessible"
+    throw "Expected one visible Details header '$Name'; got $($headerBounds.Count). Matching UIA nodes: $seen"
 }
 function Hover-Screen([double] $X, [double] $Y) {
     if (![U]::SetCursorPos([int]$X, [int]$Y)) { throw "Cannot position the actual pointer at ($X,$Y)" }
@@ -182,7 +200,7 @@ name_width = 240
             Focus-RF
             $win = Get-RFRect
             Hover-Screen ($win.L + 3) ($win.T + 3)
-            $name = Header 'Name'
+            $name = Header 'Name' -WaitForFirstTree
             $size = Header 'Size'
             if ([Math]::Abs($name.Right - $size.Left) -gt 2 * $script:Scale) { throw 'Name and Size are not adjacent in the fixture' }
             Assert-NoMarker $size 'Idle'
