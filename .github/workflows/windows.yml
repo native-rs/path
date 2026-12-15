@@ -92,13 +92,20 @@ jobs:
           $version = (Get-Content installer/preview-version.txt -Raw).Trim()
           ./tools/check-path-install.ps1 -Setup $setup -Version $version
       - name: Check Path sidebar hover and integration settings on the candidate desktop
-        if: (github.event_name == 'pull_request' && github.head_ref == 'path/0.3.71-windows-integration') || (github.event_name == 'workflow_dispatch' && inputs.check_ui)
+        if: (github.event_name == 'pull_request' && contains(fromJSON('["path/0.3.71-windows-integration","path/titlebar-grid-qa","path/titlebar-grid-qa-072"]'), github.head_ref)) || (github.event_name == 'workflow_dispatch' && inputs.check_ui)
         shell: pwsh
         run: |
           $binary = (Resolve-Path target/x86_64-pc-windows-msvc/fast/Path.exe).Path
           ./tools/check-path-ui.ps1 -Binary $binary -Screenshots "$env:RUNNER_TEMP/path-ui"
+      - name: Check Path titlebar alignment and Details columns on the real desktop
+        if: (github.event_name == 'pull_request' && contains(fromJSON('["path/titlebar-grid-qa","path/titlebar-grid-qa-072"]'), github.head_ref)) || (github.event_name == 'workflow_dispatch' && inputs.check_ui)
+        shell: pwsh
+        run: |
+          $binary = (Resolve-Path target/x86_64-pc-windows-msvc/fast/Path.exe).Path
+          ./tools/check-path-titlebar.ps1 -Binary $binary -Screenshots "$env:RUNNER_TEMP/path-ui"
+          ./tools/check-path-columns.ps1 -Binary $binary -Screenshots "$env:RUNNER_TEMP/path-ui"
       - uses: actions/upload-artifact@v4
-        if: always() && ((github.event_name == 'pull_request' && github.head_ref == 'path/0.3.71-windows-integration') || (github.event_name == 'workflow_dispatch' && inputs.check_ui))
+        if: always() && ((github.event_name == 'pull_request' && contains(fromJSON('["path/0.3.71-windows-integration","path/titlebar-grid-qa","path/titlebar-grid-qa-072"]'), github.head_ref)) || (github.event_name == 'workflow_dispatch' && inputs.check_ui))
         with:
           name: path-settings-screenshots
           path: ${{ runner.temp }}/path-ui
