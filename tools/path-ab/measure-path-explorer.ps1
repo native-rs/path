@@ -64,7 +64,7 @@ $log = [ordered]@{
     memory = 'Shipping Path tree sampled every second, summed working sets may double-count shared pages. Shared Explorer is owning shell PID, not per-window. No GPU/cache allocation accounting.';
     cpu = 'Shipping Path idle: Job Object tree user+kernel. Explorer owner deltas include background shared work. Navigation phases: owner deltas.';
     idle_interval_ms = $windowSpan }
-  fixtures = @(); viewports = @(); samples = @(); summary = @()
+  fixtures = @(); window_checks = @(); viewports = @(); samples = @(); summary = @()
 }
 function Persist { $log | ConvertTo-Json -Depth 9 | Set-Content -LiteralPath $resultPath -Encoding UTF8 }
 function Wait-Proof([scriptblock]$Predicate,[string]$Failure) {
@@ -72,7 +72,11 @@ function Wait-Proof([scriptblock]$Predicate,[string]$Failure) {
   do {
     try {
       $matched = & $Predicate
-      if ($matched) { return $matched }
+      # PowerShell coerces boxed IntPtr.Zero to true. A pending probe must
+      # never complete the wait with HWND 0 (unlike Boolean false or $null).
+      if ($matched -is [IntPtr]) {
+        if ($matched -ne [IntPtr]::Zero) { return $matched }
+      } elseif ($matched) { return $matched }
     } catch [System.Windows.Automation.ElementNotAvailableException] { }
     Start-Sleep -Milliseconds 20
   } while ([DateTime]::UtcNow -lt $end)
@@ -92,8 +96,10 @@ function Find-Explorer([IntPtr]$H,[string]$Folder) {
   if ([PathAB]::Class($H) -ne 'CabinetWClass') { return $null }
   foreach ($w in @($shell.Windows())) {
     try {
-      if ([IntPtr][long]$w.HWND -ne $H -or !$w.LocationURL.StartsWith('file:',[StringComparison]::OrdinalIgnoreCase)) { continue }
-      if ([Uri]::new($w.LocationURL).LocalPath.TrimEnd('\') -ieq $Folder.TrimEnd('\')) { return ,$w }
+      if ([IntPtr][long]$w.HWND -ne $H) { continue }
+      $location = [string]$w.LocationURL
+      if (!$location.StartsWith('file:',[StringComparison]::OrdinalIgnoreCase)) { continue }
+      if ([Uri]::new($location).LocalPath.TrimEnd('\') -ieq $Folder.TrimEnd('\')) { return ,$w }
     } catch [System.Runtime.InteropServices.COMException] { }
   }
   return $null
@@ -139,13 +145,24 @@ function Find-New([string]$Tool,[string]$Folder,[IntPtr[]]$Before,[int]$ChildId)
   $leaf = Split-Path -Leaf $Folder
   $matches = @()
   foreach ($h in [PathAB]::Visible()) {
-    if ($h -in $Before) { continue } # Before includes hidden and minimized top-level HWNDs.
+    if ($h -eq [IntPtr]::Zero -or $h -in $Before) { continue } # Before includes hidden and minimized top-level HWNDs.
     if ($Tool -eq 'Path') {
       if ([PathAB]::Owner($h) -eq $ChildId -and [PathAB]::Caption($h).Contains($leaf)) { $matches += $h }
     } elseif ([PathAB]::Caption($h).Contains($leaf) -and (Find-Explorer $h $Folder)) { $matches += $h }
   }
   if ($matches.Count -eq 1) { return $matches[0] }
-  return [IntPtr]::Zero
+  return $null
+}
+function Confirm-TrialWindow([string]$Tool,[IntPtr]$H,[int]$Owner,[string]$Folder,[string]$Stage) {
+  $check = [ordered]@{ phase=$Stage; hwnd=$H.ToInt64(); owner=$Owner; exact_fixture_confirmed=$false }
+  $log.window_checks += $check
+  if ($H -eq [IntPtr]::Zero -or $Owner -le 0) { throw 'No real HWND and owner were found for the exact fixture' }
+  $null = Wait-Proof {
+    if (![PathAB]::IsWindow($H) -or ![PathAB]::IsWindowVisible($H) -or [PathAB]::Owner($H) -ne $Owner) { return $false }
+    if ($Tool -eq 'Explorer') { return [bool](Find-Explorer $H $Folder) }
+    return [PathAB]::Caption($H).Contains((Split-Path -Leaf $Folder))
+  } 'The new window did not retain the exact fixture location and owner before sizing'
+  $check.exact_fixture_confirmed = $true
 }
 function Viewport-Record([PathAB+Viewport]$v) {
   return [ordered]@{
@@ -193,7 +210,7 @@ function Ready([string]$Tool,[IntPtr]$H,[string]$Folder,[PathAB+Viewport]$Viewpo
   return $first
 }
 function Close-Proven([string]$Tool,[IntPtr]$H,[int]$Owner,[string[]]$AllowedFolders) {
-  if (!$H -or ![PathAB]::IsWindow($H) -or [PathAB]::Owner($H) -ne $Owner) { return }
+  if ($H -eq [IntPtr]::Zero -or ![PathAB]::IsWindow($H) -or [PathAB]::Owner($H) -ne $Owner) { return }
   if ($Tool -eq 'Explorer') {
     $ours = $false
     foreach ($f in $AllowedFolders) { if (Find-Explorer $H $f) { $ours=$true; break } }
@@ -246,9 +263,10 @@ show_thumbnails = false
     $before = [PathAB]::TopLevelWindows()
     $proc = Start-Target 'Explorer' $folder
     $cal = Wait-Proof { Find-New 'Explorer' $folder $before $proc.Id } 'Cannot identify Explorer calibration window at exact folder'
+    $calOwner = [PathAB]::Owner($cal)
     try {
-      if (!(Find-Explorer $cal $folder)) { throw 'Explorer calibration window left the fixture before sizing' }
-      $calSize = Set-TrialViewport $cal ([PathAB]::Owner($cal)) $preferredWidth $preferredHeight 'explorer-calibration'
+      Confirm-TrialWindow 'Explorer' $cal $calOwner $folder 'explorer-calibration'
+      $calSize = Set-TrialViewport $cal $calOwner $preferredWidth $preferredHeight 'explorer-calibration'
       # Stay near the preferred geometry. This fails instead of benchmarking an
       # arbitrarily small/large window. Both tools must then match this actual size.
       if (!$calSize.Contained() -or $calSize.Width -lt 840 -or $calSize.Width -gt 924 -or
@@ -275,7 +293,7 @@ show_thumbnails = false
       } 'Explorer Details unavailable: neither the active folder view nor visible column headers proved Details'
       $log.fixtures[-1]['explorer_details_calibration'] = $evidence
       Persist
-    } finally { Close-Proven 'Explorer' $cal ([PathAB]::Owner($cal)) @($folder) }
+    } finally { Close-Proven 'Explorer' $cal $calOwner @($folder) }
 
     for ($i=-1; $i -lt $Runs; $i++) {
       $order = if ($i % 2 -eq 0) { @('Path','Explorer') } else { @('Explorer','Path') }
@@ -299,7 +317,7 @@ show_thumbnails = false
           } else { $proc = Start-Target $tool $folder }
           $h = Wait-Proof { Find-New $tool $folder $before $proc.Id } 'Target did not open a new uniquely identified window'
           $owner = [PathAB]::Owner($h)
-          if ($tool -eq 'Explorer' -and !(Find-Explorer $h $folder)) { throw 'Trial Explorer no longer describes the exact fixture' }
+          Confirm-TrialWindow $tool $h $owner $folder "$tool pair $($i+1)"
           $goal = if ($pairViewport) { $pairViewport } else { $calSize }
           $view = Set-TrialViewport $h $owner $goal.Width $goal.Height "$tool pair $($i+1)"
           $null = Wait-Proof { [PathAB]::Focus($h) } 'Cannot safely make benchmark window foreground'
