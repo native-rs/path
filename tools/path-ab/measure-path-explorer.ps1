@@ -13,7 +13,7 @@ $os = Get-CimInstance Win32_OperatingSystem
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -and ($os.ProductType -ne 1 -or [int]$os.BuildNumber -lt 22000)) {
   throw 'An installed local test needs a disposable Windows 11 client, not the user desktop.'
 }
-Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,WindowsBase,System.Windows.Forms
+Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,WindowsBase
 $refs = @([System.Windows.Automation.AutomationElement].Assembly.Location,
   [System.Windows.Automation.ControlType].Assembly.Location,[System.Windows.Rect].Assembly.Location,[Diagnostics.Process].Assembly.Location) | Select-Object -Unique
 Add-Type -TypeDefinition (Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'PathAB.cs')) -ReferencedAssemblies $refs
@@ -36,10 +36,8 @@ $tempRoot = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::GetTemp
 $dir = Join-Path $tempRoot ('path-ab-' + [Guid]::NewGuid().ToString('N'))
 $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($tempRoot))
 if ($drive.DriveFormat -ne 'NTFS' -or $drive.DriveType -ne 'Fixed') { throw 'Use a local NTFS fixture volume' }
-$width = 900; $height = 650
-$screen = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
-if ($screen.Width -lt ($width+65) -or $screen.Height -lt ($height+65)) { throw 'Interactive desktop too small for the fixed 900x650 client' }
-$left = $screen.Left+16; $top = $screen.Top+16
+$preferredWidth = 900; $preferredHeight = 650
+$viewportTolerance = 4 # physical pixels, requires exact equal monitor DPI
 $shell = New-Object -ComObject Shell.Application
 $windowSpan = if ($stock) { 60000 } else { 2500 }
 $datasets = if ($stock) { @(10000) } else { @(1000,10000) }
@@ -56,17 +54,17 @@ $log = [ordered]@{
   physical_bytes = (Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory
   path = @{ version = '0.3.71'; sha256 = (Get-FileHash -LiteralPath $pathBinary).Hash.ToLowerInvariant(); package = 'verified exact payload; no install or integration' }
   explorer = @{ version = (Get-Item -LiteralPath $explorerBinary).VersionInfo.FileVersion; sha256 = (Get-FileHash -LiteralPath $explorerBinary).Hash.ToLowerInvariant() }
-  protocol = @{ profile = $Profile; client_width = $width; client_height = $height; mode = 'Details, text-only; single-pane Path scratch config';
+  protocol = @{ profile = $Profile; preferred_client_width = $preferredWidth; preferred_client_height = $preferredHeight; client_tolerance_physical_px = $viewportTolerance; mode = 'Details, text-only; single-pane Path scratch config';
     isolation = 'Shipping seed keeps background/index/DirectLook defaults; binds index to the fixture and suppresses global hotkey via named scratch instance. Reduced diagnostic disables them.';
     input = 'foreground Page Down, confirmed by a previously offscreen exact row';
     probe = '20 ms target polling; verification uses accessibility on both apps and Explorer exact shell location with native folder mode or visible Details headers';
     cache = 'directory fixture prepared and verified before both; no claim of cold OS cache';
-    new_window = 'fresh Path process versus normal shared Explorer shell (not process-cold Explorer)';
+    new_window = 'fresh Path process versus normal shared Explorer shell (not process-cold Explorer); includes verified client sizing and separately records sizing time';
     warm = 'same running windows Navigate to fixture again; timing starts at Enter';
     memory = 'Shipping Path tree sampled every second, summed working sets may double-count shared pages. Shared Explorer is owning shell PID, not per-window. No GPU/cache allocation accounting.';
     cpu = 'Shipping Path idle: Job Object tree user+kernel. Explorer owner deltas include background shared work. Navigation phases: owner deltas.';
     idle_interval_ms = $windowSpan }
-  fixtures = @(); samples = @(); summary = @()
+  fixtures = @(); viewports = @(); samples = @(); summary = @()
 }
 function Persist { $log | ConvertTo-Json -Depth 9 | Set-Content -LiteralPath $resultPath -Encoding UTF8 }
 function Wait-Proof([scriptblock]$Predicate,[string]$Failure) {
@@ -139,13 +137,34 @@ function Start-Target([string]$Tool, [string]$Folder) {
 }
 function Find-New([string]$Tool,[string]$Folder,[IntPtr[]]$Before,[int]$ChildId) {
   $leaf = Split-Path -Leaf $Folder
+  $matches = @()
   foreach ($h in [PathAB]::Visible()) {
-    if ($h -in $Before) { continue }
+    if ($h -in $Before) { continue } # Before includes hidden and minimized top-level HWNDs.
     if ($Tool -eq 'Path') {
-      if ([PathAB]::Owner($h) -eq $ChildId -and [PathAB]::Caption($h).Contains($leaf)) { return $h }
-    } elseif ([PathAB]::Caption($h).Contains($leaf) -and (Find-Explorer $h $Folder)) { return $h }
+      if ([PathAB]::Owner($h) -eq $ChildId -and [PathAB]::Caption($h).Contains($leaf)) { $matches += $h }
+    } elseif ([PathAB]::Caption($h).Contains($leaf) -and (Find-Explorer $h $Folder)) { $matches += $h }
   }
+  if ($matches.Count -eq 1) { return $matches[0] }
   return [IntPtr]::Zero
+}
+function Viewport-Record([PathAB+Viewport]$v) {
+  return [ordered]@{
+    width=$v.Width; height=$v.Height; dpi=$v.Dpi; client_origin=@($v.Origin.X,$v.Origin.Y);
+    frame=@($v.Frame.Left,$v.Frame.Top,$v.Frame.Right,$v.Frame.Bottom);
+    monitor_work_area=@($v.Work.Left,$v.Work.Top,$v.Work.Right,$v.Work.Bottom);
+    visible=$v.Visible; minimized=$v.Minimized; maximized=$v.Maximized; fully_contained=$v.Contained();
+    resize_attempts=$v.Attempts; resize_win32_error=$v.LastError
+  }
+}
+function Set-TrialViewport([IntPtr]$H,[int]$Owner,[int]$Width,[int]$Height,[string]$Stage) {
+  $initial = [PathAB]::ReadViewport($H)
+  $timer = [Diagnostics.Stopwatch]::StartNew()
+  $observed = [PathAB]::FitClient($H,$Owner,$Width,$Height,$viewportTolerance)
+  $timer.Stop()
+  $record = [ordered]@{ phase=$Stage; hwnd=$H.ToInt64(); owner=$Owner; goal_width=$Width; goal_height=$Height;
+    before=(Viewport-Record $initial); after=(Viewport-Record $observed); fit_ms=$timer.Elapsed.TotalMilliseconds }
+  $log.viewports += $record
+  return $observed
 }
 function Explorer-Details([IntPtr]$H,$Window,[PathAB+PT]$First) {
   $mode = [PathAB]::ExplorerViewMode($Window.PSObject.BaseObject,$H)
@@ -154,8 +173,8 @@ function Explorer-Details([IntPtr]$H,$Window,[PathAB+PT]$First) {
   if ([PathAB]::ExplorerDetailsColumns($H,$First) -ge 3) { return 'visible-details-columns' }
   return $null
 }
-function Ready([string]$Tool,[IntPtr]$H,[string]$Folder) {
-  if ([PathAB]::GetForegroundWindow() -ne $H -or ![PathAB]::IsClientSize($H,$width,$height)) { return $null }
+function Ready([string]$Tool,[IntPtr]$H,[string]$Folder,[PathAB+Viewport]$Viewport) {
+  if ([PathAB]::GetForegroundWindow() -ne $H -or ![PathAB]::HasClientSize($H,$Viewport.Width,$Viewport.Height,$Viewport.Dpi,0)) { return $null }
   if ($Tool -eq 'Explorer') {
     $w = Find-Explorer $H $Folder
     if (!$w) { return $null }
@@ -224,11 +243,19 @@ show_thumbnails = false
     Persist
 
     # Calibration only: change the view of our temporary folder, never global Explorer defaults.
-    $before = [PathAB]::Visible()
+    $before = [PathAB]::TopLevelWindows()
     $proc = Start-Target 'Explorer' $folder
     $cal = Wait-Proof { Find-New 'Explorer' $folder $before $proc.Id } 'Cannot identify Explorer calibration window at exact folder'
     try {
-      if (![PathAB]::ResizeClient($cal,$left,$top,$width,$height)) { throw 'Cannot calibrate Explorer at the fixed client size' }
+      if (!(Find-Explorer $cal $folder)) { throw 'Explorer calibration window left the fixture before sizing' }
+      $calSize = Set-TrialViewport $cal ([PathAB]::Owner($cal)) $preferredWidth $preferredHeight 'explorer-calibration'
+      # Stay near the preferred geometry. This fails instead of benchmarking an
+      # arbitrarily small/large window. Both tools must then match this actual size.
+      if (!$calSize.Contained() -or $calSize.Width -lt 840 -or $calSize.Width -gt 924 -or
+          $calSize.Height -lt 600 -or $calSize.Height -gt 674) {
+        throw ('Cannot calibrate Explorer at a fully visible client near 900x650: ' + ((Viewport-Record $calSize) | ConvertTo-Json -Compress))
+      }
+      $log.fixtures[-1]['viewport_target'] = Viewport-Record $calSize
       $null = Wait-Proof { [PathAB]::Focus($cal) -and (Find-Explorer $cal $folder) } 'Cannot focus the identified Explorer calibration window'
       $calRow = Wait-Proof { [PathAB]::VisibleRow($cal,'gate000000') } 'Explorer calibration did not render the first fixture file'
       $view = Find-Explorer $cal $folder
@@ -241,7 +268,8 @@ show_thumbnails = false
       $evidence = Wait-Proof {
         $visible = [PathAB]::VisibleRow($cal,'gate000000')
         $current = Find-Explorer $cal $folder
-        if ($visible -and $current -and [PathAB]::GetForegroundWindow() -eq $cal) {
+        if ($visible -and $current -and [PathAB]::GetForegroundWindow() -eq $cal -and
+            [PathAB]::HasClientSize($cal,$calSize.Width,$calSize.Height,$calSize.Dpi,0)) {
           Explorer-Details $cal $current $visible
         }
       } 'Explorer Details unavailable: neither the active folder view nor visible column headers proved Details'
@@ -251,11 +279,11 @@ show_thumbnails = false
 
     for ($i=-1; $i -lt $Runs; $i++) {
       $order = if ($i % 2 -eq 0) { @('Path','Explorer') } else { @('Explorer','Path') }
-      $pairDpi = $null
+      $pairViewport = $null
       foreach ($tool in $order) {
         $h = [IntPtr]::Zero; $owner = 0; $job = $null
         try {
-          $before = [PathAB]::Visible()
+          $before = [PathAB]::TopLevelWindows()
           $early = @{}
           if ($tool -eq 'Explorer') {
             Get-Process explorer -ErrorAction SilentlyContinue | ForEach-Object { $early[$_.Id] = Snapshot $_.Id }
@@ -271,12 +299,20 @@ show_thumbnails = false
           } else { $proc = Start-Target $tool $folder }
           $h = Wait-Proof { Find-New $tool $folder $before $proc.Id } 'Target did not open a new uniquely identified window'
           $owner = [PathAB]::Owner($h)
-          if (![PathAB]::ResizeClient($h,$left,$top,$width,$height)) { throw 'Different client size; not a valid A/B pair' }
+          if ($tool -eq 'Explorer' -and !(Find-Explorer $h $folder)) { throw 'Trial Explorer no longer describes the exact fixture' }
+          $goal = if ($pairViewport) { $pairViewport } else { $calSize }
+          $view = Set-TrialViewport $h $owner $goal.Width $goal.Height "$tool pair $($i+1)"
           $null = Wait-Proof { [PathAB]::Focus($h) } 'Cannot safely make benchmark window foreground'
-          $dpi = [PathAB]::GetDpiForWindow($h)
-          if (!$dpi -or ($null -ne $pairDpi -and $dpi -ne $pairDpi)) { throw 'Different DPI; not a valid A/B pair' }
-          $pairDpi = $dpi
-          $null = Wait-Proof { Ready $tool $h $folder } 'Exact first data row was not visible, focused and in matched mode'
+          # Observe again after activation (DPI/window chrome can settle asynchronously).
+          $view = [PathAB]::ReadViewport($h)
+          $log.viewports[-1]['after_focus'] = Viewport-Record $view
+          if (!$view.Matches($calSize.Width,$calSize.Height,$calSize.Dpi,$viewportTolerance) -or
+              ($pairViewport -and !$view.Matches($pairViewport.Width,$pairViewport.Height,$pairViewport.Dpi,$viewportTolerance))) {
+            throw ('Unmatched or clipped trial viewport: ' + ((Viewport-Record $view) | ConvertTo-Json -Compress))
+          }
+          $pairViewport = $view
+          $dpi = $view.Dpi
+          $null = Wait-Proof { Ready $tool $h $folder $view } 'Exact first data row was not visible, focused and in matched mode'
           $fresh.Stop()
           $atReady = Snapshot $owner
           $freshCpu = if ($early.ContainsKey($owner)) { $atReady.cpu_ms-$early[$owner].cpu_ms } else { $atReady.cpu_ms }
@@ -294,6 +330,9 @@ show_thumbnails = false
             throw 'Stock DirectLook companion was not observed; refusing reduced-mode resource claim'
           }
 
+          if (!([PathAB]::ReadViewport($h)).Matches($view.Width,$view.Height,$view.Dpi,0)) {
+            throw 'Viewport changed during idle; warm sample would not be matched'
+          }
           [PathAB]::Address($h,$anchor); [PathAB]::Enter($h)
           $null = Wait-Proof {
             if ($tool -eq 'Explorer' -and !(Find-Explorer $h $anchor)) { return $null }
@@ -304,7 +343,7 @@ show_thumbnails = false
           $preWarm = Snapshot $owner
           $warm = [Diagnostics.Stopwatch]::StartNew()
           [PathAB]::Enter($h)
-          $first = Wait-Proof { Ready $tool $h $folder } 'Warm navigation did not prove exact visible child'
+          $first = Wait-Proof { Ready $tool $h $folder $view } 'Warm navigation did not prove exact visible child'
           $warm.Stop(); $postWarm = Snapshot $owner
 
           $scrollStem = 'gate000032'
@@ -314,15 +353,18 @@ show_thumbnails = false
           $scroll = [Diagnostics.Stopwatch]::StartNew()
           [PathAB]::PageDown($h)
           $null = Wait-Proof {
-            if ([PathAB]::GetForegroundWindow() -ne $h) { return $null }
+            if ([PathAB]::GetForegroundWindow() -ne $h -or ![PathAB]::HasClientSize($h,$view.Width,$view.Height,$view.Dpi,0)) { return $null }
             [PathAB]::VisibleRow($h,$scrollStem)
           } 'Page Down did not reveal the fixed previously invisible row'
           $scroll.Stop(); $postScroll = Snapshot $owner
+          $postViewport = [PathAB]::ReadViewport($h)
+          $log.viewports[-1]['after_scroll'] = Viewport-Record $postViewport
+          if (!$postViewport.Matches($view.Width,$view.Height,$view.Dpi,0)) { throw 'Viewport changed during input; trial rejected' }
 
           if ($i -ge 0) {
             $log.samples += [ordered]@{
               dataset_files=$count; fixture_sha256=$manifest.sha256; tool=$tool; pair=$i+1; pair_position=([array]::IndexOf($order,$tool)+1);
-              started_utc=$started; finished_utc=[DateTime]::UtcNow.ToString('o'); hwnd=$h.ToInt64(); dpi=$dpi;
+              started_utc=$started; finished_utc=[DateTime]::UtcNow.ToString('o'); hwnd=$h.ToInt64(); dpi=$dpi; client_width=$view.Width; client_height=$view.Height; viewport_fit_ms=$log.viewports[-1].fit_ms;
               explorer_shared_owner_baseline=($tool -eq 'Explorer' -and $early.ContainsKey($owner));
               first_visible_stem='gate000000'; post_scroll_visible_stem=$scrollStem; owner_started_utc=$atReady.process_started_utc; fresh_ms=$fresh.Elapsed.TotalMilliseconds; fresh_cpu_ms=$freshCpu;
               warm_ms=$warm.Elapsed.TotalMilliseconds; warm_cpu_ms=$postWarm.cpu_ms-$preWarm.cpu_ms;

@@ -8,6 +8,21 @@ using System.Windows.Automation;
 
 public static class PathAB {
     [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left,Top,Right,Bottom; }
+    [StructLayout(LayoutKind.Sequential)] struct MONITORINFO { public int CbSize; public RECT Monitor,Work; public int Flags; }
+    public sealed class Viewport {
+        public RECT Frame, Work;
+        public PT Origin;
+        public int Width,Height,Attempts,LastError;
+        public uint Dpi;
+        public bool Visible,Minimized,Maximized;
+        public bool Contained() {
+            return Visible&&!Minimized&&!Maximized&&Dpi>0&&Width>0&&Height>0&&
+                Frame.Left>=Work.Left&&Frame.Top>=Work.Top&&Frame.Right<=Work.Right&&Frame.Bottom<=Work.Bottom;
+        }
+        public bool Matches(int width,int height,uint dpi,int tolerance) {
+            return Contained()&&Dpi==dpi&&Math.Abs(Width-width)<=tolerance&&Math.Abs(Height-height)<=tolerance;
+        }
+    }
     [StructLayout(LayoutKind.Sequential)] public struct PT { public int X,Y; }
     [StructLayout(LayoutKind.Sequential)] struct MOUSE { public int dx,dy; public uint data,flags,time; public UIntPtr extra; }
     [StructLayout(LayoutKind.Sequential)] struct KEY { public ushort vk,scan; public uint flags,time; public UIntPtr extra; }
@@ -24,9 +39,14 @@ public static class PathAB {
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd,out RECT rect);
     [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr hwnd,out RECT rect);
     [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr hwnd,ref PT point);
-    [DllImport("user32.dll")] static extern bool MoveWindow(IntPtr hwnd,int x,int y,int w,int h,bool repaint);
+    [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern bool ShowWindowAsync(IntPtr hwnd,int command);
+    [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr hwnd,uint flags);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern bool GetMonitorInfo(IntPtr monitor,ref MONITORINFO info);
+    [DllImport("user32.dll",SetLastError=true)]
+    static extern bool SetWindowPos(IntPtr hwnd,IntPtr insertAfter,int x,int y,int w,int h,uint flags);
     [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr hwnd);
-    [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+    [DllImport("user32.dll",SetLastError=true)] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] static extern bool SetCursorPos(int x,int y);
@@ -35,7 +55,15 @@ public static class PathAB {
     [DllImport("user32.dll",SetLastError=true)] static extern uint SendInput(uint count,INPUT[] values,int size);
     [DllImport("user32.dll")] static extern bool PostMessage(IntPtr hwnd,uint msg,UIntPtr w,IntPtr l);
 
-    public static void DpiAware() { SetThreadDpiAwarenessContext(new IntPtr(-4)); }
+    public static void DpiAware() {
+        if(SetThreadDpiAwarenessContext(new IntPtr(-4))==IntPtr.Zero)
+            throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error(),"Could not enable per-monitor DPI coordinates for the benchmark thread");
+    }
+    public static IntPtr[] TopLevelWindows() {
+        var result=new List<IntPtr>();
+        EnumWindows((h,p)=>{ result.Add(h); return true; },IntPtr.Zero);
+        return result.ToArray();
+    }
     public static IntPtr[] Visible() {
         var result=new List<IntPtr>();
         EnumWindows((h,p)=>{ if(IsWindowVisible(h)&&!IsIconic(h)) result.Add(h); return true; },IntPtr.Zero);
@@ -48,18 +76,64 @@ public static class PathAB {
     public static bool Close(IntPtr hwnd,int pid) {
         return IsWindow(hwnd)&&Owner(hwnd)==pid&&PostMessage(hwnd,0x10,UIntPtr.Zero,IntPtr.Zero);
     }
-    public static bool ResizeClient(IntPtr hwnd,int x,int y,int width,int height) {
-        RECT client,window;
-        for(int i=0;i<3;i++) {
-            if(!GetWindowRect(hwnd,out window)||!GetClientRect(hwnd,out client)) return false;
-            if(client.Right==width&&client.Bottom==height&&window.Left==x&&window.Top==y) return true;
-            if(!MoveWindow(hwnd,x,y,width+window.Right-window.Left-client.Right,
-                height+window.Bottom-window.Top-client.Bottom,true)) return false;
-        }
-        return GetClientRect(hwnd,out client)&&client.Right==width&&client.Bottom==height;
+    public static Viewport ReadViewport(IntPtr hwnd) {
+        var v=new Viewport();
+        RECT client;
+        var info=new MONITORINFO{CbSize=Marshal.SizeOf(typeof(MONITORINFO))};
+        if(!GetWindowRect(hwnd,out v.Frame)||!GetClientRect(hwnd,out client)||
+           !ClientToScreen(hwnd,ref v.Origin)||
+           !GetMonitorInfo(MonitorFromWindow(hwnd,2),ref info)) return v;
+        v.Work=info.Work;
+        v.Width=client.Right-client.Left;
+        v.Height=client.Bottom-client.Top;
+        v.Dpi=GetDpiForWindow(hwnd);
+        v.Visible=IsWindowVisible(hwnd);
+        v.Minimized=IsIconic(hwnd);
+        v.Maximized=IsZoomed(hwnd);
+        return v;
     }
-    public static bool IsClientSize(IntPtr hwnd,int w,int h) {
-        RECT r; return GetClientRect(hwnd,out r)&&r.Right==w&&r.Bottom==h;
+    public static Viewport FitClient(IntPtr hwnd,int pid,int width,int height,int tolerance) {
+        var v=ReadViewport(hwnd);
+        int error=0,attempt=0;
+        bool requestedRestore=false;
+        for(;attempt<12;attempt++) {
+            // Callers verify newly opened HWND and exact fixture location first.
+            if(!IsWindow(hwnd)||Owner(hwnd)!=pid||!v.Visible||v.Dpi==0) break;
+            if(v.Minimized||v.Maximized) {
+                if(!requestedRestore) {
+                    ShowWindowAsync(hwnd,9); // SW_RESTORE, only this owned trial window
+                    requestedRestore=true;
+                }
+            } else {
+                int frameW=Math.Max(0,v.Frame.Right-v.Frame.Left-v.Width);
+                int frameH=Math.Max(0,v.Frame.Bottom-v.Frame.Top-v.Height);
+                int spareW=v.Work.Right-v.Work.Left-frameW;
+                int spareH=v.Work.Bottom-v.Work.Top-frameH;
+                if(spareW<1||spareH<1) break;
+                int insetX=Math.Max(0,Math.Min(12,(spareW-width)/2));
+                int insetY=Math.Max(0,Math.Min(12,(spareH-height)/2));
+                int targetW=Math.Min(width,spareW-2*insetX);
+                int targetH=Math.Min(height,spareH-2*insetY);
+                if(v.Matches(targetW,targetH,v.Dpi,tolerance)) break;
+                // Keep placement physical/DPI-aware and inside the actual monitor
+                // work area. No activation or changes to another window or settings.
+                if(!SetWindowPos(hwnd,IntPtr.Zero,v.Work.Left+insetX,v.Work.Top+insetY,
+                   frameW+targetW,frameH+targetH,0x214)) error=Marshal.GetLastWin32Error();
+            }
+            v=ReadViewport(hwnd);
+            if(v.Matches(width,height,v.Dpi,tolerance)) { attempt++; break; }
+            System.Threading.Thread.Sleep(35);
+            v=ReadViewport(hwnd);
+        }
+        v.Attempts=attempt;
+        v.LastError=error;
+        return v;
+    }
+    public static bool HasClientSize(IntPtr hwnd,int w,int h,uint dpi,int tolerance) {
+        RECT r;
+        return !IsZoomed(hwnd)&&!IsIconic(hwnd)&&GetDpiForWindow(hwnd)==dpi&&
+            GetClientRect(hwnd,out r)&&Math.Abs((r.Right-r.Left)-w)<=tolerance&&
+            Math.Abs((r.Bottom-r.Top)-h)<=tolerance;
     }
     public static PT? VisibleRow(IntPtr hwnd,string stem) {
         if(!IsWindowVisible(hwnd)||IsIconic(hwnd)) return null;
