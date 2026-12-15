@@ -134,28 +134,46 @@ pub fn exe() -> Option<PathBuf> {
 /// İletiyi DirectLook'a gönderir; çalışmıyorsa (ve `start` ise) onu bu iletiyle başlatır.
 /// Hiç beklemez: arka planda yapılır.
 pub fn send(msg: Msg, start: bool) {
-    std::thread::spawn(move || {
-        let text = msg.encode();
-        if rf_win::single_instance::send_to(&app_name(), &text) {
-            return;
-        }
-        if !start {
-            return;
-        }
-        let Some(exe) = exe() else {
-            log::warn!("directlook.exe bulunamadı");
-            return;
-        };
-        let mut cmd = std::process::Command::new(exe);
-        if text.is_empty() {
-            cmd.arg("--background");
-        } else {
-            cmd.args(["--msg", &text]);
-        }
-        if let Err(e) = cmd.spawn() {
-            log::warn!("directlook başlatılamadı: {e}");
+    std::thread::spawn(move || send_now(msg, start));
+}
+
+/// Do not load preview assets at file-manager startup for local-only previews. Reading this
+/// tiny config is off the UI thread, never runs a settings migration, and does not change
+/// the executable's own standalone/Windows sign-in startup.
+pub fn start_system_wide_if_configured() {
+    std::thread::spawn(|| {
+        let config = super::config::path()
+            .as_deref()
+            .map(super::config::LookSettings::load_from)
+            .unwrap_or_default();
+        if needs_startup_hook(&config) {
+            send_now(Msg::Wake, true);
         }
     });
+}
+
+fn needs_startup_hook(config: &super::config::LookSettings) -> bool {
+    config.stays_alone()
+}
+
+fn send_now(msg: Msg, start: bool) {
+    let text = msg.encode();
+    if rf_win::single_instance::send_to(&app_name(), &text) || !start {
+        return;
+    }
+    let Some(exe) = exe() else {
+        log::warn!("directlook.exe bulunamadı");
+        return;
+    };
+    let mut cmd = std::process::Command::new(exe);
+    if text.is_empty() {
+        cmd.arg("--background");
+    } else {
+        cmd.args(["--msg", &text]);
+    }
+    if let Err(e) = cmd.spawn() {
+        log::warn!("directlook başlatılamadı: {e}");
+    }
 }
 
 #[cfg(test)]
@@ -164,6 +182,16 @@ mod tests {
 
     use super::{Msg, ToApp};
     use crate::look::ShowOpts;
+
+    #[test]
+    fn only_a_system_wide_hook_requires_directlook_at_startup() {
+        let mut settings = super::super::config::LookSettings::default();
+        assert!(!super::needs_startup_hook(&settings));
+        settings.look_tray_icon = !settings.look_tray_icon;
+        assert!(!super::needs_startup_hook(&settings));
+        settings.look_system_wide = true;
+        assert!(super::needs_startup_hook(&settings));
+    }
 
     #[test]
     fn messages_round_trip() {

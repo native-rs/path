@@ -1,0 +1,88 @@
+name: Path 0.3.72 idle DirectLook A/B
+
+# Exact diagnostic branch only. No package, tag, release, or write token.
+on:
+  push:
+    branches: ['bench/path-072-directlook-idle']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: path-072-directlook-idle-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  compare:
+    if: github.repository == 'native-rs/path' && github.ref == 'refs/heads/bench/path-072-directlook-idle' && github.event_name == 'push' && !github.event.deleted
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      PINNED_BASE: 06adeaf67eafd74067c10e2618a6c7a31d00fd47
+      CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+      PROBE_SHA: 490234e5d95e8f22d870e659fa130dabbeb31b34f518acba190c77d0632efc20
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Confirm .72 checkout, exact scope and previous verified probe
+        run: |
+          git merge-base --is-ancestor $env:PINNED_BASE HEAD
+          if ($LASTEXITCODE) { throw 'Candidate must descend from the pinned 0.3.72 commit' }
+          if ((Get-Content installer/preview-version.txt -Raw).Trim() -cne '0.3.72') { throw 'Wrong Path build version' }
+          $allowed = @('.github/workflows/path-directlook-idle.yml', 'crates/rf-app/src/lib.rs',
+            'crates/rf-app/src/look/ipc.rs', 'tools/path-idle/PathAB.cs', 'tools/path-idle/README.md',
+            'tools/path-idle/extract-path-0372.py', 'tools/path-idle/measure-directlook.ps1',
+            'tools/path-idle/requirements-windows.txt')
+          $changes = @(git diff --name-only $env:PINNED_BASE HEAD)
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if (@(Compare-Object @($allowed | Sort-Object) @($changes | Sort-Object)).Count) {
+            throw ('Unexpected changes versus .72: ' + ($changes -join ', '))
+          }
+          if ((Get-FileHash tools/path-idle/PathAB.cs -Algorithm SHA256).Hash -ine $env:PROBE_SHA) {
+            throw 'The verified desktop probe changed'
+          }
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Read and verify exact released baseline bytes, never run Setup
+        run: |
+          python -m pip install --only-binary=:all: --require-hashes -r tools/path-idle/requirements-windows.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $root = Join-Path $env:RUNNER_TEMP 'path-072-idle-bench'
+          $evidence = New-Item -ItemType Directory -Path (Join-Path $root 'evidence') -Force
+          $baseline = New-Item -ItemType Directory -Path (Join-Path $root 'baseline') -Force
+          $setup = Join-Path $baseline.FullName 'Path-Rebuilt-Preview-Setup-0.3.72.exe'
+          Invoke-WebRequest 'https://github.com/native-rs/path/releases/download/v0.3.72/Path-Rebuilt-Preview-Setup-0.3.72.exe' -OutFile $setup -MaximumRetryCount 3
+          $facts = python tools/path-idle/extract-path-0372.py $setup (Join-Path $baseline.FullName 'Path.exe')
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $facts | Set-Content -LiteralPath (Join-Path $evidence.FullName 'baseline-payload.json') -Encoding utf8
+      - name: Build only the Path candidate using the release build profile
+        run: |
+          rustup target add x86_64-pc-windows-msvc
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo build --locked --profile fast --target x86_64-pc-windows-msvc -p path-app --bin Path
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Measure verified Details, 120s idle and actual first Space pixels
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'path-072-idle-bench'
+          $binary = (Resolve-Path target/x86_64-pc-windows-msvc/fast/Path.exe).Path
+          $digest = (Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash.ToLowerInvariant()
+          @{ commit=$env:GITHUB_SHA; base=$env:PINNED_BASE; candidate_sha256=$digest; profile='fast'; probe_sha256=$env:PROBE_SHA } |
+            ConvertTo-Json | Set-Content -LiteralPath "$root/evidence/candidate-build.json" -Encoding utf8
+          powershell.exe -STA -NoLogo -NoProfile -File tools/path-idle/measure-directlook.ps1 -BaselinePath "$root/baseline/Path.exe" -CandidatePath $binary -CandidateSha256 $digest -ProbeSource tools/path-idle/PathAB.cs -Result "$root/evidence/path-directlook-idle.json" -Pairs 3 -IdleSeconds 120
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Upload raw evidence or first blocking desktop condition
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: path-072-directlook-idle-windows
+          path: |
+            ${{ runner.temp }}/path-072-idle-bench/evidence/*.json
+            ${{ runner.temp }}/path-072-idle-bench/evidence/*.png
+          if-no-files-found: warn
