@@ -6750,6 +6750,9 @@ impl Workspace {
             .aria_label(name)
             .aria_expanded(!folded)
             .group(group.clone())
+            .rounded(theme::RADIUS_SM)
+            // This heading folds its section; use the same visible hover as a place row.
+            .hover(|style| style.bg(p.hover))
             .when(explorer_look, |d| d.flex_shrink_0())
             .child(
                 heading

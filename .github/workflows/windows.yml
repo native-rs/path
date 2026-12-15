@@ -84,7 +84,7 @@ jobs:
           $setup = (Get-Item dist/Path-Rebuilt-Preview-Setup-*.exe).FullName
           $version = (Get-Content installer/preview-version.txt -Raw).Trim()
           ./tools/check-path-install.ps1 -Setup $setup -Version $version
-      - name: Check Path integration settings hover and keyboard on the candidate desktop
+      - name: Check Path sidebar hover and integration settings on the candidate desktop
         if: (github.event_name == 'pull_request' && github.head_ref == 'path/0.3.71-windows-integration') || (github.event_name == 'workflow_dispatch' && inputs.check_ui)
         shell: pwsh
         run: |
