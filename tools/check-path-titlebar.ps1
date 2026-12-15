@@ -178,9 +178,9 @@ quick_setup_closed = true
                 Write-Host "Published baseline, $dpi DPI: + lower by $($plusY - $axis) px (hit target), $($p - $m) px (glyph)."
                 continue
             }
-            $home = @(Find-TitlebarButton 'Home')
-            if ($home.Count -ne 1) { throw 'Expected one Home/Path button on the titlebar' }
-            $homeY = $home[0].Y + $home[0].Height / 2
+            $homeButtons = @(Find-TitlebarButton 'Home')
+            if ($homeButtons.Count -ne 1) { throw 'Expected one Home/Path button on the titlebar' }
+            $homeY = $homeButtons[0].Y + $homeButtons[0].Height / 2
             $close = @(Wait-TabButtons 1)[0]
             $closeY = $close.Y + $close.Height / 2
             $c = Glyph-Row ($close.X + $close.Width / 2) $closeY

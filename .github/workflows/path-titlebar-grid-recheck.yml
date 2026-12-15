@@ -1,0 +1,83 @@
+name: Recheck exact Path desktop artifact
+
+on:
+  push:
+    branches: [path/titlebar-grid-recheck]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  desktop:
+    if: github.repository == 'native-rs/path' && github.ref == 'refs/heads/path/titlebar-grid-recheck'
+    runs-on: windows-latest
+    timeout-minutes: 12
+    env:
+      GH_TOKEN: ${{ github.token }}
+      CANDIDATE_HEAD: 15e5a948285c9c28eb5b5e537020a4c197be6ebd
+      WINDOWS_RUN: '49562537537'
+      WINDOWS_JOB: '152605893578'
+      ARTIFACT_ID: '16893976547'
+      ZIP_SHA: 24cec5db701347d5eab50e8eb73d6d01984d9b36a8327207c9f7417a9f1b8547
+      SETUP_SHA: 4bf2f446cc31bb672831d14e42df5f6686556ddd2d38dace29fdffd7a0a46808
+      VERSION: '0.3.71'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.14'
+      - id: unpack
+        name: Authenticate immutable artifact and extract Path.exe without installing
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD^)" == "$CANDIDATE_HEAD" ]]
+          expected=$'.github/workflows/path-titlebar-grid-recheck.yml\ntools/check-path-titlebar.ps1\ntools/extract-path-titlebar-recheck.py'
+          [[ "$(git diff --name-only HEAD^ HEAD)" == "$expected" ]]
+          [[ "$(tr -d '\r\n' < installer/preview-version.txt)" == "$VERSION" ]]
+
+          repo="$GITHUB_REPOSITORY"
+          gh api "repos/$repo/actions/runs/$WINDOWS_RUN" | jq -e --arg head "$CANDIDATE_HEAD" '
+            .event == "pull_request" and .status == "completed" and
+            .head_sha == $head and .head_branch == "path/titlebar-grid-qa" and
+            .workflow_id == 449608995 and .path == ".github/workflows/windows.yml" and .run_attempt == 1
+          ' >/dev/null
+          gh api "repos/$repo/actions/jobs/$WINDOWS_JOB" | jq -e --arg run "$WINDOWS_RUN" '
+            .name == "build" and .status == "completed" and .run_id == ($run | tonumber) and
+            any(.steps[]; .name == "Package Path" and .conclusion == "success") and
+            any(.steps[]; .name == "Upgrade Path, verify its shortcut, folder opt-in and launch" and .conclusion == "success") and
+            any(.steps[]; .name == "Check Path titlebar alignment and Details columns on the real desktop" and .conclusion == "failure")
+          ' >/dev/null
+          gh api "repos/$repo/actions/artifacts/$ARTIFACT_ID" | jq -e \
+            --arg id "$ARTIFACT_ID" --arg digest "sha256:$ZIP_SHA" --arg run "$WINDOWS_RUN" --arg head "$CANDIDATE_HEAD" '
+            .id == ($id | tonumber) and .name == "path-windows-x64" and .expired == false and .digest == $digest and
+            .workflow_run.id == ($run | tonumber) and .workflow_run.head_sha == $head and
+            .workflow_run.repository_id == 1491167192 and .workflow_run.head_repository_id == 1491167192
+          ' >/dev/null
+
+          archive="$RUNNER_TEMP/path-titlebar-exact.zip"
+          gh api "repos/$repo/actions/artifacts/$ARTIFACT_ID/zip" > "$archive"
+          [[ "$(sha256sum < "$archive" | cut -d ' ' -f1)" == "$ZIP_SHA" ]]
+          python tools/extract-path-titlebar-recheck.py "$archive" "$SETUP_SHA" "$VERSION" "$RUNNER_TEMP/path-titlebar-exact/Path.exe"
+      - name: Check real titlebar geometry, controls and menu
+        if: always() && steps.unpack.outcome == 'success'
+        shell: pwsh
+        run: |
+          $bin = Join-Path $env:RUNNER_TEMP 'path-titlebar-exact/Path.exe'
+          ./tools/check-path-titlebar.ps1 -Binary $bin -Screenshots "$env:RUNNER_TEMP/path-titlebar-recheck"
+      - name: Check real Details divider, resize and reorder
+        if: always() && steps.unpack.outcome == 'success'
+        shell: pwsh
+        run: |
+          $bin = Join-Path $env:RUNNER_TEMP 'path-titlebar-exact/Path.exe'
+          ./tools/check-path-columns.ps1 -Binary $bin -Screenshots "$env:RUNNER_TEMP/path-titlebar-recheck"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: path-titlebar-grid-recheck-screenshots
+          path: ${{ runner.temp }}/path-titlebar-recheck
+          if-no-files-found: ignore
