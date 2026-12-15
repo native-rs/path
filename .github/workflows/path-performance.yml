@@ -1,0 +1,57 @@
+name: Path vs Explorer performance evidence
+
+on:
+  pull_request:
+    paths:
+      - 'tools/path-ab/**'
+      - '.github/workflows/path-performance.yml'
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: Profile to measure
+        type: choice
+        options:
+          - shipping-isolated
+          - reduced-diagnostic
+        default: shipping-isolated
+
+permissions:
+  contents: read
+
+jobs:
+  path-explorer:
+    runs-on: windows-2025
+    timeout-minutes: 24
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Extract the verified Path 0.3.71 payload (do not run Setup)
+        shell: pwsh
+        run: |
+          python -m pip install --only-binary=:all: --require-hashes -r tools/path-ab/requirements-windows.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $dir = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/path-ab-release"
+          $setup = Join-Path $dir.FullName 'Path-Rebuilt-Preview-Setup-0.3.71.exe'
+          Invoke-WebRequest 'https://github.com/native-rs/path/releases/download/v0.3.71/Path-Rebuilt-Preview-Setup-0.3.71.exe' -OutFile $setup -MaximumRetryCount 3
+          python tools/path-ab/extract-path-0371.py $setup (Join-Path $dir.FullName 'Path.exe')
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Measure verified visible rows, real Page Down, and idle resources
+        shell: pwsh
+        env:
+          REQUESTED_PROFILE: ${{ inputs.profile }}
+        run: |
+          $profile = if ($env:REQUESTED_PROFILE -eq 'reduced-diagnostic') { 'reduced-diagnostic' } else { 'shipping-isolated' }
+          powershell.exe -STA -NoLogo -NoProfile -File tools/path-ab/measure-path-explorer.ps1 -PathExe "$env:RUNNER_TEMP/path-ab-release/Path.exe" -Result "$pwd/path-explorer-ab.json" -Profile $profile
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Upload raw evidence or first blocking desktop condition
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: path-explorer-ab-windows-server
+          path: path-explorer-ab.json
+          if-no-files-found: warn

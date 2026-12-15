@@ -1,0 +1,195 @@
+// Read-only driver: owned top-level windows, Win32 keyboard/mouse input, visible UIA rows.
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Windows;
+using System.Windows.Automation;
+
+public static class PathAB {
+    [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left,Top,Right,Bottom; }
+    [StructLayout(LayoutKind.Sequential)] public struct PT { public int X,Y; }
+    [StructLayout(LayoutKind.Sequential)] struct MOUSE { public int dx,dy; public uint data,flags,time; public UIntPtr extra; }
+    [StructLayout(LayoutKind.Sequential)] struct KEY { public ushort vk,scan; public uint flags,time; public UIntPtr extra; }
+    [StructLayout(LayoutKind.Explicit)] struct UNION { [FieldOffset(0)] public MOUSE mouse; [FieldOffset(0)] public KEY key; }
+    [StructLayout(LayoutKind.Sequential)] struct INPUT { public uint type; public UNION data; }
+    delegate bool Callback(IntPtr hwnd,IntPtr data);
+    [DllImport("user32.dll")] static extern bool EnumWindows(Callback callback,IntPtr data);
+    [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hwnd);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr hwnd,StringBuilder buffer,int len);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr hwnd,StringBuilder buffer,int len);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd,out uint pid);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd,out RECT rect);
+    [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr hwnd,out RECT rect);
+    [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr hwnd,ref PT point);
+    [DllImport("user32.dll")] static extern bool MoveWindow(IntPtr hwnd,int x,int y,int w,int h,bool repaint);
+    [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern bool SetCursorPos(int x,int y);
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(PT p);
+    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h,uint flags);
+    [DllImport("user32.dll",SetLastError=true)] static extern uint SendInput(uint count,INPUT[] values,int size);
+    [DllImport("user32.dll")] static extern bool PostMessage(IntPtr hwnd,uint msg,UIntPtr w,IntPtr l);
+
+    public static void DpiAware() { SetThreadDpiAwarenessContext(new IntPtr(-4)); }
+    public static IntPtr[] Visible() {
+        var result=new List<IntPtr>();
+        EnumWindows((h,p)=>{ if(IsWindowVisible(h)&&!IsIconic(h)) result.Add(h); return true; },IntPtr.Zero);
+        return result.ToArray();
+    }
+    public static int Owner(IntPtr hwnd) { uint pid; GetWindowThreadProcessId(hwnd,out pid); return (int)pid; }
+    public static string Caption(IntPtr hwnd) { var s=new StringBuilder(512); GetWindowText(hwnd,s,s.Capacity); return s.ToString(); }
+    public static string Class(IntPtr hwnd) { var s=new StringBuilder(256); GetClassName(hwnd,s,s.Capacity); return s.ToString(); }
+    public static bool Focus(IntPtr hwnd) { SetForegroundWindow(hwnd); return GetForegroundWindow()==hwnd; }
+    public static bool Close(IntPtr hwnd,int pid) {
+        return IsWindow(hwnd)&&Owner(hwnd)==pid&&PostMessage(hwnd,0x10,UIntPtr.Zero,IntPtr.Zero);
+    }
+    public static bool ResizeClient(IntPtr hwnd,int x,int y,int width,int height) {
+        RECT client,window;
+        for(int i=0;i<3;i++) {
+            if(!GetWindowRect(hwnd,out window)||!GetClientRect(hwnd,out client)) return false;
+            if(client.Right==width&&client.Bottom==height&&window.Left==x&&window.Top==y) return true;
+            if(!MoveWindow(hwnd,x,y,width+window.Right-window.Left-client.Right,
+                height+window.Bottom-window.Top-client.Bottom,true)) return false;
+        }
+        return GetClientRect(hwnd,out client)&&client.Right==width&&client.Bottom==height;
+    }
+    public static bool IsClientSize(IntPtr hwnd,int w,int h) {
+        RECT r; return GetClientRect(hwnd,out r)&&r.Right==w&&r.Bottom==h;
+    }
+    public static PT? VisibleRow(IntPtr hwnd,string stem) {
+        if(!IsWindowVisible(hwnd)||IsIconic(hwnd)) return null;
+        var root=AutomationElement.FromHandle(hwnd);
+        if(root==null) return null;
+        var name=new OrCondition(new PropertyCondition(AutomationElement.NameProperty,stem),
+                                 new PropertyCondition(AutomationElement.NameProperty,stem+".txt"));
+        var type=new OrCondition(new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.ListItem),
+                                 new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.DataItem));
+        var elements=root.FindAll(TreeScope.Descendants,new AndCondition(name,type));
+        RECT client; var origin=new PT();
+        if(!GetClientRect(hwnd,out client)||!ClientToScreen(hwnd,ref origin)) return null;
+        foreach(AutomationElement element in elements) {
+            var c=element.Current; Rect box=c.BoundingRectangle;
+            if(c.IsOffscreen||!c.IsEnabled||box.IsEmpty||box.Width<1||box.Height<1) continue;
+            int x=(int)(Math.Max(box.Left,origin.X)+Math.Min(box.Right,origin.X+client.Right))/2;
+            int y=(int)(box.Top+box.Height/2);
+            if(x<origin.X||x>=origin.X+client.Right||y<origin.Y||y>=origin.Y+client.Bottom) continue;
+            var point=new PT{X=x,Y=y};
+            if(GetAncestor(WindowFromPoint(point),2)==hwnd) return point;
+        }
+        return null;
+    }
+    static INPUT Key(ushort vk,ushort code,uint flags) {
+        return new INPUT{type=1,data=new UNION{key=new KEY{vk=vk,scan=code,flags=flags}}};
+    }
+    static void Send(IntPtr hwnd,INPUT[] values) {
+        if(GetForegroundWindow()!=hwnd) throw new InvalidOperationException("Benchmark window lost foreground; no input sent");
+        if(SendInput((uint)values.Length,values,Marshal.SizeOf(typeof(INPUT)))!=values.Length)
+            throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+    }
+    public static void Click(IntPtr hwnd,PT p) {
+        if(GetAncestor(WindowFromPoint(p),2)!=hwnd||!SetCursorPos(p.X,p.Y))
+            throw new InvalidOperationException("Benchmark point is covered; no input sent");
+        Send(hwnd,new[]{new INPUT{data=new UNION{mouse=new MOUSE{flags=2}}},new INPUT{data=new UNION{mouse=new MOUSE{flags=4}}}});
+    }
+    public static void Address(IntPtr hwnd,string path) {
+        var list=new List<INPUT>{Key(0x11,0,0),Key(0x4c,0,0),Key(0x4c,0,2),Key(0x11,0,2)};
+        Send(hwnd,list.ToArray());
+        System.Threading.Thread.Sleep(60);
+        list.Clear();
+        foreach(char c in path) { list.Add(Key(0,c,4)); list.Add(Key(0,c,6)); }
+        Send(hwnd,list.ToArray());
+    }
+    public static void Enter(IntPtr hwnd) { Send(hwnd,new[]{Key(0x0d,0,0),Key(0x0d,0,2)}); }
+    public static void PageDown(IntPtr hwnd) { Send(hwnd,new[]{Key(0x22,0,1),Key(0x22,0,3)}); }
+
+    [StructLayout(LayoutKind.Sequential)] struct STARTUPINFO {
+        public int cb; public IntPtr reserved,desktop,title; public int x,y,cx,cy,cols,rows,fill,flags;
+        public short show,reserved2; public IntPtr reserved3,inHandle,outHandle,errHandle;
+    }
+    [StructLayout(LayoutKind.Sequential)] struct PROCINFO { public IntPtr process,thread; public int id,tid; }
+    [StructLayout(LayoutKind.Sequential)] struct JobTimes {
+        public long user,kernel,periodUser,periodKernel;
+        public uint faults,total,active,terminated;
+    }
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
+    static extern bool CreateProcess(string app,StringBuilder cmd,IntPtr pa,IntPtr ta,bool inherit,uint flags,
+        IntPtr environment,string currentDirectory,ref STARTUPINFO start,out PROCINFO pi);
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)] static extern IntPtr CreateJobObject(IntPtr attr,string name);
+    [DllImport("kernel32.dll",SetLastError=true)] static extern bool AssignProcessToJobObject(IntPtr job,IntPtr process);
+    [DllImport("kernel32.dll",SetLastError=true)] static extern bool QueryInformationJobObject(IntPtr job,int info,IntPtr data,int length,IntPtr returned);
+    [DllImport("kernel32.dll",SetLastError=true)] static extern uint ResumeThread(IntPtr thread);
+    [DllImport("kernel32.dll",SetLastError=true)] static extern bool TerminateJobObject(IntPtr job,uint code);
+    [DllImport("kernel32.dll",SetLastError=true)] static extern bool TerminateProcess(IntPtr process,uint code);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+
+    public sealed class PathJob : IDisposable {
+        IntPtr handle;
+        public int Id { get; private set; }
+
+        public static PathJob Start(string exe, string folder, string[] variables) {
+            // No executable supplied by an outside archive. The caller verifies the exact Path SHA.
+            if(!System.IO.Path.GetFileName(exe).Equals("Path.exe",StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Job containment is only for the owned Path process");
+            var env=new SortedDictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+            foreach(System.Collections.DictionaryEntry e in Environment.GetEnvironmentVariables()) {
+                string key=(string)e.Key;
+                if(!key.StartsWith("RUSTYFILES_",StringComparison.OrdinalIgnoreCase)&&!key.Equals("PATH_CONFIG_DIR",StringComparison.OrdinalIgnoreCase)) env[key]=(string)e.Value;
+            }
+            foreach(string e in variables) { int i=e.IndexOf('='); env[e.Substring(0,i)]=e.Substring(i+1); }
+            var block=new StringBuilder(); foreach(var e in env) block.Append(e.Key).Append('=').Append(e.Value).Append('\0'); block.Append('\0');
+            var ptr=Marshal.StringToHGlobalUni(block.ToString());
+            IntPtr job=CreateJobObject(IntPtr.Zero,null);
+            PROCINFO p=new PROCINFO();
+            try {
+                if(job==IntPtr.Zero) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+                var si=new STARTUPINFO{cb=Marshal.SizeOf(typeof(STARTUPINFO))};
+                var cmd=new StringBuilder("\""+exe+"\" \""+folder+"\"");
+                if(!CreateProcess(exe,cmd,IntPtr.Zero,IntPtr.Zero,false,0x404,ptr,System.IO.Path.GetDirectoryName(exe),ref si,out p))
+                    throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+                if(!AssignProcessToJobObject(job,p.process)||ResumeThread(p.thread)==0xffffffff)
+                    throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+                var result=new PathJob{handle=job,Id=p.id}; job=IntPtr.Zero;
+                return result;
+            } finally {
+                if(job!=IntPtr.Zero) {
+                    if(p.process!=IntPtr.Zero) TerminateProcess(p.process,124); // Own suspended Path process only.
+                    CloseHandle(job);
+                }
+                if(p.process!=IntPtr.Zero) CloseHandle(p.process);
+                if(p.thread!=IntPtr.Zero) CloseHandle(p.thread);
+                Marshal.FreeHGlobal(ptr);
+            }
+        }
+
+        public double CpuMilliseconds() {
+            int n=Marshal.SizeOf(typeof(JobTimes)); IntPtr mem=Marshal.AllocHGlobal(n);
+            try {
+                if(!QueryInformationJobObject(handle,1,mem,n,IntPtr.Zero))
+                    throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+                var t=(JobTimes)Marshal.PtrToStructure(mem,typeof(JobTimes));
+                return (t.user+t.kernel)/10000.0;
+            } finally { Marshal.FreeHGlobal(mem); }
+        }
+        public int[] Pids() {
+            int n=8+IntPtr.Size*256; IntPtr mem=Marshal.AllocHGlobal(n);
+            try {
+                if(!QueryInformationJobObject(handle,3,mem,n,IntPtr.Zero))
+                    throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+                int count=Marshal.ReadInt32(mem,4);
+                if(count<0||count>256) throw new InvalidOperationException("Invalid Path job PID count");
+                var ids=new int[count]; for(int i=0;i<count;i++) ids[i]=Marshal.ReadIntPtr(mem,8+i*IntPtr.Size).ToInt32();
+                return ids;
+            } finally { Marshal.FreeHGlobal(mem); }
+        }
+        public void Dispose() {
+            if(handle==IntPtr.Zero) return;
+            TerminateJobObject(handle,0); // Stops only the owned Path process tree after the trial. Explorer is never assigned.
+            CloseHandle(handle); handle=IntPtr.Zero;
+        }
+    }
+}
