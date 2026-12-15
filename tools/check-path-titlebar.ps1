@@ -159,11 +159,32 @@ quick_setup_closed = true
             $win = Get-RFRect
             [void][U]::SetCursorPos($win.L + 3, $win.T + 3)
             Start-Sleep -Milliseconds 180
-            $menu = @(Find-TitlebarButton 'Tab actions')
-            $plus = @(Find-TitlebarButton 'New tab')
-            if ($menu.Count -ne 1 -or $plus.Count -ne 1) {
-                throw "Expected exactly one visible titlebar Tab actions and New tab button; saw $($menu.Count)/$($plus.Count)"
+            # A painted window/title can precede its AccessKit provider's first
+            # tree. The first UIA query activates that provider; wait for its
+            # next frames without relaxing exact controls or geometry.
+            for ($probe = 0; $probe -lt 50; $probe++) {
+                if ($script:RF.HasExited) { throw 'Path exited while waiting for the titlebar UIA tree' }
+                try {
+                    $menu = @(Find-TitlebarButton 'Tab actions')
+                    $plus = @(Find-TitlebarButton 'New tab')
+                    if ($menu.Count -eq 1 -and $plus.Count -eq 1) { break }
+                } catch [System.Windows.Automation.ElementNotAvailableException] {
+                    $menu = @()
+                    $plus = @()
+                }
+                Start-Sleep -Milliseconds 100
             }
+            if ($menu.Count -ne 1 -or $plus.Count -ne 1) {
+                $windowNode = [System.Windows.Automation.AutomationElement]::FromHandle($script:RF.MainWindowHandle)
+                $near = @(foreach ($e in $windowNode.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)) {
+                    $cur = $e.Current
+                    if ($cur.Name -in 'Tab actions','New tab','Home','Close tab') {
+                        "$($cur.Name): $($cur.ControlType.ProgrammaticName), $($cur.BoundingRectangle), offscreen=$($cur.IsOffscreen)"
+                    }
+                })
+                throw "Expected exactly one visible Tab actions and New tab button; saw $($menu.Count)/$($plus.Count). Window top $($win.T); matching nodes: $near"
+            }
+            if ($probe -gt 0) { Write-Host "Titlebar UIA tree became ready after $probe retries." }
             $menu, $plus = $menu[0], $plus[0]
             $axis = $menu.Y + $menu.Height / 2
             $plusY = $plus.Y + $plus.Height / 2

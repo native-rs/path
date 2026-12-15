@@ -25,7 +25,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          fetch-depth: 2
+          fetch-depth: 3
           persist-credentials: false
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
@@ -35,9 +35,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          [[ "$(git rev-parse HEAD^)" == "$CANDIDATE_HEAD" ]]
-          expected=$'.github/workflows/path-titlebar-grid-recheck.yml\ntools/check-path-titlebar.ps1\ntools/extract-path-titlebar-recheck.py'
-          [[ "$(git diff --name-only HEAD^ HEAD)" == "$expected" ]]
+          [[ "$(git rev-parse HEAD^)" == "9772dce9c79c58dd2993fc2ae5dd26be0a75a7ba" ]]
+          [[ "$(git rev-parse HEAD^^)" == "$CANDIDATE_HEAD" ]]
+          expected=$'.github/workflows/path-titlebar-grid-recheck.yml\ntools/check-path-columns.ps1\ntools/check-path-titlebar.ps1\ntools/extract-path-titlebar-recheck.py'
+          [[ "$(git diff --name-only "$CANDIDATE_HEAD" HEAD)" == "$expected" ]]
           [[ "$(tr -d '\r\n' < installer/preview-version.txt)" == "$VERSION" ]]
 
           repo="$GITHUB_REPOSITORY"

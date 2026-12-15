@@ -18,13 +18,66 @@ public static class PathColumnWin {
         public int Size, Flags; public IntPtr Handle; public int X, Y;
     }
     [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr window);
-    [DllImport("user32.dll")] public static extern IntPtr LoadCursorW(IntPtr instance, IntPtr name);
+    [StructLayout(LayoutKind.Sequential)] private struct IconInfo {
+        public int IsIcon;
+        public uint XHot, YHot;
+        public IntPtr Mask, Color;
+    }
+    [StructLayout(LayoutKind.Sequential)] private struct Bitmap {
+        public int Type, Width, Height, RowBytes;
+        public ushort Planes, BitsPerPixel;
+        public IntPtr Bits;
+    }
+    [DllImport("user32.dll")] private static extern IntPtr LoadImageW(IntPtr instance, IntPtr name, uint type, int width, int height, uint flags);
     [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)]
-    public static extern bool GetCursorInfo(ref Cursor cursor);
-    public static bool IsResizeCursor() {
+    private static extern bool GetCursorInfo(ref Cursor cursor);
+    [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetIconInfo(IntPtr cursor, out IconInfo info);
+    [DllImport("gdi32.dll")] private static extern int GetObjectW(IntPtr bitmap, int size, out Bitmap value);
+    [DllImport("gdi32.dll")] private static extern int GetBitmapBits(IntPtr bitmap, int size, [Out] byte[] bits);
+    [DllImport("gdi32.dll")] private static extern int DeleteObject(IntPtr bitmap);
+
+    // Match the exact GPUI Windows cursor loader: IMAGE_CURSOR, IDC_SIZEWE,
+    // LR_DEFAULTSIZE | LR_SHARED. A different handle can still be the same
+    // cursor image, so also compare the complete masked glyph and hotspot.
+    private static readonly IntPtr Resize = LoadImageW(IntPtr.Zero, new IntPtr(32644), 2, 0, 0, 0x8040);
+    public static Cursor ReadCursor() {
         var c = new Cursor { Size = Marshal.SizeOf<Cursor>() };
-        return GetCursorInfo(ref c) && c.Handle != IntPtr.Zero &&
-            c.Handle == LoadCursorW(IntPtr.Zero, new IntPtr(32644)); // IDC_SIZEWE
+        return GetCursorInfo(ref c) ? c : default;
+    }
+    public static string Describe(Cursor c) =>
+        $"({c.X},{c.Y}) flags={c.Flags} handle=0x{c.Handle.ToInt64():X} reference=0x{Resize.ToInt64():X}";
+
+    public static bool IsResizeCursorAt(Cursor c, int x, int y) {
+        if ((c.Flags & 1) == 0 || c.X != x || c.Y != y || c.Handle == IntPtr.Zero || Resize == IntPtr.Zero) return false;
+        if (c.Handle == Resize) return true;
+        if (!GetIconInfo(c.Handle, out var actual)) return false;
+        try {
+            if (!GetIconInfo(Resize, out var expected)) return false;
+            try {
+                return actual.XHot == expected.XHot && actual.YHot == expected.YHot &&
+                    SameBitmap(actual.Mask, expected.Mask) && SameBitmap(actual.Color, expected.Color);
+            } finally { Free(expected); }
+        } finally { Free(actual); }
+    }
+
+    private static void Free(IconInfo info) {
+        if (info.Mask != IntPtr.Zero) DeleteObject(info.Mask);
+        if (info.Color != IntPtr.Zero) DeleteObject(info.Color);
+    }
+    private static bool SameBitmap(IntPtr a, IntPtr b) {
+        if (a == IntPtr.Zero || b == IntPtr.Zero) return a == b;
+        var len = Marshal.SizeOf<Bitmap>();
+        if (GetObjectW(a, len, out var aa) != len || GetObjectW(b, len, out var bb) != len ||
+            aa.Width != bb.Width || aa.Height != bb.Height || aa.RowBytes != bb.RowBytes ||
+            aa.Planes != bb.Planes || aa.BitsPerPixel != bb.BitsPerPixel) return false;
+        if (aa.RowBytes <= 0 || aa.RowBytes > 4096 || aa.Height <= 0 || aa.Height > 512) return false;
+        var count = aa.RowBytes * aa.Height;
+        var x = new byte[count];
+        var y = new byte[count];
+        if (GetBitmapBits(a, count, x) != count || GetBitmapBits(b, count, y) != count) return false;
+        for (int i = 0; i < count; i++) if (x[i] != y[i]) return false;
+        return true;
     }
 }
 '@
@@ -48,15 +101,15 @@ function Header([string] $Name) {
     throw "Details header '$Name' was not accessible"
 }
 function Hover-Screen([double] $X, [double] $Y) {
-    [void][U]::SetCursorPos([int]$X, [int]$Y)
+    if (![U]::SetCursorPos([int]$X, [int]$Y)) { throw "Cannot position the actual pointer at ($X,$Y)" }
     Start-Sleep -Milliseconds 170
 }
 function Marker-Contrast([Windows.Rect] $Header) {
     # Two-DIP strip inside Size's left edge. Ignore the neutral separator at x-1,
-    # and compare with blank paper inside the same (right-aligned) header.
+    # and compare with blank paper before any text (header label inset = 8 DIP).
     $x = [int][Math]::Ceiling($Header.Left + $script:Scale)
     $y = [int][Math]::Ceiling($Header.Top)
-    $w = [int][Math]::Ceiling(9 * $script:Scale)
+    $w = [int][Math]::Ceiling(6 * $script:Scale)
     $h = [int][Math]::Floor($Header.Height)
     $bmp = [Drawing.Bitmap]::new($w,$h)
     $g = [Drawing.Graphics]::FromImage($bmp)
@@ -137,8 +190,22 @@ name_width = 240
 
             $rx = $name.Right - 4 * $script:Scale
             $y = $name.Y + $name.Height / 2
-            Hover-Screen $rx $y
-            if (![PathColumnWin]::IsResizeCursor()) { throw 'Name divider no longer advertises horizontal resize' }
+            $resizeCursor = $false
+            $cursorLog = @()
+            # GPUI changes its cached cursor on the first hover frame. A
+            # second real WM_SETCURSOR within the same 8-DIP grip applies it.
+            foreach ($probe in -1,1,0,1,-1,0) {
+                $atX = [int]($rx + $probe * $script:Scale)
+                $atY = [int]$y
+                Hover-Screen $atX $atY
+                $observed = [PathColumnWin]::ReadCursor()
+                $cursorLog += [PathColumnWin]::Describe($observed)
+                if ([PathColumnWin]::IsResizeCursorAt($observed, $atX, $atY)) {
+                    $resizeCursor = $true
+                    break
+                }
+            }
+            Write-Host "Name divider $name; cursor probes $cursorLog; confirmed horizontal=$resizeCursor"
             Assert-NoMarker (Header 'Size') 'Resize hover'
             [U]::mouse_event(2, 0, 0, 0, [IntPtr]::Zero)
             try {
@@ -172,6 +239,9 @@ name_width = 240
             Hover-Screen ($win.L + 3) ($win.T + 3)
             if ((Header 'Date modified').Left -ge (Header 'Size').Left) { throw 'Dropping a column on Size did not reorder it' }
             Assert-NoMarker (Header 'Date modified') 'After reorder'
+            if (!$resizeCursor) {
+                throw "Name divider changed width and the drag tests passed, but the live cursor did not show horizontal resize: $cursorLog"
+            }
             Write-Host "Details columns: $theme at $dpi DPI, straight inactive divider, real resize and distinct reorder passed."
         } catch {
             if (!$script:RF.HasExited -and $script:RF.MainWindowHandle -ne [IntPtr]::Zero) {
