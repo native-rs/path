@@ -89,6 +89,12 @@ $work = Join-Path $temp ('path-idle-' + [Guid]::NewGuid().ToString('N'))
 $data = Join-Path $work 'idle-fixture-10000'
 $preview = Join-Path $work 'idle-preview'
 $previewName = 'preview-proof.png'
+$previewWidth = 192
+$previewHeight = 96
+# .72 ImageViewer::prepare sets Prepared.title to dimensions + filename when
+# decoded. LookWindow::apply/load sets this HWND title; the bare filename is
+# only the earlier placeholder title. U+00D7 is explicit for Windows PS 5.1.
+$previewReadyTitle = '{0}{1}{2}: {3}' -f $previewWidth,([char]0x00D7),$previewHeight,$previewName
 $probe = Join-Path $preview $previewName
 $mode = if ($BaselinePreflight) { 'baseline-functional-preflight; no idle measurement or performance comparison' } else { 'matched idle/first Space A/B' }
 $interval = if ($BaselinePreflight) { $null } else { $IdleSeconds }
@@ -102,7 +108,7 @@ $log = [ordered]@{
   os = @{ edition=$osInfo.Caption; build=$osInfo.BuildNumber; product_type=$osInfo.ProductType; filesystem=$disk.DriveFormat }
   baseline = $baselineSha; candidate=$candidateDigest; companion=$companionSha; seed=$seedSha; probe_sha256=(SHA $ProbeSource)
   protocol = @{ rows=10000; profile='Same shipping seed, Details, DirectLook enabled, system-wide hook off. Index confined to shared synthetic folder. Each trial has a fresh profile and private Job.'; interval_seconds=$interval; notes='Windows Job CPU includes exited descendants; PID+creation-time sampling splits Path and DirectLook CPU and memory. Short-lived unsampled processes may contribute to the residual. Warm OS cache, fresh scratch index each trial; no Explorer comparison.' }
-  rows = @(); summary=@()
+  rows = @(); summary=@(); preview_ready_title=$previewReadyTitle
 }
 function Persist { $log | ConvertTo-Json -Depth 14 | Set-Content -LiteralPath $resultPath -Encoding UTF8 }
 Persist
@@ -229,12 +235,14 @@ function Preview-Onscreen([IntPtr]$H) {
   } finally { $g.Dispose(); $bitmap.Dispose() }
 }
 function Make-Preview {
-  $image = [Drawing.Bitmap]::new(192,96)
+  $image = [Drawing.Bitmap]::new($previewWidth,$previewHeight)
   $g = [Drawing.Graphics]::FromImage($image)
   $red = [Drawing.SolidBrush]::new([Drawing.Color]::FromArgb(190,28,19))
   $green = [Drawing.SolidBrush]::new([Drawing.Color]::FromArgb(11,166,52))
   try {
-    $g.FillRectangle($red,0,0,96,96); $g.FillRectangle($green,96,0,96,96)
+    $half = [int]($previewWidth / 2)
+    $g.FillRectangle($red,0,0,$half,$previewHeight)
+    $g.FillRectangle($green,$half,0,$half,$previewHeight)
     $image.Save($probe,[Drawing.Imaging.ImageFormat]::Png)
   } finally { $red.Dispose(); $green.Dispose(); $g.Dispose(); $image.Dispose() }
 }
@@ -381,7 +389,7 @@ preview_open = false
         $proof = Wait-Proof {
           foreach ($w in [PathAB]::Visible()) {
             $pidOfWindow = [PathAB]::Owner($w)
-            if ($pidOfWindow -eq $job.Id -or $pidOfWindow -notin $job.Pids() -or [PathAB]::Caption($w) -ne $previewName) { continue }
+            if ($pidOfWindow -eq $job.Id -or $pidOfWindow -notin $job.Pids() -or [PathAB]::Caption($w) -cne $previewReadyTitle) { continue }
             $ownerImage = Get-Process -Id $pidOfWindow -ErrorAction SilentlyContinue
             if ($ownerImage -and $ownerImage.Path -ieq $look -and (Preview-Onscreen $w)) { return $w }
           }
@@ -403,6 +411,7 @@ preview_open = false
         }
         $measured.preview_owner_pid = $shownBy
         $measured.preview_owner_started_utc = $lookOwner[0].started_utc
+        $measured.preview_hwnd_title = [PathAB]::Caption($proof)
         $measured.first_preview_pixels_ms = $firstPreview.Elapsed.TotalMilliseconds
         $measured.first_preview_rendered = $true
         if ($i -eq 0) {
@@ -416,6 +425,20 @@ preview_open = false
         try {
           if ($h -and $job -and [PathAB]::Owner($h) -eq $job.Id) {
             $log.failure.path_title = [PathAB]::Caption($h)
+            if ($phase -eq 'space-owned-directlook-pixels') {
+              $owned = $job.Pids()
+              $log.failure.expected_preview_title = $previewReadyTitle
+              $log.failure.visible_job_windows = @(
+                foreach ($w in [PathAB]::Visible()) {
+                  $owner = [PathAB]::Owner($w)
+                  if ($owner -notin $owned) { continue }
+                  $rect = New-Object PathIdleInput+Rect
+                  $hasBounds = [PathIdleInput]::GetWindowRect($w,[ref]$rect)
+                  [ordered]@{ owner=$owner; title=[PathAB]::Caption($w); class=[PathAB]::Class($w);
+                    has_bounds=$hasBounds; width=$rect.Right-$rect.Left; height=$rect.Bottom-$rect.Top }
+                }
+              )
+            }
             $front = [PathAB]::GetForegroundWindow()
             if ($front -and [PathAB]::Owner($front) -in $job.Pids()) {
               $log.failure.foreground_title = [PathAB]::Caption($front)
