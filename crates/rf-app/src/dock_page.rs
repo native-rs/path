@@ -801,7 +801,11 @@ pub(crate) fn page(p: &Palette, s: &Settings, size_slider: Option<AnyElement>, s
 fn backdrop_card(p: &Palette, s: &Settings, backdrop: &Entry, always: &Entry) -> AnyElement {
     let live = backdrop.state(s) == RowState::Live && always.state(s) == RowState::Live;
     let backdrop_ctrl = if live { live_control(p, s, backdrop) } else { inert_control(p, s, backdrop) };
-    let always_ctrl = if live { sw(always.id, p, s.dock_backdrop_always, Settings::set_dock_backdrop_always) } else { inert_control(p, s, always) };
+    let always_ctrl = if live {
+        crate::settings_view::named_sw(always.id, p, always.title, s.dock_backdrop_always, Settings::set_dock_backdrop_always)
+    } else {
+        inert_control(p, s, always)
+    };
     let top = card_body(p, backdrop.icon, backdrop.title.into(), backdrop.desc.map(Into::into), Some(backdrop_ctrl));
     let bottom = sub(p, always.title, always.desc, always_ctrl);
     let inner = v_flex().child(top).child(div().h(px(1.)).bg(p.divider)).child(bottom);
