@@ -136,11 +136,14 @@ public static class PathAB {
             Math.Abs((r.Bottom-r.Top)-h)<=tolerance;
     }
     public static PT? VisibleRow(IntPtr hwnd,string stem) {
+        return VisibleRowExact(hwnd,stem,stem+".txt");
+    }
+    public static PT? VisibleRowExact(IntPtr hwnd,string first,string second) {
         if(!IsWindowVisible(hwnd)||IsIconic(hwnd)) return null;
         var root=AutomationElement.FromHandle(hwnd);
         if(root==null) return null;
-        var name=new OrCondition(new PropertyCondition(AutomationElement.NameProperty,stem),
-                                 new PropertyCondition(AutomationElement.NameProperty,stem+".txt"));
+        var name=new OrCondition(new PropertyCondition(AutomationElement.NameProperty,first),
+                                 new PropertyCondition(AutomationElement.NameProperty,second));
         var type=new OrCondition(new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.ListItem),
                                  new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.DataItem));
         var elements=root.FindAll(TreeScope.Descendants,new AndCondition(name,type));
