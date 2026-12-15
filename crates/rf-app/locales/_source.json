@@ -1,5 +1,41 @@
 [
  {
+  "id": "a398a64c",
+  "key": "Görev çubuğunda Path",
+  "tr": "Görev çubuğunda Path",
+  "en": "Path on the taskbar"
+ },
+ {
+  "id": "5215e5ac",
+  "key": "Path'in kendi düğmesi. Dosya Gezgini ve klasörleri açan program değişmez.",
+  "tr": "Path'in kendi düğmesi. Dosya Gezgini ve klasörleri açan program değişmez.",
+  "en": "Give Path its own button. File Explorer and the default folder app stay unchanged."
+ },
+ {
+  "id": "73060060",
+  "key": "Nasıl sabitlenir?",
+  "tr": "Nasıl sabitlenir?",
+  "en": "How to pin"
+ },
+ {
+  "id": "3d4f3fc8",
+  "key": "1. Windows görev çubuğunda açık Path simgesine sağ tıklayın ve Görev çubuğuna sabitle'yi seçin.",
+  "tr": "1. Windows görev çubuğunda açık Path simgesine sağ tıklayın ve Görev çubuğuna sabitle'yi seçin.",
+  "en": "1. Right-click the running Path icon on the Windows taskbar and choose Pin to taskbar."
+ },
+ {
+  "id": "70dd2dc7",
+  "key": "2. Yalnızca Path'i kullanmak isterseniz Dosya Gezgini simgesini sağ tıklayıp görev çubuğundan kaldırın. Gezgini silmez.",
+  "tr": "2. Yalnızca Path'i kullanmak isterseniz Dosya Gezgini simgesini sağ tıklayıp görev çubuğundan kaldırın. Gezgini silmez.",
+  "en": "2. To keep only Path on the taskbar, right-click File Explorer and unpin it. This does not remove File Explorer."
+ },
+ {
+  "id": "d1949251",
+  "key": "Geri almak için Path'i görev çubuğundan kaldırın. Gezgini Başlat menüsünden yeniden sabitleyebilirsiniz.",
+  "tr": "Geri almak için Path'i görev çubuğundan kaldırın. Gezgini Başlat menüsünden yeniden sabitleyebilirsiniz.",
+  "en": "To undo this, unpin Path. You can pin File Explorer again from Start."
+ },
+ {
   "id": "944c00e8",
   "key": "Dosya veya klasör bulunamadı.",
   "tr": "Dosya veya klasör bulunamadı.",

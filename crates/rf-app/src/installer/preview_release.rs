@@ -270,6 +270,18 @@ mod tests {
     }
 
     #[test]
+    fn previous_path_accepts_the_same_installer_in_a_regular_release() {
+        let mut current = release("0.3.71", false, vec![asset("0.3.71", 71)]);
+        current["name"] = json!("Path 0.3.71");
+        current["prerelease"] = json!(false);
+        let mut previous = release("0.3.70", false, vec![asset("0.3.70", 70)]);
+        previous["prerelease"] = json!(true);
+        let selected = select(&json!([previous, current]).to_string(), "0.3.70").unwrap().unwrap();
+        assert_eq!(selected.version, "0.3.71");
+        assert_eq!(selected.name, "Path-Rebuilt-Preview-Setup-0.3.71.exe");
+    }
+
+    #[test]
     fn refuses_ambiguous_impostor_and_incomplete_assets() {
         let mut missing = asset("0.3.11", 2);
         missing["digest"] = serde_json::Value::Null;

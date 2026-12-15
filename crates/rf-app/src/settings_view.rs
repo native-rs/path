@@ -730,15 +730,17 @@ fn icon_variant_dropdown(p: &Palette) -> Option<AnyElement> {
 
 pub(crate) fn button(id: impl Into<ElementId>, p: &Palette, label: impl Into<SharedString>, run: impl Fn(&mut Window, &mut App) + 'static) -> AnyElement {
     let m = crate::theme::path_theme(p.dark).metrics;
+    let label = label.into();
     // (painted by the native. design; Tab reaches the button, Enter / Space presses it)
-    crate::path_controls::painted(div().id(id), p, native_ui::Control::Button(native_ui::ButtonKind::Quiet), Default::default())
+    let element = div().id(id).role(Role::Button).aria_label(label.clone());
+    crate::path_controls::painted(element, p, native_ui::Control::Button(native_ui::ButtonKind::Quiet), Default::default())
         .h(px(f32::from(m.button_height)))
         .px(px(f32::from(m.gap_lg)))
         .flex()
         .items_center()
         .rounded(px(f32::from(m.control_radius)))
         .text_sm()
-        .child(label.into())
+        .child(label)
         .on_click(move |_, window, cx| run(window, cx))
         .into_any_element()
 }
@@ -5173,6 +5175,20 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     ]);
     part_at(out.len(), Sub::Integration);
     out.extend(vec![
+        card(
+            p,
+            L::Pin,
+            t!("Görev çubuğunda Path"),
+            Some(t!("Path'in kendi düğmesi. Dosya Gezgini ve klasörleri açan program değişmez.")),
+            button("path-taskbar-help", p, t!("Nasıl sabitlenir?"), |window, cx| {
+                let message = [
+                    t!("1. Windows görev çubuğunda açık Path simgesine sağ tıklayın ve Görev çubuğuna sabitle'yi seçin."),
+                    t!("2. Yalnızca Path'i kullanmak isterseniz Dosya Gezgini simgesini sağ tıklayıp görev çubuğundan kaldırın. Gezgini silmez."),
+                    t!("Geri almak için Path'i görev çubuğundan kaldırın. Gezgini Başlat menüsünden yeniden sabitleyebilirsiniz."),
+                ].join("\n\n");
+                crate::prompt::notice(t!("Görev çubuğunda Path"), message, window, cx);
+            }),
+        ),
         card(
             p,
             L::AppWindow,
