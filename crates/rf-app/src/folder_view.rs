@@ -510,6 +510,28 @@ struct ColumnGhost;
 #[derive(Clone, Copy)]
 struct ColumnMove(ColKey);
 
+/// A distinct cue for a header being reordered, not the resize divider.
+/// Painting inside the cell instead of adding a border keeps the rounded
+/// outline, label position and the eight-DIP resize grip unchanged.
+fn column_move_mark<D: 'static>(
+    group: SharedString,
+    color: Hsla,
+    accepts: impl Fn(&D) -> bool + 'static,
+) -> impl IntoElement {
+    div()
+        .id("column-move-mark")
+        .absolute()
+        .left(px(2.))
+        .top(px(6.))
+        .bottom(px(6.))
+        .w(px(2.))
+        // GPUI 0.3.11 needs a hitbox for the group-drag style. Also repaint on
+        // group entry and leave, but keep the marker transparent on plain hover.
+        .group_hover(group.clone(), |s| s)
+        .can_drop(move |data, _, _| data.downcast_ref::<D>().is_some_and(|drag| accepts(drag)))
+        .group_drag_over::<D>(group, move |s| s.bg(color))
+}
+
 /// Cells (or header cells) in the order of `order`; a column without a cell here (switched off, or not shown here) is skipped.
 fn in_col_order(order: &[ColKey], mut cells: Vec<(ColKey, AnyElement)>) -> Vec<AnyElement> {
     let mut out = Vec::with_capacity(cells.len());
@@ -7615,6 +7637,8 @@ impl FolderView {
             let active = place.is_some();
             let mut d = h_flex()
                 .id(id)
+                .role(Role::ColumnHeader)
+                .aria_label(label)
                 .h_full()
                 .when(cx.global::<crate::settings::Settings>().windows_file_explorer_theme, |d| d.pl(px(4.)).pr_2().gap_1())
                 .when(!cx.global::<crate::settings::Settings>().windows_file_explorer_theme, |d| d.px_2().gap_2())
@@ -7705,13 +7729,15 @@ impl FolderView {
                     let right = !cx.global::<crate::settings::Settings>().windows_file_explorer_theme;
                     cells.push((ColKey::Size, col("h-size", t!("Boyut"), SortKey::Size, Some(px(w[3])), right, cx).relative().child(handle(3, cx))));
                 }
-                let accent = p.accent;
+                let marker = p.text_secondary;
                 let cells: Vec<(ColKey, AnyElement)> = cells
                     .into_iter()
                     .map(|(key, cell)| {
+                        let group: SharedString = format!("details-col-{}", key.name()).into();
                         let cell = cell
+                            .group(group.clone())
                             .on_drag(ColumnMove(key), |_, _, _, cx| cx.new(|_| ColumnGhost))
-                            .drag_over::<ColumnMove>(move |s, _, _, _| s.border_l_2().border_color(accent))
+                            .child(column_move_mark(group, marker, move |drag: &ColumnMove| drag.0 != key))
                             .on_drop(cx.listener(move |this, m: &ColumnMove, _, cx| this.move_column(m.0, key, cx)));
                         (key, cell.into_any_element())
                     })
