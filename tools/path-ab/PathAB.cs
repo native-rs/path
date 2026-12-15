@@ -83,6 +83,93 @@ public static class PathAB {
         }
         return null;
     }
+    // The automation Document may expose a different dispatch type (or be
+    // absent) during navigation. Use the actual active browser/view instead.
+    // COM slot order below follows shobjidl_core.h; only named query methods
+    // and GetWindow are called.
+    [ComImport,Guid("6D5140C1-7436-11CE-8034-00AA006009FA"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IShellServiceProvider {
+        [PreserveSig] int QueryService(ref Guid service,ref Guid iid,[MarshalAs(UnmanagedType.Interface)] out IShellBrowser browser);
+    }
+    [ComImport,Guid("000214E2-0000-0000-C000-000000000046"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IShellBrowser {
+        [PreserveSig] int GetWindow(out IntPtr hwnd);
+        [PreserveSig] int ContextSensitiveHelp(int enterMode);
+        [PreserveSig] int InsertMenusSB(IntPtr menu,IntPtr widths);
+        [PreserveSig] int SetMenuSB(IntPtr menu,IntPtr oleMenu,IntPtr hwnd);
+        [PreserveSig] int RemoveMenusSB(IntPtr menu);
+        [PreserveSig] int SetStatusTextSB(IntPtr text);
+        [PreserveSig] int EnableModelessSB(int enable);
+        [PreserveSig] int TranslateAcceleratorSB(IntPtr message,ushort id);
+        [PreserveSig] int BrowseObject(IntPtr pidl,uint flags);
+        [PreserveSig] int GetViewStateStream(uint mode,out IntPtr stream);
+        [PreserveSig] int GetControlWindow(uint id,out IntPtr hwnd);
+        [PreserveSig] int SendControlMsg(uint id,uint message,UIntPtr w,IntPtr l,out IntPtr result);
+        [PreserveSig] int QueryActiveShellView([MarshalAs(UnmanagedType.Interface)] out IShellView view);
+    }
+    [ComImport,Guid("000214E3-0000-0000-C000-000000000046"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IShellView {
+        [PreserveSig] int GetWindow(out IntPtr hwnd);
+    }
+    [ComImport,Guid("CDE725B0-CCC9-4519-917E-325D72FAB4CE"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IFolderView {
+        [PreserveSig] int GetCurrentViewMode(out uint mode);
+    }
+    public static uint ExplorerViewMode(object dispatch,IntPtr hwnd) {
+        try {
+            var service=dispatch as IShellServiceProvider;
+            if(service==null) return 0;
+            var top=new Guid("4C96BE40-915C-11CF-99D3-00AA004AE837"); // SID_STopLevelBrowser
+            var iid=typeof(IShellBrowser).GUID;
+            IShellBrowser browser;
+            if(service.QueryService(ref top,ref iid,out browser)<0||browser==null) return 0;
+            IShellView view;
+            IntPtr child;
+            if(browser.QueryActiveShellView(out view)<0||view==null||view.GetWindow(out child)<0||
+               !IsWindowVisible(child)||GetAncestor(child,2)!=hwnd) return 0;
+            var folder=view as IFolderView;
+            uint mode;
+            return folder!=null&&folder.GetCurrentViewMode(out mode)>=0 ? mode : 0;
+        } catch(COMException) { return 0; }
+          catch(InvalidCastException) { return 0; }
+    }
+    // Fallback when the native shell provider reports no mode. Not just a
+    // caption, or proof that a shortcut was sent: three visible horizontally
+    // aligned file headers directly above the verified first data row.
+    public static int ExplorerDetailsColumns(IntPtr hwnd,PT firstRow) {
+        var root=AutomationElement.FromHandle(hwnd);
+        if(root==null) return 0;
+        RECT client;
+        var origin=new PT();
+        if(!GetClientRect(hwnd,out client)||!ClientToScreen(hwnd,ref origin)) return 0;
+        double scale=GetDpiForWindow(hwnd)/96.0;
+        var items=root.FindAll(TreeScope.Descendants,
+            new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.HeaderItem));
+        var columns=new List<Rect>();
+        foreach(AutomationElement item in items) {
+            var c=item.Current; var r=c.BoundingRectangle;
+            if(c.IsOffscreen||!c.IsEnabled||String.IsNullOrWhiteSpace(c.Name)||r.IsEmpty||
+                r.Width<10*scale||r.Height<8*scale||r.Bottom>firstRow.Y||
+                firstRow.Y-r.Bottom>38*scale||r.Left<origin.X||r.Top<origin.Y||
+                r.Right>origin.X+client.Right) continue;
+            var point=new PT{X=(int)(r.Left+r.Width/2),Y=(int)(r.Top+r.Height/2)};
+            if(GetAncestor(WindowFromPoint(point),2)==hwnd) columns.Add(r);
+        }
+        columns.Sort((a,b)=>a.Left.CompareTo(b.Left));
+        int max=0;
+        for(int i=0;i<columns.Count;i++) {
+            var a=columns[i];
+            int count=1;
+            double right=a.Right;
+            for(int j=i+1;j<columns.Count;j++) {
+                var b=columns[j];
+                if(Math.Abs(a.Top-b.Top)>3*scale||Math.Abs(a.Bottom-b.Bottom)>3*scale||b.Left<right-2*scale) continue;
+                count++; right=b.Right;
+            }
+            if(firstRow.X>=a.Left&&firstRow.X<right) max=Math.Max(max,count);
+        }
+        return max;
+    }
     static INPUT Key(ushort vk,ushort code,uint flags) {
         return new INPUT{type=1,data=new UNION{key=new KEY{vk=vk,scan=code,flags=flags}}};
     }
@@ -103,6 +190,10 @@ public static class PathAB {
         list.Clear();
         foreach(char c in path) { list.Add(Key(0,c,4)); list.Add(Key(0,c,6)); }
         Send(hwnd,list.ToArray());
+    }
+    public static void Details(IntPtr hwnd) {
+        Send(hwnd,new[]{Key(0x11,0,0),Key(0x10,0,0),Key(0x36,0,0),
+            Key(0x36,0,2),Key(0x10,0,2),Key(0x11,0,2)});
     }
     public static void Enter(IntPtr hwnd) { Send(hwnd,new[]{Key(0x0d,0,0),Key(0x0d,0,2)}); }
     public static void PageDown(IntPtr hwnd) { Send(hwnd,new[]{Key(0x22,0,1),Key(0x22,0,3)}); }

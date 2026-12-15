@@ -59,7 +59,7 @@ $log = [ordered]@{
   protocol = @{ profile = $Profile; client_width = $width; client_height = $height; mode = 'Details, text-only; single-pane Path scratch config';
     isolation = 'Shipping seed keeps background/index/DirectLook defaults; binds index to the fixture and suppresses global hotkey via named scratch instance. Reduced diagnostic disables them.';
     input = 'foreground Page Down, confirmed by a previously offscreen exact row';
-    probe = '20 ms target polling; verification uses accessibility on both apps and shell location/current mode via COM only for Explorer';
+    probe = '20 ms target polling; verification uses accessibility on both apps and Explorer exact shell location with native folder mode or visible Details headers';
     cache = 'directory fixture prepared and verified before both; no claim of cold OS cache';
     new_window = 'fresh Path process versus normal shared Explorer shell (not process-cold Explorer)';
     warm = 'same running windows Navigate to fixture again; timing starts at Enter';
@@ -95,7 +95,7 @@ function Find-Explorer([IntPtr]$H,[string]$Folder) {
   foreach ($w in @($shell.Windows())) {
     try {
       if ([IntPtr][long]$w.HWND -ne $H -or !$w.LocationURL.StartsWith('file:',[StringComparison]::OrdinalIgnoreCase)) { continue }
-      if ([Uri]::new($w.LocationURL).LocalPath.TrimEnd('\') -ieq $Folder.TrimEnd('\')) { return $w }
+      if ([Uri]::new($w.LocationURL).LocalPath.TrimEnd('\') -ieq $Folder.TrimEnd('\')) { return ,$w }
     } catch [System.Runtime.InteropServices.COMException] { }
   }
   return $null
@@ -147,15 +147,24 @@ function Find-New([string]$Tool,[string]$Folder,[IntPtr[]]$Before,[int]$ChildId)
   }
   return [IntPtr]::Zero
 }
+function Explorer-Details([IntPtr]$H,$Window,[PathAB+PT]$First) {
+  $mode = [PathAB]::ExplorerViewMode($Window.PSObject.BaseObject,$H)
+  if ($mode -eq 4) { return 'native-folder-view' }
+  if ($mode -ne 0) { return $null } # a known non-Details view must never pass
+  if ([PathAB]::ExplorerDetailsColumns($H,$First) -ge 3) { return 'visible-details-columns' }
+  return $null
+}
 function Ready([string]$Tool,[IntPtr]$H,[string]$Folder) {
   if ([PathAB]::GetForegroundWindow() -ne $H -or ![PathAB]::IsClientSize($H,$width,$height)) { return $null }
   if ($Tool -eq 'Explorer') {
     $w = Find-Explorer $H $Folder
-    if (!$w -or $w.Document.CurrentViewMode -ne 4) { return $null }
+    if (!$w) { return $null }
   } elseif (![PathAB]::Caption($H).Contains((Split-Path -Leaf $Folder))) { return $null }
   $first = [PathAB]::VisibleRow($H,'gate000000')
   if (!$first) { return $null }
-  if ($Tool -eq 'Path') {
+  if ($Tool -eq 'Explorer') {
+    if (!(Explorer-Details $H $w $first)) { return $null }
+  } else {
     # The pinned scratch config selects Details. Verify actual compact vertical
     # rows too; a Grid or Photos first tile is not sufficient proof.
     $second = [PathAB]::VisibleRow($H,'gate000001')
@@ -219,9 +228,25 @@ show_thumbnails = false
     $proc = Start-Target 'Explorer' $folder
     $cal = Wait-Proof { Find-New 'Explorer' $folder $before $proc.Id } 'Cannot identify Explorer calibration window at exact folder'
     try {
+      if (![PathAB]::ResizeClient($cal,$left,$top,$width,$height)) { throw 'Cannot calibrate Explorer at the fixed client size' }
+      $null = Wait-Proof { [PathAB]::Focus($cal) -and (Find-Explorer $cal $folder) } 'Cannot focus the identified Explorer calibration window'
+      $calRow = Wait-Proof { [PathAB]::VisibleRow($cal,'gate000000') } 'Explorer calibration did not render the first fixture file'
       $view = Find-Explorer $cal $folder
-      $view.Document.CurrentViewMode = 4
-      $null = Wait-Proof { (Find-Explorer $cal $folder).Document.CurrentViewMode -eq 4 } 'Explorer Details mode unavailable'
+      if (!$view) { throw 'Explorer calibration window left the fixture before Details could be selected' }
+      if (!(Explorer-Details $cal $view $calRow)) {
+        # Microsoft's File Explorer Details shortcut, sent once to the proven
+        # fixture window only. No Folder Options, registry, or other folders.
+        [PathAB]::Details($cal)
+      }
+      $evidence = Wait-Proof {
+        $visible = [PathAB]::VisibleRow($cal,'gate000000')
+        $current = Find-Explorer $cal $folder
+        if ($visible -and $current -and [PathAB]::GetForegroundWindow() -eq $cal) {
+          Explorer-Details $cal $current $visible
+        }
+      } 'Explorer Details unavailable: neither the active folder view nor visible column headers proved Details'
+      $log.fixtures[-1]['explorer_details_calibration'] = $evidence
+      Persist
     } finally { Close-Proven 'Explorer' $cal ([PathAB]::Owner($cal)) @($folder) }
 
     for ($i=-1; $i -lt $Runs; $i++) {
