@@ -298,7 +298,7 @@ impl FolderView {
     /// sizes the column and moves the ones after it (as the other columns' do, issue 135), a click to sort.
     pub(super) fn props_header_cells(&self, p: &Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let vis = self.props_visible(cx);
-        let accent = p.accent;
+        let marker = p.text_secondary;
         let mut out = Vec::with_capacity(vis.len());
         for (ix, col) in vis {
             let name: Arc<str> = Arc::from(col.name.as_str());
@@ -306,9 +306,14 @@ impl FolderView {
             let sorted = self.props.sort.as_ref().filter(|s| *s.name == *name).map(|s| s.dir);
             let arrow = if sorted == Some(SortDir::Desc) { L::ChevronDown } else { L::ChevronUp };
             let n2 = name.clone();
+            let label = label_of(&col.name);
+            let group: SharedString = format!("details-prop-{ix}").into();
             out.push(
                 h_flex()
                     .id(("h-prop", ix))
+                    .role(Role::ColumnHeader)
+                    .aria_label(label.clone())
+                    .group(group.clone())
                     .relative()
                     .h_full()
                     .px_2()
@@ -322,12 +327,12 @@ impl FolderView {
                     .text_color(if sorted.is_some() { p.text } else { p.text_secondary })
                     .when(right, |d| d.justify_end())
                     .overflow_hidden()
-                    .child(div().min_w_0().whitespace_nowrap().overflow_hidden().text_ellipsis().child(label_of(&col.name)))
+                    .child(div().min_w_0().whitespace_nowrap().overflow_hidden().text_ellipsis().child(label))
                     .when(sorted.is_some(), |d| d.child(Icon::new(arrow).size(px(12.)).flex_shrink_0().text_color(p.text_secondary)))
                     .on_click(cx.listener(move |this, _, _, cx| this.props_header_click(&n2, cx)))
                     // picked up and dropped on another property column's header: it takes that one's place
                     .on_drag(PropMove(ix), |_, _, _, cx| cx.new(|_| ColumnGhost))
-                    .drag_over::<PropMove>(move |s, _, _, _| s.border_l_2().border_color(accent))
+                    .child(column_move_mark(group, marker, move |drag: &PropMove| drag.0 != ix))
                     .on_drop(cx.listener(move |this, m: &PropMove, _, cx| {
                         let from = m.0;
                         if from != ix {

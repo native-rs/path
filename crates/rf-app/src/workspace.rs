@@ -3342,7 +3342,7 @@ impl Workspace {
                 .flex_shrink_0()
                 .max_w(px(180.))
                 .h(px(26.))
-                .mb(px(3.))
+                .when(!flat_chrome, |d| d.mb(px(3.)))
                 .ml_1()
                 .px_2()
                 .gap_1p5()
@@ -3366,7 +3366,8 @@ impl Workspace {
             .flex_shrink(1.)
             .min_w_0()
             .h_full()
-            .items_end()
+            .when(flat_chrome, |d| d.items_center())
+            .when(!flat_chrome, |d| d.items_end())
             .gap_1()
             .pl_1()
             .overflow_x_scroll()
@@ -3414,7 +3415,7 @@ impl Workspace {
         let mut tab_claimed = false;
         let windows_theme = cx.global::<crate::settings::Settings>().windows_file_explorer_theme;
         // Maximized: the strip above the tabs is theirs (Settings > "Tabs reach the top of the screen"), so the pointer thrown to the top
-        // edge lands on a tab, as in browsers. How high that strip is: the row's height less the tab and the 2 px under it.
+        // edge lands on a tab, as in browsers. The invisible target ends where the visible tab begins.
         let reach_top = window.is_maximized() && cx.global::<crate::settings::Settings>().tabs_reach_top;
         let row_h = f32::from(theme::titlebar_h());
         // tabs of folders with the same name: each gets a folder above it that tells them apart (issue 243)
@@ -3497,8 +3498,8 @@ impl Workspace {
                     .aria_selected(active)
                     .group("tab")
                     .flex_shrink_0()
-                    // (the closed shape is 28 px and stands 2 px above the strip's bottom: its icon and title are then level with the
-                    // tab actions button on its left, issue 168: "the tabs should have some more space to the top, so the icons ... align")
+                    // Native chrome lays the whole strip out around one vertical center, including
+                    // the label, close glyph and the adjacent two tab action buttons.
                     .h(px(tab_h))
                     .w(px(tab_w))
                     .pl_3()
@@ -3511,7 +3512,7 @@ impl Workspace {
                     // rest on anything, it looks strange"): nothing under the strip continues the tab, so a tab open at the bottom
                     // looked cut off. Over glass the selected tab is the engine's lens, whose shape is drawn standing on the strip.
                     .when(self.tab_lens, |d| d.rounded_t(theme::RADIUS))
-                    .when(!self.tab_lens && flat_chrome, |d| d.rounded(px(8.)).mb(px(5.)))
+                    .when(!self.tab_lens && flat_chrome, |d| d.rounded(px(8.)))
                     .when(!self.tab_lens && !flat_chrome, |d| d.rounded(theme::RADIUS).mb(px(2.)))
                     .when(flat_chrome, |d| {
                         let tab = d.border_1().border_color(transparent_black());
@@ -3613,6 +3614,8 @@ impl Workspace {
                     .when(close_buttons && !pinned, |d| d.child(
                         div()
                             .id(("tab-close", i))
+                            .role(Role::Button)
+                            .aria_label(t!("Sekmeyi kapat"))
                             .size(px(22.))
                             .flex_shrink_0()
                             .flex()
@@ -3680,14 +3683,19 @@ impl Workspace {
             };
             // (the strip above the tab: a press there is a press on the tab; the tab's own presses never reach it, it stops them or
             // they are below the strip's line)
-            let strip_bottom = px((row_h - if self.tab_lens || flat_chrome { tab_h } else { tab_h + 2. }).max(0.));
+            let strip_bottom = px(if flat_chrome {
+                crate::flat_chrome::centered_tab_top_gap(row_h, tab_h)
+            } else {
+                (row_h - tab_h - if self.tab_lens { 0. } else { 2. }).max(0.)
+            });
             tabs = if reach_top && strip_bottom > px(0.) {
                 tabs.child(
                     v_flex()
                         .id(("tab-reach", i))
                         .flex_shrink_0()
                         .h_full()
-                        .justify_end()
+                        .when(flat_chrome, |d| d.justify_center())
+                        .when(!flat_chrome, |d| d.justify_end())
                         .occlude()
                         .on_mouse_down(
                             MouseButton::Left,
@@ -3727,8 +3735,7 @@ impl Workspace {
             .ml_1()
             .tooltip(|w, cx| gpui_kit::component::tooltip::Tooltip::new(t!("Yeni sekme  (Ctrl+T) · sağ tık: tüm sekmeler")).build(w, cx))
             .size(px(28.))
-            // (level with the tabs and the tab actions button in both looks: issue 168)
-            .mb(px(2.))
+            .when(!flat_chrome, |d| d.mb(px(2.)))
             .flex()
             .items_center()
             .justify_center()
@@ -3788,7 +3795,8 @@ impl Workspace {
                     .w(px((self.viewport_w - 150.).max(200.)))
                     .min_w_0()
                     .overflow_hidden()
-                    .items_end()
+                    .when(flat_chrome, |d| d.items_center())
+                    .when(!flat_chrome, |d| d.items_end())
                     .child(
                         h_flex().flex_shrink_0().w(px(TITLEBAR_LEAD)).h_full().items_center().gap_1()
                         .child(path_controls::button(
