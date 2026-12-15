@@ -1,0 +1,93 @@
+name: Path installer V3 pilot
+
+# Deliberately isolated from regular releases; this branch never publishes.
+on:
+  push:
+    branches: [path/installer-v3-pilot]
+
+permissions:
+  contents: read
+
+env:
+  # Replace the rejected prototype below with the exact reviewed, Windows-green SDK
+  # commit. Never use a branch/tag or allow arbitrary workflow inputs to choose it.
+  NATIVE_SETUP_V3_REV: 6ea46237316e0280f25d5ad70cd5cfb167760852
+  CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+  PATH_PILOT_VERSION: 0.3.73
+
+jobs:
+  path-v3-setup:
+    if: github.repository == 'native-rs/path'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Require a reviewed V3 pin and version the disposable test build
+        shell: pwsh
+        run: |
+          $stopPin = '5d103d61fa206f70846ea8991ee195a8603364b7'
+          if ($env:NATIVE_SETUP_V3_REV -cnotmatch '^[0-9a-f]{40}$' -or
+              $env:NATIVE_SETUP_V3_REV -eq $stopPin) {
+              throw 'Pin the reviewed SDK commit that passed the Windows UI gate; the prototype is blocked.'
+          }
+          Write-Host "V3 SDK source: https://github.com/native-rs/sdk/commit/$env:NATIVE_SETUP_V3_REV"
+          $new = $env:PATH_PILOT_VERSION
+          foreach ($item in @(
+              @{ File = 'Cargo.lock'; Old = '(?m)(name = "path-app"\r?\nversion = ")0\.3\.72(")(?=\r?$)' },
+              @{ File = 'crates/path-app/Cargo.toml'; Old = '(?m)(version = ")0\.3\.72(")(?=\r?$)' }
+          )) {
+              $file = (Resolve-Path $item.File).Path
+              $body = [IO.File]::ReadAllText($file)
+              $pattern = [regex]::new($item.Old)
+              if ($pattern.Matches($body).Count -ne 1) { throw "Expected one 0.3.72 Path package version in $file" }
+              $next = $pattern.Replace($body, ('${1}' + $new + '${2}'))
+              [IO.File]::WriteAllText($file, $next)
+          }
+          if ((Get-Content installer/preview-version.txt -Raw).Trim() -ne '0.3.72') {
+              throw 'Pilot must build on top of the published 0.3.72 source.'
+          }
+          Set-Content -LiteralPath installer/preview-version.txt -Value $new -Encoding utf8 -NoNewline
+      - name: Build Path, DirectLook and both dialog libraries
+        shell: pwsh
+        run: |
+          rustup target add x86_64-pc-windows-msvc i686-pc-windows-msvc
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo build --locked --profile fast --target x86_64-pc-windows-msvc -p path-app --bin Path -p rf-app --bin directlook
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo build --locked --profile fast --target x86_64-pc-windows-msvc -p rf-dialog --lib
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo build --locked --profile fast --target i686-pc-windows-msvc -p rf-dialog --lib
+      - name: Build native-setup from the exact selected SDK source
+        shell: pwsh
+        run: |
+          cargo install --force --root "$env:RUNNER_TEMP/path-v3-sdk" --git https://github.com/native-rs/sdk --rev "$env:NATIVE_SETUP_V3_REV" native-setup --locked
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./tools/package-preview.ps1 `
+            -BuildDirectory target/x86_64-pc-windows-msvc/fast `
+            -X86BuildDirectory target/i686-pc-windows-msvc/fast `
+            -NativeSetup "$env:RUNNER_TEMP/path-v3-sdk/bin/native-setup.exe"
+      - name: Install, upgrade and remove official Path through real V3
+        shell: pwsh
+        run: |
+          ./tools/check-path-installer-v3.ps1 `
+              -Setup "dist/Path-Rebuilt-Preview-Setup-$env:PATH_PILOT_VERSION.exe" `
+              -Version $env:PATH_PILOT_VERSION `
+              -Screenshots "$env:RUNNER_TEMP/path-v3-pilot"
+      - name: Capture the disposable wizard, even if a check fails
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: path-v3-pilot-windows-ui
+          path: ${{ runner.temp }}/path-v3-pilot
+          if-no-files-found: ignore
+      - name: Keep the successfully tested installer for pilot review only
+        uses: actions/upload-artifact@v4
+        with:
+          name: path-v3-pilot-DO-NOT-PUBLISH
+          path: |
+            dist/Path-Rebuilt-Preview-Setup-*.exe
+            dist/Path-Rebuilt-Preview-Setup-*.exe.sha256
+          retention-days: 7
+          if-no-files-found: error
