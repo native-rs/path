@@ -82,10 +82,13 @@ public static class PathIdleInput {
 [PathAB]::DpiAware()
 $screen = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
 if ($screen.Width -lt 940 -or $screen.Height -lt 696) { throw 'Need enough visible area for a 900x650 client' }
-$temp = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::GetTempPath() }
+$temp = [IO.Path]::GetFullPath($(if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::GetTempPath() }))
 $disk = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($temp))
 if ($disk.DriveFormat -ne 'NTFS' -or $disk.DriveType -ne 'Fixed') { throw 'Use a local fixed NTFS fixture volume' }
 $work = Join-Path $temp ('path-idle-' + [Guid]::NewGuid().ToString('N'))
+$createdWork = $false
+$allJobsProvenEmpty = $true
+$primaryFailure = $null
 $data = Join-Path $work 'idle-fixture-10000'
 $preview = Join-Path $work 'idle-preview'
 $previewName = 'preview-proof.png'
@@ -109,6 +112,7 @@ $log = [ordered]@{
   baseline = $baselineSha; candidate=$candidateDigest; companion=$companionSha; seed=$seedSha; probe_sha256=(SHA $ProbeSource)
   protocol = @{ rows=10000; profile='Same shipping seed, Details, DirectLook enabled, system-wide hook off. Index confined to shared synthetic folder. Each trial has a fresh profile and private Job.'; interval_seconds=$interval; notes='Windows Job CPU includes exited descendants; PID+creation-time sampling splits Path and DirectLook CPU and memory. Short-lived unsampled processes may contribute to the residual. Warm OS cache, fresh scratch index each trial; no Explorer comparison.' }
   rows = @(); summary=@(); preview_ready_title=$previewReadyTitle
+  cleanup = [ordered]@{ owned_jobs=@(); work_directory='not-created' }
 }
 function Persist { $log | ConvertTo-Json -Depth 14 | Set-Content -LiteralPath $resultPath -Encoding UTF8 }
 Persist
@@ -274,8 +278,46 @@ function Median($Values) {
   if (!$items.Count) { return $null }
   [Math]::Round(($items[[int][Math]::Floor(($items.Count-1)/2)]+$items[[int][Math]::Floor($items.Count/2)])/2,2)
 }
+function Remove-OwnedScratch([string]$Root,[string]$Parent,[bool]$AllowHostedDeferral) {
+  $rootFull = [IO.Path]::GetFullPath($Root)
+  $parentFull = [IO.DirectoryInfo]::new($Parent).FullName.TrimEnd([char]92,[char]47)
+  if (([IO.Directory]::GetParent($rootFull)).FullName.TrimEnd([char]92,[char]47) -ine $parentFull -or
+      [IO.Path]::GetFileName($rootFull) -cnotmatch '^path-idle-[0-9a-f]{32}$') {
+    throw 'Refusing cleanup outside the exact per-run scratch directory'
+  }
+  if (!(Test-Path -LiteralPath $rootFull)) { return 'already-gone' }
+  # The root and each descended directory are physical, so deletion cannot traverse a junction or symlink.
+  $pending = New-Object 'System.Collections.Generic.Stack[string]'
+  $pending.Push($rootFull)
+  while ($pending.Count -gt 0) {
+    $entry = $pending.Pop()
+    $attr = [IO.File]::GetAttributes($entry)
+    if ($attr -band [IO.FileAttributes]::ReparsePoint) { throw 'Refusing a reparse point in test scratch' }
+    if ($attr -band [IO.FileAttributes]::Directory) {
+      foreach ($member in [IO.Directory]::EnumerateFileSystemEntries($entry)) { $pending.Push($member) }
+    }
+  }
+  foreach ($pause in 0,100,200,400,700) {
+    if ($pause) { Start-Sleep -Milliseconds $pause }
+    if (!(Test-Path -LiteralPath $rootFull)) { return 'removed' }
+    try {
+      Remove-Item -LiteralPath $rootFull -Recurse -Force -ErrorAction Stop
+      return 'removed'
+    } catch {
+      $cause = $_.Exception
+      while ($null -ne $cause.InnerException) { $cause = $cause.InnerException }
+      if (($cause.HResult -band 0xFFFF) -notin 5,32,33) { throw }
+      if ($pause -eq 700) {
+        if (!$AllowHostedDeferral) { throw }
+        Write-Warning 'Owned Path Job is empty but its private scratch is still locked or denied. GitHub-hosted VM teardown will discard it.'
+        return 'deferred-hosted-scratch-lock'
+      }
+    }
+  }
+}
 try {
   $null = New-Item -ItemType Directory -Path $work
+  $createdWork = $true
   $null = New-Item -ItemType Directory -Path $data,$preview
   for ($i=0; $i -lt 10000; $i++) {
     $name = 'gate{0:D6}.txt' -f $i
@@ -318,11 +360,13 @@ preview_open = false
 '@ | Add-Content -LiteralPath $prefs -Encoding ascii
       'look_system_wide = false' | Set-Content -LiteralPath (Join-Path $cfg 'directlook.toml') -Encoding ascii
       $job = $null; $h = [IntPtr]::Zero
+      $jobStartAttempted = $false; $trialFailure = $null
       Write-Host "Idle/first preview pair $($i+1) $variant"
       try {
         $phase = 'start-owned-path-details'
         $run = [Guid]::NewGuid().ToString('N')
         $fresh = [Diagnostics.Stopwatch]::StartNew()
+        $jobStartAttempted = $true
         $job = [PathAB+PathJob]::Start($image,$data,@("RUSTYFILES_CONFIG_DIR=$cfg","PATH_CONFIG_DIR=$cfg",
           "RUSTYFILES_INSTANCE=$run","RUSTYFILES_LOOK_INSTANCE=$run","RUSTYFILES_INDEX=1",
           "RUSTYFILES_INDEX_ROOTS=$data","RUSTYFILES_NO_DOCK=1","RUSTYFILES_MUTE=1"))
@@ -446,6 +490,7 @@ preview_open = false
         [void][PathAB]::Close($proof,[PathAB]::Owner($proof))
       } catch {
         $problem = $_
+        $trialFailure = $problem
         $log.failure = @{ variant=$variant; pair=$i+1; stage=$phase; message=$problem.Exception.Message; stack=$problem.ScriptStackTrace }
         try {
           if ($h -and $job -and [PathAB]::Owner($h) -eq $job.Id) {
@@ -474,8 +519,24 @@ preview_open = false
         Persist
         throw
       } finally {
-        if ($h -and $job) { [void][PathAB]::Close($h,$job.Id) }
-        if ($job) { $job.Dispose() }
+        if ($job) {
+          $stop = [ordered]@{ pair=$i+1; variant=$variant; root_pid=$job.Id; verified_empty=$false }
+          try {
+            if ($h) { [void][PathAB]::Close($h,$job.Id) }
+            $stop.signalled_job_members = @($job.StopAndWait(5000))
+            $stop.verified_empty = $true
+          } catch {
+            $allJobsProvenEmpty = $false
+            $stop.error = $_.Exception.Message
+            if ($null -eq $trialFailure) { throw }
+            Write-Warning 'The owned Job could not be proven empty; retaining the original benchmark failure.'
+          } finally {
+            $job.Dispose()
+            $log.cleanup.owned_jobs += $stop
+          }
+        } elseif ($jobStartAttempted) {
+          $allJobsProvenEmpty = $false
+        }
       }
     }
   }
@@ -515,6 +576,26 @@ preview_open = false
     }
   )
   Persist
+} catch {
+  $primaryFailure = $_
+  throw
 } finally {
-  if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }
+  if ($createdWork) {
+    try {
+      if (!$allJobsProvenEmpty) {
+        $log.cleanup.work_directory = 'not-removed-unverified-job'
+      } else {
+        $hostedCleanup = $env:RUNNER_ENVIRONMENT -eq 'github-hosted' -and $env:RUNNER_TEMP -and
+          ([IO.Path]::GetFullPath($env:RUNNER_TEMP).TrimEnd([char]92,[char]47) -ieq $temp.TrimEnd([char]92,[char]47))
+        $log.cleanup.work_directory = Remove-OwnedScratch $work $temp $hostedCleanup
+      }
+      Persist
+    } catch {
+      $log.cleanup.work_directory = 'cleanup-failed'
+      $log.cleanup.error = $_.Exception.Message
+      try { Persist } catch { Write-Warning 'Could not save final cleanup evidence' }
+      if ($null -eq $primaryFailure) { throw }
+      Write-Warning 'Scratch cleanup also failed; retaining the original benchmark failure.'
+    }
+  }
 }

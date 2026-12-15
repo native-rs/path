@@ -366,6 +366,7 @@ public static class PathAB {
 
     public sealed class PathJob : IDisposable {
         IntPtr handle;
+        bool verifiedEmpty;
         public int Id { get; private set; }
 
         public static PathJob Start(string exe, string folder, string[] variables) {
@@ -423,9 +424,34 @@ public static class PathAB {
                 return ids;
             } finally { Marshal.FreeHGlobal(mem); }
         }
+        // The anonymous kernel Job is the ownership boundary, not a process name or re-used PID.
+        public int[] StopAndWait(int timeoutMs) {
+            if(handle==IntPtr.Zero || timeoutMs<1 || timeoutMs>10000)
+                throw new InvalidOperationException("Invalid owned job or wait bound");
+            int[] prior=Pids();
+            bool stopped=TerminateJobObject(handle,0);
+            int stopError=stopped ? 0 : Marshal.GetLastWin32Error();
+            int size=Marshal.SizeOf(typeof(JobTimes));
+            IntPtr mem=Marshal.AllocHGlobal(size);
+            var clock=System.Diagnostics.Stopwatch.StartNew();
+            try {
+                do {
+                    if(!QueryInformationJobObject(handle,1,mem,size,IntPtr.Zero))
+                        throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+                    var accounting=(JobTimes)Marshal.PtrToStructure(mem,typeof(JobTimes));
+                    if(accounting.active==0 && Pids().Length==0) {
+                        verifiedEmpty=true;
+                        return prior;
+                    }
+                    if(!stopped) throw new System.ComponentModel.Win32Exception(stopError);
+                    System.Threading.Thread.Sleep(35);
+                } while(clock.ElapsedMilliseconds<timeoutMs);
+                throw new TimeoutException("The private Path Job was not proven empty after bounded termination");
+            } finally { Marshal.FreeHGlobal(mem); }
+        }
         public void Dispose() {
             if(handle==IntPtr.Zero) return;
-            TerminateJobObject(handle,0); // Stops only the owned Path process tree after the trial. Explorer is never assigned.
+            if(!verifiedEmpty) TerminateJobObject(handle,0); // Fallback still touches only our anonymous job.
             CloseHandle(handle); handle=IntPtr.Zero;
         }
     }
