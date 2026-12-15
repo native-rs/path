@@ -433,7 +433,7 @@ pub fn page(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
         div()
             .text_sm()
             .text_color(p.text_secondary)
-            .child(t!("Eklentiler rustyfiles'a ayrı programlar olarak eklenir: yalnızca siz kurunca indirilir, rustyfiles'ın listesindeki parmak iziyle (SHA-256) denetlenir ve istediğiniz zaman kaldırılır."))
+            .child(t!("Eklentilerin kaynağı: gelenmedya'nın üçüncü taraf GitHub kataloğu. native./Hub bileşenleri değiller. Kurulum isteğe bağlıdır; indirilen dosyanın SHA-256 değeri katalogla karşılaştırılır."))
             .into_any_element(),
     ];
     let st = state(cx);
@@ -458,7 +458,7 @@ pub fn page(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
         L::RefreshCw,
         t!("Eklentileri kendiliğinden güncelle"),
         Some(t!("Yeni sürüm çıkınca kendiliğinden kurulur; HyperDownload bir şey indiriyorsa indirme bitene kadar bekler. Kapalıyken yeni sürüm durum çubuğunda haber verilir.")),
-        crate::settings_view::switch("addons-auto-update", p, auto, move |_, cx| crate::settings::update(cx, |s| s.addons_auto_update = !auto)),
+        crate::settings_view::named_switch("addons-auto-update", p, t!("Eklentileri kendiliğinden güncelle"), auto, move |_, cx| crate::settings::update(cx, |s| s.addons_auto_update = !auto)),
     ));
     out.push(section(p, t!("Kullanılabilir")));
     if manifest.addons.is_empty() {

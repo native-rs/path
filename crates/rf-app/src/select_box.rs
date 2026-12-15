@@ -80,24 +80,27 @@ const MAX_W: f32 = 320.0;
 
 fn field(id: impl Into<SharedString>, p: &Palette, label: impl Into<SharedString>, height: f32, fill: bool, choices: impl Fn(&App) -> Vec<Choice> + 'static) -> AnyElement {
     let key: SharedString = id.into();
+    let label: SharedString = label.into();
     let bounds = Rc::new(Cell::new(Bounds::<Pixels>::default()));
     let seen = bounds.clone();
-    let base = h_flex().id(ElementId::Name(key.clone())).relative().h(px(height)).gap_2().items_center().text_sm().cursor_pointer()
-        // Tab reaches the field, Enter / Space opens it
-        .tab_index(0);
+    let base = crate::path_controls::keyboard_stop(
+        h_flex().id(ElementId::Name(key.clone())).role(Role::Button).aria_label(label.clone())
+            .relative().h(px(height)).gap_2().items_center().text_sm().cursor_pointer(),
+        crate::path_controls::focus_color(p),
+    );
     let base = if fill { base.w_full().min_w_0() } else { base.min_w(px(MIN_W)).max_w(px(MAX_W)) };
     // over glass: a capsule with a chevron-down, a wash of white or black and no border; otherwise the bordered field
     let (field, chevron) = if p.liquid {
         let dark = p.dark;
         (
-            base.px(px(14.)).rounded(px(height / 2.)).bg(liquid::dropdown_fill(dark, false)).hover(move |s| s.bg(liquid::dropdown_fill(dark, true))),
+            base.px(px(14.)).rounded(px(height / 2.)).border_1().border_color(transparent_black()).bg(liquid::dropdown_fill(dark, false)).hover(move |s| s.bg(liquid::dropdown_fill(dark, true))),
             L::ChevronDown,
         )
     } else {
         (base.px_3().rounded(theme::RADIUS_SM).bg(p.hover).border_1().border_color(p.border).hover(|s| s.border_color(p.text_tertiary)), L::ChevronsUpDown)
     };
     field
-        .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(label.into()))
+        .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(label))
         .child(Icon::new(chevron).size(px(14.)).text_color(p.text_secondary))
         .child(canvas(move |b, _, _| seen.set(b), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
         .on_click(move |_, window, cx| {
@@ -468,7 +471,7 @@ impl Render for SelectView {
         let p = Palette::for_window(window);
         let liquid = self.liquid;
         let m = liquid::metrics(liquid);
-        let mut list = v_flex().id("select-list").relative().flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scroll);
+        let mut list = v_flex().id("select-list").role(Role::ListBox).relative().flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scroll);
         if self.shown.is_empty() {
             list = list.child(div().h(px(m.row_h)).flex().items_center().justify_center().text_sm().text_color(p.text_secondary).child(t!("Eşleşen öğe yok")));
         }
@@ -489,6 +492,7 @@ impl Render for SelectView {
             let disabled = c.disabled;
             let row = h_flex()
                 .id(("opt", ix))
+                .role(Role::ListBoxOption).aria_label(c.label.clone()).aria_selected(c.selected)
                 .flex_shrink_0()
                 .h(px(m.row_h))
                 .gap_2()

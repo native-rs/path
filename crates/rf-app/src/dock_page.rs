@@ -19,7 +19,7 @@ use gpui_kit::*;
 use crate::dock::{parts, parts_status};
 use crate::dock::size_pref::DockSizePref;
 use crate::settings::{self, DockAppsWhere, DockMagnify, DockMaximizedBackdrop, Settings};
-use crate::settings_view::{button, card_body, dropdown, dropdown_with_disabled, section, shell, sub, sw, switch};
+use crate::settings_view::{button, card_body, dropdown, dropdown_with_disabled, section, shell, sub};
 use crate::t;
 use crate::theme::Palette;
 
@@ -931,7 +931,7 @@ fn live_control(p: &Palette, s: &Settings, e: &Entry) -> AnyElement {
     match e.control {
         Control::Switch(get, set) => {
             let set: fn(&mut Settings, bool) = if e.field == "dock_backdrop_always" { Settings::set_dock_backdrop_always } else { set };
-            sw(e.id, p, get(s), set)
+            crate::settings_view::named_sw(e.id, p, e.title, get(s), set)
         }
         // (the slider is built by `dock::size_slider` and handed to `page`; with none the row shows the value)
         Control::Size(..) => inert_control(p, s, e),
@@ -1012,28 +1012,7 @@ fn inert_control(p: &Palette, s: &Settings, e: &Entry) -> AnyElement {
         div().h(px(32.)).px_3().flex().items_center().rounded(crate::theme::RADIUS_SM).border_1().border_color(p.border).text_sm().child(text).into_any_element()
     };
     match e.control {
-        // over glass the same liquid switch as the live ones (a click does nothing); the card around it is dimmed
-        Control::Switch(get, _) if p.liquid => switch(e.id, p, get(s), |_, _| {}),
-        Control::Switch(get, _) => {
-            let on = get(s);
-            h_flex()
-                .gap_3()
-                .items_center()
-                .child(div().text_sm().text_color(p.text_secondary).child(if on { t!("Açık") } else { t!("Kapalı") }))
-                .child(
-                    h_flex()
-                        .w(px(40.))
-                        .h(px(20.))
-                        .px(px(3.))
-                        .items_center()
-                        .rounded_full()
-                        .border_1()
-                        .border_color(p.text_secondary)
-                        .when(on, |d| d.justify_end())
-                        .child(div().size(px(12.)).rounded_full().bg(p.text_secondary)),
-                )
-                .into_any_element()
-        }
+        Control::Switch(get, _) => crate::settings_view::switch_control(e.id.into(), p, Some(e.title), get(s), true, |_, _| {}),
         Control::Size(get, _) => label(get(s).percent_text(crate::i18n::is_tr())),
         Control::Magnify(get, _) => label(magnify_choices().into_iter().find(|(v, _)| *v == get(s)).map(|(_, l)| l).unwrap_or_default()),
         Control::MaximizedBackdrop(get, _) => label(maximized_backdrop_choices().into_iter().find(|(v, _)| *v == get(s)).map(|(_, l)| l).unwrap_or_default()),

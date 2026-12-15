@@ -11,10 +11,16 @@ use parking_lot::Mutex;
 
 use crate::t;
 
-/// Whether the switch is shown in Settings: not before a feature uses the helper (an on switch that unlocks nothing would only
-/// ask for administrator rights for nothing). Debug builds show it all the same, for trying the set-up itself. True since Disk usage
-/// reads a hard disk's file table through the helper (#1155).
-pub const OFFERED: bool = true;
+fn bundled_exe() -> Option<std::path::PathBuf> {
+    let path = std::env::current_exe().ok()?.with_file_name(rf_elevate::EXE_NAME);
+    path.is_file().then_some(path)
+}
+
+/// A feature the current binary can actually offer. The regular Path installer does not ship the helper.
+pub fn available() -> bool {
+    static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *AVAILABLE.get_or_init(|| bundled_exe().is_some())
+}
 
 /// Whether the helper's task is there for this user.
 pub static ON: AtomicBool = AtomicBool::new(false);
@@ -71,7 +77,7 @@ fn words(o: Outcome) -> SharedString {
 /// The blocking part of a turn: Windows' prompt, the helper's set-up or removal, then a question to the helper.
 fn turn(on: bool) -> Outcome {
     let Some(sid) = rf_elevate::win::user_sid() else { return Outcome::Failed };
-    let Some(helper) = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join(rf_elevate::EXE_NAME))).filter(|p| p.is_file())
+    let Some(helper) = bundled_exe()
     else {
         return Outcome::Missing;
     };

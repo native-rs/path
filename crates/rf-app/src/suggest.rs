@@ -49,6 +49,7 @@ pub struct Facts {
     pub file_manager: bool,
     /// The administrator switch is on.
     pub admin: bool,
+    pub can_offer_admin: bool,
     /// A copy, move or delete is running.
     pub busy: bool,
     /// The star or coffee strip is due: it has the window's foot.
@@ -62,7 +63,7 @@ fn settled(t: Tip, s: &Settings, f: &Facts) -> bool {
             Tip::FileManager => f.file_manager,
             Tip::CatchExplorer => s.catch_explorer_windows,
             Tip::Archives => s.quick_setup_clicked.iter().any(|k| k == "archives"),
-            Tip::Admin => f.admin,
+            Tip::Admin => f.admin || !f.can_offer_admin,
             Tip::Dock => s.dock_enabled,
         }
 }
@@ -167,7 +168,8 @@ mod tests {
         s.quick_setup_closed = false;
         assert_eq!(due(&s, &at(NOW)), None, "Home shows them already");
         note_wanted(Tip::Admin, &mut s);
-        assert_eq!(due(&s, &at(NOW)), Some(Tip::Admin), "one asked for on screen still comes");
+        assert_ne!(due(&s, &at(NOW)), Some(Tip::Admin), "never suggest a helper the build cannot run");
+        assert_eq!(due(&s, &Facts { can_offer_admin: true, ..at(NOW) }), Some(Tip::Admin), "show the available helper when requested");
         s.tips_off = true;
         assert_eq!(due(&s, &at(NOW)), None);
     }
@@ -294,7 +296,7 @@ impl Item {
     fn offered(self, n: &Now) -> bool {
         match self {
             Item::Dialogs => n.has_dialog_dll || n.dialogs,
-            Item::Admin => crate::admin_helper::OFFERED || n.admin,
+            Item::Admin => crate::admin_helper::available(),
             _ => true,
         }
     }
@@ -513,7 +515,7 @@ pub fn wanted(t: Tip, cx: &mut App) {
 pub fn strip(p: &Palette, busy: bool, cx: &mut App) -> Option<AnyElement> {
     let p = *p;
     // Disk usage walked a hard disk the helper would have read (admin_helper::fast_tree)
-    if crate::admin_helper::WOULD_HELP.swap(false, Relaxed) {
+    if crate::admin_helper::WOULD_HELP.swap(false, Relaxed) && crate::admin_helper::available() {
         cx.defer(|cx| wanted(Tip::Admin, cx));
     }
     let s = cx.global::<Settings>();
@@ -521,6 +523,7 @@ pub fn strip(p: &Palette, busy: bool, cx: &mut App) -> Option<AnyElement> {
         now_ms: chrono::Utc::now().timestamp_millis(),
         file_manager: crate::DEFAULT_FM.load(Relaxed),
         admin: crate::admin_helper::ON.load(Relaxed),
+        can_offer_admin: crate::admin_helper::available(),
         busy,
         other_strip: crate::installer::star_due(s) || crate::installer::donate_due(s),
     };
