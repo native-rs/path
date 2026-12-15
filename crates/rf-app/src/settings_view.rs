@@ -93,6 +93,7 @@ struct Ui {
     open: HashSet<&'static str>,
     /// The search box above the pages (made at the first draw: it needs a window).
     search: Option<Entity<gpui_kit::component::input::InputState>>,
+    search_placeholder: &'static str,
     /// One focus handle per HyperGlass slider (made at the first draw, kept so the arrow keys have something to be focused on).
     hg_focus: Vec<FocusHandle>,
     /// How wide the Settings pane was at its last paint, logical px (0: not painted yet). The list of pages is drawn as a strip of
@@ -115,7 +116,7 @@ pub(crate) fn nav_is_strip(pane_w: f32) -> bool {
 
 fn ui(cx: &mut App) -> &mut Ui {
     if !cx.has_global::<Ui>() {
-        cx.set_global(Ui { at: Place::sub(Sub::GeneralLanguage), query_now: String::new(), result_for: None, open: HashSet::new(), search: None, hg_focus: Vec::new(), pane_w: 0.0 });
+        cx.set_global(Ui { at: Place::sub(Sub::GeneralLanguage), query_now: String::new(), result_for: None, open: HashSet::new(), search: None, search_placeholder: "", hg_focus: Vec::new(), pane_w: 0.0 });
     }
     cx.global_mut::<Ui>()
 }
@@ -1096,13 +1097,21 @@ pub fn render(p: &Palette, window: &mut Window, cx: &mut App, lens_owner: bool, 
     let page = at.sub.and_then(old_page_of);
     PAGE_SCROLL.with(|h| *h.borrow_mut() = Some(scroll.clone()));
     let s = cx.global::<Settings>().clone();
+    let search_placeholder = t!("Ayarlarda ara");
     let search = match ui(cx).search.clone() {
-        Some(e) => e,
+        Some(e) => {
+            if ui(cx).search_placeholder != search_placeholder {
+                ui(cx).search_placeholder = search_placeholder;
+                e.update(cx, |i, cx| i.set_placeholder(search_placeholder, window, cx));
+            }
+            e
+        }
         None => {
-            let e = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Ayarlarda ara")));
+            let e = cx.new(|cx| InputState::new(window, cx).placeholder(search_placeholder));
             // typing redraws the page (the box is not part of a view of its own)
             cx.observe(&e, |_, cx| cx.refresh_windows()).detach();
             ui(cx).search = Some(e.clone());
+            ui(cx).search_placeholder = search_placeholder;
             e
         }
     };
