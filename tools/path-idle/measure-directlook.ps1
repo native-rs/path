@@ -235,11 +235,13 @@ function Save-Preview([IntPtr]$H,[string]$Png) {
 function Preview-Onscreen([IntPtr]$H) {
   $rect = New-Object PathIdleInput+Rect
   if ([PathIdleInput]::IsIconic($H) -or ![PathIdleInput]::GetWindowRect($H,[ref]$rect)) { return $false }
-  $w = $rect.Right-$rect.Left; $h = $rect.Bottom-$rect.Top
-  if ($w -lt 80 -or $h -lt 55) { return $false }
+  # PowerShell names ignore case: `$h` would overwrite the typed `[IntPtr]$H` handle.
+  [int]$windowWidth = $rect.Right - $rect.Left
+  [int]$windowHeight = $rect.Bottom - $rect.Top
+  if ($windowWidth -lt 80 -or $windowHeight -lt 55) { return $false }
   # Require both colors from our fixture, not just an HWND or a loading placeholder.
-  $left = $rect.Left+[int]($w*.15); $top = $rect.Top+[int]($h*.23)
-  $width = [int]($w*.70); $height = [int]($h*.65)
+  $left = $rect.Left+[int]($windowWidth*.15); $top = $rect.Top+[int]($windowHeight*.23)
+  $width = [int]($windowWidth*.70); $height = [int]($windowHeight*.65)
   $bitmap = [Drawing.Bitmap]::new($width,$height)
   $g = [Drawing.Graphics]::FromImage($bitmap)
   try {

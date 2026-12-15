@@ -1,8 +1,8 @@
-name: Path 0.3.72 idle DirectLook selected-preview recheck (no release)
+name: Path 0.3.72 idle DirectLook preview-geometry recheck (no release)
 
 on:
   push:
-    branches: ['bench/path-072-directlook-idle-recheck-v3']
+    branches: ['bench/path-072-directlook-idle-recheck-v4']
 
 permissions:
   contents: read
@@ -13,15 +13,14 @@ concurrency:
 
 jobs:
   compare:
-    if: github.repository == 'native-rs/path' && github.ref == 'refs/heads/bench/path-072-directlook-idle-recheck-v3' && github.event_name == 'push' && !github.event.deleted
+    if: github.repository == 'native-rs/path' && github.ref == 'refs/heads/bench/path-072-directlook-idle-recheck-v4' && github.event_name == 'push' && !github.event.deleted
     runs-on: windows-2025
     timeout-minutes: 85
     env:
       PINNED_BASE: 06adeaf67eafd74067c10e2618a6c7a31d00fd47
       CANDIDATE_COMMIT: d08be69346abf33da4c3525fe5303c529be97f1a
       CANDIDATE_TREE: a18ec8010ed041bd5eae191b43d3b766a1a0aebc
-      PRIOR_RECHECK: d778e1f16a766e4a5677552089c17d26bbaae28b
-      FIRST_RECHECK: d62d410e0be8e1997926671bdcc16430f4463a1e
+      PRIOR_RECHECK: c0ad85510367fd5e2fbcdedef57a921f89ae1567
       PREVIOUS_CANDIDATE_SHA: 985e340c1f967ece5dd8e3443578c8c38debf04928f33324e2094436c8422069
       BASELINE_PATH_SHA: 42661e5bc0bfaa05b90c18f58ef93b41b312de093494b45d56b16c1e8a1f4c34
       PROBE_SHA: 576d2c0cf8f5e0e0dff5104b2cf1859493b15a305892078ae38cfabffcf0a26c
@@ -32,16 +31,17 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          fetch-depth: 4
+          fetch-depth: 5
           persist-credentials: false
       - name: Require only harness changes on the exact failed-run source
         run: |
           $parents = (git show -s --format=%P HEAD).Trim()
           if ($LASTEXITCODE -ne 0 -or $parents -cne $env:PRIOR_RECHECK) { throw 'Expected one recheck commit on the exact previous QA attempt.' }
-          $priorParent = (git show -s --format=%P $env:PRIOR_RECHECK).Trim()
-          if ($LASTEXITCODE -ne 0 -or $priorParent -cne $env:FIRST_RECHECK) { throw 'Expected the prior exact attempt after the first recheck.' }
-          $firstParent = (git show -s --format=%P $env:FIRST_RECHECK).Trim()
-          if ($LASTEXITCODE -ne 0 -or $firstParent -cne $env:CANDIDATE_COMMIT) { throw 'Expected the first recheck on the original candidate.' }
+          git merge-base --is-ancestor $env:CANDIDATE_COMMIT $env:PRIOR_RECHECK
+          if ($LASTEXITCODE -ne 0) { throw 'The verified prior recheck does not descend from the exact candidate.' }
+          $onlyThisAttempt = @(git diff --name-only --no-renames $env:PRIOR_RECHECK HEAD)
+          $expectedThisAttempt = @('.github/workflows/path-directlook-idle-recheck.yml','tools/path-idle/measure-directlook.ps1')
+          if ($LASTEXITCODE -ne 0 -or $null -ne (Compare-Object $expectedThisAttempt $onlyThisAttempt -CaseSensitive)) { throw 'Only workflow and strict rectangle arithmetic may change in this recheck.' }
           $changed = @(git diff --name-only --no-renames $env:CANDIDATE_COMMIT HEAD)
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $expected = @('.github/workflows/path-directlook-idle-recheck.yml', 'tools/path-idle/PathAB.cs',
