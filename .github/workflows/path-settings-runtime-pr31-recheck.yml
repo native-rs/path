@@ -1,0 +1,82 @@
+name: Path settings runtime on exact PR #31 artifact (QA only)
+
+on:
+  push:
+    branches: [qa/path-settings-runtime-artifact-31]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  desktop:
+    if: github.repository == 'native-rs/path' && github.ref == 'refs/heads/qa/path-settings-runtime-artifact-31' && github.event_name == 'push' && !github.event.deleted
+    runs-on: windows-2025
+    timeout-minutes: 12
+    env:
+      PR_HEAD: 08602cf5f22662a80cbbeaee3a85986385057714
+      TESTED_MERGE: eaeb856aa98c9d7a7bfcb8bd12923b371d3eb7f1
+      RELEASED_MAIN: 06adeaf67eafd74067c10e2618a6c7a31d00fd47
+      WINDOWS_RUN: '49568692969'
+      WINDOWS_JOB: '152627926200'
+      ARTIFACT_ID: '16898450700'
+      ZIP_SHA: 1519aaed5ea85d17fd3be98b06e7d776c519f511d652a5cb93dc7a6628151de4
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.14'
+      - name: Authenticate immutable 0.3.72 PR artifact, extract the exact executables without Setup
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$RUNNER_ENVIRONMENT" == "github-hosted" ]]
+          [[ "$(git show -s --format=%P HEAD)" == "$TESTED_MERGE" ]]
+          [[ "$(git show -s --format=%P "$TESTED_MERGE")" == "$RELEASED_MAIN $PR_HEAD" ]]
+          [[ "$(tr -d '\r\n' < installer/preview-version.txt)" == '0.3.72' ]]
+          expected=$'.github/workflows/path-settings-runtime-pr31-recheck.yml\ntools/check-path-settings.ps1\ntools/extract-path-settings-pr31.py'
+          [[ "$(git diff --name-only --no-renames "$TESTED_MERGE" HEAD)" == "$expected" ]]
+
+          repo="$GITHUB_REPOSITORY"
+          gh api "repos/$repo/actions/runs/$WINDOWS_RUN/attempts/1" | jq -e --arg head "$PR_HEAD" '
+            .event == "pull_request" and .status == "completed" and .conclusion == "failure" and
+            .head_sha == $head and .head_branch == "path/settings-runtime" and
+            .workflow_id == 449608995 and .path == ".github/workflows/windows.yml" and .run_attempt == 1
+          ' >/dev/null
+          gh api "repos/$repo/actions/jobs/$WINDOWS_JOB" | jq -e --arg run "$WINDOWS_RUN" '
+            .name == "build" and .status == "completed" and .run_id == ($run | tonumber) and
+            any(.steps[]; .name == "Package Path" and .conclusion == "success") and
+            any(.steps[]; .name == "Upgrade Path, verify its shortcut, folder opt-in and launch" and .conclusion == "success") and
+            any(.steps[]; .name == "Check Path settings with real mouse, keyboard and Windows state" and .conclusion == "failure")
+          ' >/dev/null
+          gh api "repos/$repo/actions/artifacts/$ARTIFACT_ID" | jq -e \
+            --arg id "$ARTIFACT_ID" --arg digest "sha256:$ZIP_SHA" --arg run "$WINDOWS_RUN" --arg head "$PR_HEAD" '
+            .id == ($id | tonumber) and .name == "path-windows-x64" and .expired == false and .digest == $digest and
+            .workflow_run.id == ($run | tonumber) and .workflow_run.head_sha == $head and
+            .workflow_run.repository_id == 1491167192 and .workflow_run.head_repository_id == 1491167192
+          ' >/dev/null
+
+          archive="$RUNNER_TEMP/path-settings-pr31-exact.zip"
+          gh api "repos/$repo/actions/artifacts/$ARTIFACT_ID/zip" > "$archive"
+          [[ "$(sha256sum < "$archive" | cut -d ' ' -f1)" == "$ZIP_SHA" ]]
+          mkdir -p "$RUNNER_TEMP/path-settings-pr31-evidence"
+          python tools/extract-path-settings-pr31.py "$archive" "$RUNNER_TEMP/path-settings-pr31-exact" > "$RUNNER_TEMP/path-settings-pr31-evidence/exact-artifact.json"
+      - name: Recheck all real settings and verify the actual Dock off/on/off lifecycle
+        shell: pwsh
+        timeout-minutes: 7
+        run: |
+          $bin = Join-Path $env:RUNNER_TEMP 'path-settings-pr31-exact/Path.exe'
+          pwsh -NoLogo -NoProfile -STA -File ./tools/check-path-settings.ps1 -Binary $bin -Screenshots "$env:RUNNER_TEMP/path-settings-pr31-evidence"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: path-settings-pr31-verified-runtime-screenshots
+          path: ${{ runner.temp }}/path-settings-pr31-evidence/
+          if-no-files-found: warn
+          retention-days: 7

@@ -178,8 +178,8 @@ function Shade([string]$Name) {
     $c = Pixel ($r.Left + 0.62 * $r.Width) ($r.Top + $r.Height / 2)
     ($c.R + $c.G + $c.B) / 3
 }
-function Owned-Process([string]$Exe,[string]$Args='') {
-    Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -eq $Exe -and (!$Args -or $_.CommandLine -match $Args) }
+function Owned-Process([string]$Exe,[string]$CommandLinePattern='') {
+    Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -eq $Exe -and (!$CommandLinePattern -or $_.CommandLine -match $CommandLinePattern) }
 }
 
 try {
