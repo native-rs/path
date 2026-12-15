@@ -218,6 +218,8 @@ pub struct Workspace {
     preview_dock: preview_dock::Dock,
     /// Debounced settings write after a pane resize.
     _width_save: Option<Task<()>>,
+    /// A workspace-owned task only while its renderer badge is shown.
+    renderer_badge_watch: Option<Task<()>>,
     /// The saved session this window holds (opened from it, or saved under it): its name stands at the far left of the tabs, so the
     /// workspace is known at a glance (a Reddit suggestion, 2026-11-18). Shown only while a session of that name is saved.
     session_name: Option<String>,
@@ -1253,22 +1255,6 @@ impl Workspace {
             }
         }));
 
-        // Repaint the status-bar renderer badge when the hybrid renderer switches devices.
-        cx.spawn(async move |this, cx| {
-            let mut last = (gpui_windows::hybrid::switch_count(), gpui_windows::hybrid::mode());
-            loop {
-                cx.background_executor().timer(std::time::Duration::from_millis(800)).await;
-                let now = (gpui_windows::hybrid::switch_count(), gpui_windows::hybrid::mode());
-                if now != last {
-                    last = now;
-                    if this.update(cx, |_, cx| cx.notify()).is_err() {
-                        break;
-                    }
-                }
-            }
-        })
-        .detach();
-
         cx.observe_global::<crate::settings::Settings>(|this, cx| {
             // the language may have changed: the jump list follows
             update_jump_list(this.places.read(cx));
@@ -1286,6 +1272,10 @@ impl Workspace {
                 }
             }
             this.sidebar_open = s.sidebar_open;
+            // Cancel immediately even when the window is not about to paint (e.g. minimized).
+            if !s.show_perf_info || !s.show_statusbar {
+                this.renderer_badge_watch = None;
+            }
             cx.notify();
         })
         .detach();
@@ -1410,6 +1400,7 @@ impl Workspace {
             preview_w: prefs.preview_width.clamp(PREVIEW_MIN, PREVIEW_MAX),
             preview_dock: preview_dock::Dock::new(prefs.preview_height),
             _width_save: None,
+            renderer_badge_watch: None,
             session_name: None,
             palette: None,
             bulk: None,
@@ -1500,6 +1491,30 @@ impl Workspace {
         // for 280 ms more), and the speed test, which waits for the picture to stand still, counted that as "not open yet".
         this.tab_anim = None;
         this
+    }
+
+    /// Only observe the renderer for the badge; the renderer itself manages devices independently.
+    fn sync_renderer_badge_watch(&mut self, visible: bool, cx: &Context<Self>) {
+        if !visible {
+            self.renderer_badge_watch = None;
+            return;
+        }
+        if self.renderer_badge_watch.is_some() {
+            return;
+        }
+        self.renderer_badge_watch = Some(cx.spawn(async move |this, cx| {
+            let mut last = (gpui_windows::hybrid::switch_count(), gpui_windows::hybrid::mode());
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_millis(800)).await;
+                let now = (gpui_windows::hybrid::switch_count(), gpui_windows::hybrid::mode());
+                if now != last {
+                    last = now;
+                    if this.update(cx, |_, cx| cx.notify()).is_err() {
+                        break;
+                    }
+                }
+            }
+        }));
     }
 
     /// Open/Save dialog window: its answer, filter and session (see `picker`).
@@ -8170,6 +8185,8 @@ impl Render for Workspace {
         let cards = (surface == crate::transfer_view::Surface::Card)
             .then(|| crate::transfer_view::cards(&self.ops, &p, if show_statusbar { 44.0 } else { 12.0 }, cx))
             .flatten();
+        let badge_visible = show_statusbar && cx.global::<crate::settings::Settings>().show_perf_info;
+        self.sync_renderer_badge_watch(badge_visible, cx);
         let status = self.render_statusbar(&p, strip_bar_w, cx);
         let picker_footer = self.picker.clone().map(|pk| crate::picker::footer(self, &pk, &p, window, cx));
         // Taskbar title follows the active folder. With a plain hyphen, as Windows' own titles have ("Downloads - File Explorer");
