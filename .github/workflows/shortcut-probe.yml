@@ -1,0 +1,29 @@
+name: Path shortcut baseline probe
+
+on:
+  push:
+    branches: [path/0.3.71-shortcut-probe]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install published Path 0.3.70 and verify stored shortcut identity
+        shell: pwsh
+        run: |
+          $uri = 'https://github.com/native-rs/path/releases/download/v0.3.70/Path-Rebuilt-Preview-Setup-0.3.70.exe'
+          $sameBuild = Join-Path $env:RUNNER_TEMP 'Path 0.3.70 Probe.exe'
+          Invoke-WebRequest -Uri $uri -OutFile $sameBuild
+          if ((Get-FileHash -LiteralPath $sameBuild).Hash -ne 'f3855a7f0942a6b829f859b46212acd5e0189d8191708e239d225818c30784ce') {
+            throw 'Unexpected published Path installer'
+          }
+          # Reuse the production gate with two copies of the same official version.
+          # The first Assert-Link records the actual persisted ID and VARTYPE.
+          ./tools/check-path-install.ps1 -Setup $sameBuild -Version '0.3.70'

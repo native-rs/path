@@ -78,6 +78,13 @@ jobs:
           $version = (Get-Content installer/preview-version.txt -Raw).Trim()
           if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$version") { throw 'Incorrect release tag.' }
           ./tools/package-preview.ps1 -BuildDirectory target/x86_64-pc-windows-msvc/fast -X86BuildDirectory target/i686-pc-windows-msvc/fast
+      - uses: actions/upload-artifact@v4
+        with:
+          name: path-windows-x64
+          path: |
+            dist/Path-Rebuilt-Preview-Setup-*.exe
+            dist/Path-Rebuilt-Preview-Setup-*.exe.sha256
+          if-no-files-found: error
       - name: Upgrade Path, verify its shortcut, folder opt-in and launch
         shell: pwsh
         run: |
@@ -96,13 +103,6 @@ jobs:
           name: path-settings-screenshots
           path: ${{ runner.temp }}/path-ui
           if-no-files-found: ignore
-      - uses: actions/upload-artifact@v4
-        with:
-          name: path-windows-x64
-          path: |
-            dist/Path-Rebuilt-Preview-Setup-*.exe
-            dist/Path-Rebuilt-Preview-Setup-*.exe.sha256
-          if-no-files-found: error
 
   preview:
     needs: [build, update-tests]
