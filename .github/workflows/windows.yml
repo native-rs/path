@@ -7,6 +7,11 @@ on:
   pull_request:
     paths-ignore: ['preview/**', '.github/workflows/lightweight.yml', '**.md']
   workflow_dispatch:
+    inputs:
+      check_ui:
+        description: Check interactive settings and capture screenshots on the test desktop
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -73,34 +78,24 @@ jobs:
           $version = (Get-Content installer/preview-version.txt -Raw).Trim()
           if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$version") { throw 'Incorrect release tag.' }
           ./tools/package-preview.ps1 -BuildDirectory target/x86_64-pc-windows-msvc/fast -X86BuildDirectory target/i686-pc-windows-msvc/fast
-      - name: Install, update and remove Path
+      - name: Upgrade Path, verify its shortcut, folder opt-in and launch
         shell: pwsh
         run: |
-          $ErrorActionPreference = 'Stop'
-          function Invoke-Wait([string]$File, [string[]]$Arguments) {
-            $p = Start-Process $File -ArgumentList $Arguments -PassThru
-            $null = $p.Handle
-            if (!$p.WaitForExit(180000)) { $p.Kill(); throw "$File did not finish" }
-            if ($p.ExitCode) { throw "$File exited with $($p.ExitCode)" }
-          }
           $setup = (Get-Item dist/Path-Rebuilt-Preview-Setup-*.exe).FullName
-          # A first install on the runner: Path also takes over folders and dialogs, and gives them back on removal.
-          $dir = "$env:RUNNER_TEMP\Path Setup Check"
-          $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\native.Path.Rebuilt.Preview_is1'
-          $link = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\native.\Path.lnk"
-          Invoke-Wait $setup '/silent', "`"/DIR=$dir`""
-          foreach ($name in 'current\Path.exe', 'current\directlook.exe', 'current\path_dialog.dll', 'current\dialog-x86\path_dialog.dll', 'current\installed.path', '.portable', 'data\settings.toml', 'Uninstall.exe') {
-            if (!(Test-Path -LiteralPath "$dir\$name")) { throw "Missing $name" }
-          }
-          if ((Get-ItemProperty $key).DisplayVersion -ne (Get-Content installer/preview-version.txt -Raw).Trim()) { throw 'Path is not registered' }
-          if (!(Test-Path -LiteralPath $link)) { throw 'No Start menu link' }
-          Add-Content "$dir\data\settings.toml" '# mine'
-          Invoke-Wait $setup '/silent', "`"/DIR=$dir`""
-          if ((Get-Content "$dir\data\settings.toml")[-1] -ne '# mine') { throw 'The update replaced the settings' }
-          Invoke-Wait "$dir\Uninstall.exe" '/silent'
-          for ($i = 0; $i -lt 50 -and (Test-Path "$dir\Uninstall.exe"); $i++) { Start-Sleep -Milliseconds 200 }
-          if ((Test-Path "$dir\current") -or (Test-Path $key) -or (Test-Path -LiteralPath $link)) { throw 'Path was not removed' }
-          if (!(Test-Path "$dir\data\settings.toml")) { throw 'The settings of the user were deleted' }
+          $version = (Get-Content installer/preview-version.txt -Raw).Trim()
+          ./tools/check-path-install.ps1 -Setup $setup -Version $version
+      - name: Check Path integration settings hover and keyboard on the candidate desktop
+        if: (github.event_name == 'pull_request' && github.head_ref == 'path/0.3.71-windows-integration') || (github.event_name == 'workflow_dispatch' && inputs.check_ui)
+        shell: pwsh
+        run: |
+          $binary = (Resolve-Path target/x86_64-pc-windows-msvc/fast/Path.exe).Path
+          ./tools/check-path-ui.ps1 -Binary $binary -Screenshots "$env:RUNNER_TEMP/path-ui"
+      - uses: actions/upload-artifact@v4
+        if: always() && ((github.event_name == 'pull_request' && github.head_ref == 'path/0.3.71-windows-integration') || (github.event_name == 'workflow_dispatch' && inputs.check_ui))
+        with:
+          name: path-settings-screenshots
+          path: ${{ runner.temp }}/path-ui
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         with:
           name: path-windows-x64
@@ -126,7 +121,7 @@ jobs:
         with:
           name: path-windows-x64
           path: publish
-      - name: Publish verified Windows Preview
+      - name: Publish verified Windows release
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
@@ -144,8 +139,12 @@ jobs:
             echo "Installer differs from the checksum produced on Windows." >&2
             exit 1
           fi
-          if gh release view "$tag" --json isDraft,isPrerelease,assets > "$RUNNER_TEMP/existing.json"; then
-            jq -e --arg file "$asset" '.isPrerelease and (.isDraft | not) and (.assets | map(.name) | index($file) != null and index($file + ".sha256") != null)' "$RUNNER_TEMP/existing.json"
+          if gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" > "$RUNNER_TEMP/existing.json"; then
+            jq -e --arg file "$asset" '
+              def uploaded($name): any(.assets[]; .name == $name and .state == "uploaded" and
+                .size > 0 and (.digest // "" | test("^sha256:[0-9a-f]{64}$")));
+              (.draft | not) and uploaded($file) and uploaded($file + ".sha256")
+            ' "$RUNNER_TEMP/existing.json"
             echo "Version already published. Existing assets kept."
             exit 0
           fi
@@ -155,6 +154,8 @@ jobs:
           if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" >/dev/null 2>&1; then
             test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)" = "$GITHUB_SHA"
           fi
-          gh release create "$tag" "$asset" "$asset.sha256" --target "$GITHUB_SHA" --prerelease --latest=false \
-            --title "Path Rebuilt $version Preview" --notes "Windows 11 x64. Установщик $asset и контрольная сумма SHA-256."
+          notes="$GITHUB_WORKSPACE/release-notes/$tag.md"
+          test -s "$notes"
+          gh release create "$tag" "$asset" "$asset.sha256" --target "$GITHUB_SHA" --latest \
+            --title "Path $version" --notes-file "$notes"
           gh release view "$tag" --json url,assets,isPrerelease
