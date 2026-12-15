@@ -816,6 +816,13 @@ pub fn main() {
             let result = rf_win::default_fm::disable(rf_win::default_fm::CLASSES);
             std::process::exit(i32::from(result.is_err()));
         }
+        Some("--restore-path-integrations") => {
+            // Setup never turns either integration on. Uninstall still returns Windows
+            // to its previous routes if the user enabled one of the toggles in Path.
+            let folders = rf_win::default_fm::disable(rf_win::default_fm::CLASSES);
+            let dialogs = dialog_registration(DialogReg::Disable);
+            std::process::exit(i32::from(folders.is_err() || dialogs.is_err()));
+        }
         _ => {}
     }
     // Velopack (installer / updater): first, it may run an install hook and exit

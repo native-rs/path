@@ -97,18 +97,95 @@ function Get-FolderRoutes {
     $result | ConvertTo-Json -Compress
 }
 
+# Both COM classes, in both registry views, must stay untouched without explicit opt-in.
+$dialogIds = @('{DC1C5A9C-E88A-4dde-A5A1-60F82A20AEF7}', '{C0B4E2F3-BA21-4773-8DBA-335EC946EB8B}')
+function Get-DialogRoutes {
+    foreach ($view in 'Registry64', 'Registry32') {
+        $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey('CurrentUser', $view)
+        try {
+            foreach ($id in $dialogIds) {
+                $k = $base.OpenSubKey("Software\Classes\CLSID\$id\InprocServer32")
+                try {
+                    [pscustomobject]@{
+                        view = $view
+                        id = $id
+                        command = if ($k) { $k.GetValue('', $null, 'DoNotExpandEnvironmentNames') }
+                        threading = if ($k) { $k.GetValue('ThreadingModel') }
+                    }
+                } finally { if ($k) { $k.Dispose() } }
+            }
+        } finally { $base.Dispose() }
+    }
+}
+
+function Assert-DialogRoutesOn {
+    $entries = @(Get-DialogRoutes)
+    if ($entries.Count -ne 4) { throw 'Expected two COM classes in both registry views' }
+    foreach ($entry in $entries) {
+        if (!$entry.command -or [IO.Path]::GetFileName($entry.command) -ne 'path_dialog.dll' -or
+            !(Test-Path -LiteralPath $entry.command -PathType Leaf) -or $entry.threading -ne 'Apartment') {
+            throw "File dialog registration missing for $($entry.view) $($entry.id)"
+        }
+    }
+}
+
+function Remove-TestPath {
+    if (Test-Path -LiteralPath $uninstall) {
+        Invoke-Wait $uninstall '/silent'
+        for ($i = 0; $i -lt 50 -and (Test-Path -LiteralPath $uninstall); $i++) {
+            Start-Sleep -Milliseconds 200
+        }
+    }
+}
+
 $before = Get-FolderRoutes
-$baseline = Join-Path $env:RUNNER_TEMP 'Path-0.3.70-fixture.exe'
-Invoke-WebRequest -Uri 'https://github.com/native-rs/path/releases/download/v0.3.70/Path-Rebuilt-Preview-Setup-0.3.70.exe' -OutFile $baseline
-if ((Get-FileHash -LiteralPath $baseline).Hash -ne 'f3855a7f0942a6b829f859b46212acd5e0189d8191708e239d225818c30784ce') {
-    throw 'Unexpected Path 0.3.70 baseline installer'
+$dialogsBefore = Get-DialogRoutes | ConvertTo-Json -Compress
+if ((Test-Path -LiteralPath $dir) -or (Test-Path $key) -or (Test-Path -LiteralPath $link) -or
+    ((Get-DialogRoutes | Where-Object { $_.command }).Count -gt 0)) {
+    throw 'Expected an unused installation directory, no Path registration, and stock file dialogs'
+}
+$baseline = Join-Path $env:RUNNER_TEMP 'Path-0.3.71-fixture.exe'
+Invoke-WebRequest -Uri 'https://github.com/native-rs/path/releases/download/v0.3.71/Path-Rebuilt-Preview-Setup-0.3.71.exe' -OutFile $baseline
+if ((Get-FileHash -LiteralPath $baseline).Hash -ne 'e2cc293a1d19fb71b0a9265a306454028a1331c354077e10dcdc50b5fd8e3a7c') {
+    throw 'Unexpected Path 0.3.71 baseline installer'
+}
+
+# Install the candidate before ever running an older installer or opting into any integration.
+# Check immediately: restoring routes before observing them would mask a regression.
+try {
+    Invoke-Wait $Setup '/silent', "`"/DIR=$dir`""
+    if ((Get-ItemProperty $key).DisplayVersion -ne $Version) { throw 'Fresh candidate did not install' }
+    Assert-Link "Fresh $Version"
+    if ((Get-FolderRoutes) -ne $before -or (Get-DialogRoutes | ConvertTo-Json -Compress) -ne $dialogsBefore) {
+        throw 'Fresh setup changed folder or Open/Save dialog routing without consent'
+    }
+    Write-Host "Fresh $Version leaves folder routes and both Windows COM dialog views unchanged."
+    Invoke-Wait $exe '--register-path-folders'
+    Invoke-Wait $exe '--register-path-dialogs'
+    Assert-DialogRoutesOn
+    foreach ($route in (Get-FolderRoutes | ConvertFrom-Json)) {
+        if (!$route.command -or !$route.command.StartsWith('"' + $exe + '"', [StringComparison]::OrdinalIgnoreCase)) {
+            throw 'Folder opt-in did not point to the installed Path'
+        }
+    }
+} finally { Remove-TestPath }
+if ((Test-Path $key) -or (Test-Path -LiteralPath $link) -or (Test-Path -LiteralPath $exe) -or
+    (Get-FolderRoutes) -ne $before -or (Get-DialogRoutes | ConvertTo-Json -Compress) -ne $dialogsBefore) {
+    throw 'Uninstall did not give folder opening and file dialogs back to Windows after explicit opt-in'
 }
 
 try {
     Invoke-Wait $baseline '/silent', "`"/DIR=$dir`""
-    if ((Get-ItemProperty $key).DisplayVersion -ne '0.3.70') { throw 'Baseline did not install' }
-    Assert-Link 'Baseline 0.3.70'
+    if ((Get-ItemProperty $key).DisplayVersion -ne '0.3.71') { throw 'Baseline did not install' }
+    Assert-Link 'Baseline 0.3.71'
     Add-Content -LiteralPath $settings '# CI retained settings'
+
+    # Intentionally keep two different user choices across the upgrade, regardless of old setup defaults.
+    Invoke-Wait $exe '--restore-explorer-folders'
+    Invoke-Wait $exe '--register-path-dialogs'
+    Assert-DialogRoutesOn
+    $dialogsConfigured = Get-DialogRoutes | ConvertTo-Json -Compress
+    if ((Get-FolderRoutes) -ne $before) { throw 'Baseline did not retain the chosen Windows folder handler' }
 
     Invoke-Wait $Setup '/silent', "`"/DIR=$dir`""
     foreach ($name in 'current\Path.exe', 'current\directlook.exe', 'current\path_dialog.dll',
@@ -122,31 +199,16 @@ try {
         throw 'The update replaced the settings'
     }
     Assert-Link "Updated $Version"
-    Write-Host "0.3.70 -> ${Version}: upgrade preserved the Path shortcut's target, AppUserModelID and settings."
-
-    # Folder integration is separate from taskbar pinning. Test the same program routes as the install option.
-    Invoke-Wait $exe '--restore-explorer-folders'
-    if ((Get-FolderRoutes) -ne $before) { throw 'Disabling folder integration did not restore the original user routes' }
-    Invoke-Wait $exe '--register-path-folders'
-    foreach ($route in (Get-FolderRoutes | ConvertFrom-Json)) {
-        if (!$route.command -or !$route.command.StartsWith('"' + $exe + '"', [StringComparison]::OrdinalIgnoreCase)) {
-            throw 'Folder opt-in did not point to the installed Path'
-        }
+    if ((Get-FolderRoutes) -ne $before -or (Get-DialogRoutes | ConvertTo-Json -Compress) -ne $dialogsConfigured) {
+        throw 'Upgrade changed the user choice for folder or file dialog routing'
     }
-    Invoke-Wait $exe '--restore-explorer-folders'
-    if ((Get-FolderRoutes) -ne $before) { throw 'Folder opt-out did not restore the original user routes' }
+    Write-Host "0.3.71 -> ${Version}: preserved shortcut, settings, stock folder routes and enabled Open/Save dialog integration."
     python "$PSScriptRoot/check-launch-paths.py" $exe
     if ($LASTEXITCODE) { throw 'Path launch and forwarding smoke failed' }
-} finally {
-    # Never leave optional integration enabled on failure.
-    if (Test-Path -LiteralPath $uninstall) {
-        Invoke-Wait $uninstall '/silent'
-        for ($i = 0; $i -lt 50 -and (Test-Path -LiteralPath $uninstall); $i++) {
-            Start-Sleep -Milliseconds 200
-        }
-    }
-}
+} finally { Remove-TestPath }
 if ((Test-Path -LiteralPath (Join-Path $dir 'current')) -or (Test-Path $key) -or
     (Test-Path -LiteralPath $link)) { throw 'Path was not removed' }
 if (!(Test-Path -LiteralPath $settings)) { throw 'User settings were deleted' }
-if ((Get-FolderRoutes) -ne $before) { throw 'Uninstall changed the original folder routes' }
+if ((Get-FolderRoutes) -ne $before -or (Get-DialogRoutes | ConvertTo-Json -Compress) -ne $dialogsBefore) {
+    throw 'Uninstall changed the original folder routes or file dialog registration'
+}
