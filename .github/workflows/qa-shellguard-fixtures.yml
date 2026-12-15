@@ -1,0 +1,74 @@
+name: Path 0.3.72 ShellGuard recovery fixtures
+
+on:
+  push:
+    branches: [qa/path-072-shellguard-fixtures]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: path-072-shellguard-fixtures
+  cancel-in-progress: true
+
+jobs:
+  guard-fixtures:
+    if: github.repository == 'native-rs/path' && github.event_name == 'push' && github.ref == 'refs/heads/qa/path-072-shellguard-fixtures'
+    runs-on: windows-2025
+    timeout-minutes: 18
+    env:
+      CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify the exact Path 0.3.72 source and fixture-only delta
+        shell: pwsh
+        run: |
+          $base = '06adeaf67eafd74067c10e2618a6c7a31d00fd47'
+          $parents = (git show -s --format=%P HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $parents -cne $base) { throw 'Expected one QA commit directly on published Path 0.3.72.' }
+          $changed = @(git diff --no-renames --name-only $base HEAD)
+          if ($LASTEXITCODE -ne 0) { throw 'Could not verify the checkout delta.' }
+          $expected = @(
+            '.github/workflows/qa-shellguard-fixtures.yml',
+            'tools/qa/shellguard/README.md',
+            'tools/qa/shellguard/SHA256SUMS.txt',
+            'tools/qa/shellguard/SessionWatchdog.cs',
+            'tools/qa/shellguard/check-session-guard.ps1',
+            'tools/qa/shellguard/session-fixture.rs'
+          )
+          if ($null -ne (Compare-Object $expected $changed -CaseSensitive)) { throw 'Only the named QA files may differ from 0.3.72.' }
+          Write-Host "Exact Path source baseline $base; no package or release path in this workflow."
+      - name: Build only the original Path ShellGuard for Windows x64
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo +1.100.1 build --locked --target x86_64-pc-windows-msvc -p rf-shellguard --bin rustyfiles-shellguard
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Run contained fixture-only recovery against the existing Windows desktop
+        shell: powershell
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Only a disposable GitHub-hosted desktop is permitted.' }
+          $out = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'native-shellguard-fixtures')
+          $env:TEMP = $out.FullName
+          $env:TMP = $out.FullName
+          $guard = (Resolve-Path 'target/x86_64-pc-windows-msvc/debug/rustyfiles-shellguard.exe').Path
+          $sha = (Get-FileHash -LiteralPath $guard -Algorithm SHA256).Hash
+          $rustc = (rustup which --toolchain 1.100.1 rustc)
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./tools/qa/shellguard/check-session-guard.ps1 -Guard $guard -GuardSha256 $sha -Rustc $rustc
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: path-072-shellguard-fixture-evidence
+          retention-days: 7
+          if-no-files-found: ignore
+          path: |
+            ${{ runner.temp }}/native-shellguard-fixtures/**/guard-report.json
+            ${{ runner.temp }}/native-shellguard-fixtures/**/shell-state.json
+            ${{ runner.temp }}/native-shellguard-fixtures/**/shell-guard.log
+            ${{ runner.temp }}/native-shellguard-fixtures/**/host-trace.txt
+            ${{ runner.temp }}/native-shellguard-fixtures/**/fallback-observed.txt
