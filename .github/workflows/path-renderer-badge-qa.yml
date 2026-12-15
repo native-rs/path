@@ -1,0 +1,108 @@
+name: Path 0.3.72 renderer badge lifecycle (QA only)
+
+on:
+  push:
+    branches: ['qa/path-072-renderer-badge-windows']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: path-072-renderer-badge-qa
+  cancel-in-progress: false
+
+jobs:
+  badge:
+    if: github.repository == 'native-rs/path' && github.ref == 'refs/heads/qa/path-072-renderer-badge-windows' && github.event_name == 'push' && !github.event.deleted
+    runs-on: windows-2025
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      REQUIRED_SOURCE: b6f54640406451213f0f3db3a7dfb1b9ffb449a9
+      REQUIRED_BASE: 06adeaf67eafd74067c10e2618a6c7a31d00fd47
+      QA_TOOLS: d778e1f16a766e4a5677552089c17d26bbaae28b
+      CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Require only this workflow and its local QA overlay on the exact product tree
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Refusing any self-hosted Windows machine' }
+          $source = (git rev-parse 'HEAD^^{tree}').Trim()
+          if ($LASTEXITCODE -ne 0 -or $source -cne $env:REQUIRED_SOURCE) { throw 'Exact uninstrumented source tree mismatch' }
+          $base = (git rev-parse 'HEAD~2').Trim()
+          if ($LASTEXITCODE -ne 0 -or $base -cne $env:REQUIRED_BASE) { throw 'Exact released Path baseline mismatch' }
+          $expected = @('.github/workflows/path-renderer-badge-qa.yml','tools/renderer-badge-qa/check.ps1','tools/renderer-badge-qa/instrument.py')
+          $actual = @(git diff --name-only --no-renames HEAD^ HEAD)
+          if ($LASTEXITCODE -ne 0 -or $null -ne (Compare-Object $expected $actual -CaseSensitive)) { throw 'Unexpected changes in the QA-only layer' }
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: d778e1f16a766e4a5677552089c17d26bbaae28b
+          path: pinned-qa-tools
+          persist-credentials: false
+      - name: Extract the exact official 0.3.72 Path payload without launching Setup
+        run: |
+          $head = (git -C pinned-qa-tools rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:QA_TOOLS) { throw 'Wrong immutable extraction / owned window tooling' }
+          $python = Get-ChildItem (Join-Path $env:RUNNER_TOOL_CACHE 'Python') -Directory -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -match '^3\.12\.\d+$' } | Sort-Object {[version]$_.Name} -Descending |
+            ForEach-Object { Join-Path $_.FullName 'x64/python.exe' } | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+          if (!$python) { throw 'The hosted VM has no pinned-family x64 CPython 3.12; refusing a different wheel/hash' }
+          "BADGE_QA_PYTHON=$python" | Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8
+          & $python -m pip install --only-binary=:all: --require-hashes -r pinned-qa-tools/tools/path-idle/requirements-windows.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $root = Join-Path $env:RUNNER_TEMP 'path-072-badge-qa'
+          New-Item -ItemType Directory -Force "$root/reference","$root/candidate","$root/evidence" | Out-Null
+          $setup = Join-Path $root 'reference/Path-Rebuilt-Preview-Setup-0.3.72.exe'
+          Invoke-WebRequest 'https://github.com/native-rs/path/releases/download/v0.3.72/Path-Rebuilt-Preview-Setup-0.3.72.exe' -OutFile $setup -MaximumRetryCount 3
+          $facts = & $python pinned-qa-tools/tools/path-idle/extract-path-0372.py $setup (Join-Path $root 'reference/Path.exe')
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $facts | Set-Content -LiteralPath "$root/evidence/reference.json" -Encoding utf8
+      - name: Build a test-only Path with two accessibility names and timer counters
+        timeout-minutes: 55
+        run: |
+          & $env:BADGE_QA_PYTHON tools/renderer-badge-qa/instrument.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $patched = @(git diff --name-only)
+          $expected = @('crates/rf-app/src/settings_view.rs','crates/rf-app/src/workspace.rs')
+          if ($LASTEXITCODE -ne 0 -or $null -ne (Compare-Object $expected $patched -CaseSensitive)) { throw 'Unexpected temporary overlay scope' }
+          $root = Join-Path $env:RUNNER_TEMP 'path-072-badge-qa'
+          $env:CARGO_TARGET_DIR = Join-Path $root 'isolated-target'
+          rustup target add x86_64-pc-windows-msvc
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo build --locked --profile fast --target x86_64-pc-windows-msvc -p path-app --bin Path
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $exe = Join-Path $root 'candidate/Path.exe'
+          Copy-Item -LiteralPath "$env:CARGO_TARGET_DIR/x86_64-pc-windows-msvc/fast/Path.exe" -Destination $exe
+          $sha = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          $reference = (Get-FileHash -LiteralPath "$root/reference/Path.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($sha -ceq $reference -or $reference -cne '42661e5bc0bfaa05b90c18f58ef93b41b312de093494b45d56b16c1e8a1f4c34') { throw 'Expected distinct, correctly identified binaries' }
+          @{ test_only=$true; no_release=$true; candidate_sha256=$sha; official_reference_sha256=$reference; qa_commit=$env:GITHUB_SHA;
+             core_tree=$env:REQUIRED_SOURCE; source_base=$env:REQUIRED_BASE;
+             overlay_sha256=(Get-FileHash tools/renderer-badge-qa/instrument.py -Algorithm SHA256).Hash.ToLowerInvariant(); rustc=(rustc --version) } |
+            ConvertTo-Json | Set-Content -LiteralPath "$root/evidence/build.json" -Encoding utf8
+          "BADGE_QA_SHA=$sha" | Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8
+      - name: Compare exact reference identity; prove real Settings switch and hidden/visible timer lifecycle
+        timeout-minutes: 8
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'path-072-badge-qa'
+          powershell.exe -STA -NoLogo -NoProfile -File tools/renderer-badge-qa/check.ps1 -Baseline "$root/reference/Path.exe" -Candidate "$root/candidate/Path.exe" -CandidateSha $env:BADGE_QA_SHA -ProbeSource pinned-qa-tools/tools/path-idle/PathAB.cs -Output "$root/evidence"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $result = Get-Content -LiteralPath "$root/evidence/result.json" -Raw | ConvertFrom-Json
+          if (!$result.pass -or !$result.sha_distinct -or @($result.phases).Count -ne 6) { throw 'Expected the complete, successful physical-desktop lifecycle' }
+      - name: Upload QA summaries and owned window screenshots only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: path-072-renderer-badge-lifecycle-qa
+          retention-days: 7
+          if-no-files-found: warn
+          path: |
+            ${{ runner.temp }}/path-072-badge-qa/evidence/*.json
+            ${{ runner.temp }}/path-072-badge-qa/evidence/disabled.png
+            ${{ runner.temp }}/path-072-badge-qa/evidence/enabled.png
+            ${{ runner.temp }}/path-072-badge-qa/evidence/failure.png
