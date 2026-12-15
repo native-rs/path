@@ -160,6 +160,26 @@ public static class PathAB {
         }
         return null;
     }
+    // Focus/visibility are not selection. Read the exact visible row's own SelectionItem provider.
+    public static bool ExactRowSelected(IntPtr hwnd,string first,string second) {
+        if(GetForegroundWindow()!=hwnd||!IsWindowVisible(hwnd)||IsIconic(hwnd)) return false;
+        var root=AutomationElement.FromHandle(hwnd);
+        if(root==null) return false;
+        var name=new OrCondition(new PropertyCondition(AutomationElement.NameProperty,first),
+                                 new PropertyCondition(AutomationElement.NameProperty,second));
+        var type=new OrCondition(new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.ListItem),
+                                 new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.DataItem));
+        int visible=0, selected=0;
+        foreach(AutomationElement element in root.FindAll(TreeScope.Descendants,new AndCondition(name,type))) {
+            var current=element.Current;
+            if(current.IsOffscreen||!current.IsEnabled||current.BoundingRectangle.IsEmpty) continue;
+            visible++;
+            object pattern;
+            if(element.TryGetCurrentPattern(SelectionItemPattern.Pattern,out pattern)&&
+               ((SelectionItemPattern)pattern).Current.IsSelected) selected++;
+        }
+        return visible==1&&selected==1;
+    }
     public sealed class FixtureRow {
         public int Index;
         public PT Point;
@@ -322,6 +342,7 @@ public static class PathAB {
     }
     public static void Enter(IntPtr hwnd) { Send(hwnd,new[]{Key(0x0d,0,0),Key(0x0d,0,2)}); }
     public static void PageDown(IntPtr hwnd) { Send(hwnd,new[]{Key(0x22,0,1),Key(0x22,0,3)}); }
+    public static void Home(IntPtr hwnd) { Send(hwnd,new[]{Key(0x24,0,1),Key(0x24,0,3)}); }
 
     [StructLayout(LayoutKind.Sequential)] struct STARTUPINFO {
         public int cb; public IntPtr reserved,desktop,title; public int x,y,cx,cy,cols,rows,fill,flags;

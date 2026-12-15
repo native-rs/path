@@ -138,6 +138,27 @@ function Open-PreviewFixture([IntPtr]$H, [int]$Owner) {
   # but do not use the inherited .txt-only query for this known PNG fixture.
   Wait-Proof { [PathAB]::VisibleRowExact($H,$previewName,'preview-proof') } 'Expected preview-proof.png row was not visible in the owned preview folder'
 }
+function Selected-PreviewRow([IntPtr]$H,[int]$Owner) {
+  [PathAB]::Owner($H) -eq $Owner -and [PathAB]::Caption($H).Contains('idle-preview') -and
+    [PathAB]::ExactRowSelected($H,$previewName,'preview-proof')
+}
+function Select-PreviewRow([IntPtr]$H,[int]$Owner,$Row) {
+  $script:phase = 'select-exact-owned-png'
+  if ([PathAB]::Owner($H) -ne $Owner -or ![PathAB]::Focus($H)) { throw 'Preview selection lost its owned foreground window' }
+  # The known fixture has one file. A real click focuses the list, but may be ignored as a click
+  # carried over from a previous directory. Do not send Space unless UIA confirms IsSelected.
+  [PathAB]::Click($H,$Row)
+  for ($i=0; $i -lt 12; $i++) {
+    try { if (Selected-PreviewRow $H $Owner) { return 'click+UIA' } }
+    catch [System.Windows.Automation.ElementNotAvailableException] { }
+    Start-Sleep -Milliseconds 25
+  }
+  # Home is Path's published SelectFirst action when the list owns keyboard focus.
+  # Never use focus alone as proof; only the real file's UIA IsSelected permits Space.
+  [PathAB]::Home($H)
+  $null = Wait-Proof { Selected-PreviewRow $H $Owner } 'Exact visible PNG did not report SelectionItem.IsSelected after owned click and Home'
+  'click+Home+UIA'
+}
 function Job-Sample($Job,[string]$InstalledLook,[Diagnostics.Stopwatch]$Clock) {
   $entries = @()
   $atUtc = [DateTime]::UtcNow.ToString('o')
@@ -371,8 +392,8 @@ preview_open = false
         $warm.Stop()
         $measured.warm_ms = $warm.Elapsed.TotalMilliseconds
         $row = Open-PreviewFixture $h $job.Id
-        $phase = 'owned-png-click-and-before-space-snapshot'
-        [PathAB]::Click($h,$row)
+        $measured.preview_selection = Select-PreviewRow $h $job.Id $row
+        $phase = 'owned-selected-png-before-space-snapshot'
         # Immediately before keyboard input, retain actual PID, count, creation timestamp
         # and CPU for both apps; not just what the configuration was intended to do.
         $beforeSpace = Job-Sample $job $look $clock
@@ -381,6 +402,8 @@ preview_open = false
         if ($beforeSpace.directlook_count -ne $expectedCount) {
           throw "Unexpected DirectLook process count immediately before Space: $variant"
         }
+        $null = Wait-Proof { Selected-PreviewRow $h $job.Id } 'Exact PNG selection was lost before Space'
+        $measured.selected_before_space = $true
         $requestUtc = [DateTime]::UtcNow
         $measured.space_requested_utc = $requestUtc.ToString('o')
         $firstPreview = [Diagnostics.Stopwatch]::StartNew()
