@@ -1,0 +1,172 @@
+name: Publish tested Path 0.3.71
+
+on:
+  push:
+    branches: [release/path-0.3.71-verified]
+
+jobs:
+  publish:
+    if: github.repository == 'native-rs/path' && github.ref == 'refs/heads/release/path-0.3.71-verified'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+      pull-requests: read
+    concurrency:
+      group: preview-publish
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PR_HEAD: 55ed675dd33ff60135dee4e6ab5bc6509b26c29e
+      PR_BASE: 52127e8834c3808a9d116096928cf14d5868ba51
+      TESTED_MERGE: a2cb421249750ccccde2e6513e8e64c0f603b5f9
+      TARGET: bca76b55059a0369c0c6dd6f0a9dd89ac57eac62
+      WINDOWS_RUN: '49548932813'
+      BUILD_JOB: '152557593788'
+      UPDATER_JOB: '152557593942'
+      ARTIFACT: '16885434298'
+      ARCHIVE_SHA: 3dba844b29dd5b7110f5bb57944752b344d1254cf45bf71da496e208884e20da
+      INSTALLER_SHA: e2cc293a1d19fb71b0a9265a306454028a1331c354077e10dcdc50b5fd8e3a7c
+    steps:
+      - name: Promote the exact successful Windows artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_REPOSITORY"
+          tag=v0.3.71
+          version=0.3.71
+          exe="Path-Rebuilt-Preview-Setup-$version.exe"
+          tmp="$(mktemp -d)"
+          cd "$tmp"
+
+          # A new one-off workflow commit must be based on the exact merge it promotes.
+          [[ "$(gh api "repos/$repo/git/commits/$GITHUB_SHA" --jq '.parents | length')" == 1 ]]
+          [[ "$(gh api "repos/$repo/git/commits/$GITHUB_SHA" --jq '.parents[0].sha')" == "$TARGET" ]]
+          on_main() {
+            [[ "$(gh api "repos/$repo/git/ref/heads/main" --jq .object.sha)" == "$TARGET" ]]
+          }
+          on_main
+          gh api "repos/$repo/pulls/27" | jq -e \
+            --arg head "$PR_HEAD" --arg base "$PR_BASE" --arg target "$TARGET" --arg repo "$repo" '
+            .merged and .state == "closed" and .merge_commit_sha == $target and
+            .head.sha == $head and .head.repo.full_name == $repo and
+            .base.sha == $base and .base.ref == "main" and .base.repo.full_name == $repo
+          ' >/dev/null
+          tree() { gh api "repos/$repo/git/commits/$1" --jq .tree.sha; }
+          tested_tree="$(tree "$TESTED_MERGE")"
+          [[ "$tested_tree" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$(tree "$TARGET")" == "$tested_tree" && "$(tree "$PR_HEAD")" == "$tested_tree" ]]
+          gh api "repos/$repo/git/commits/$TESTED_MERGE" |
+            jq -e --arg head "$PR_HEAD" --arg base "$PR_BASE" '[.parents[].sha] == [$base, $head]' >/dev/null
+          printf 'Checked out in Windows: %s\nMerged tree: %s\n' "$TESTED_MERGE" "$tested_tree"
+
+          exists() {
+            gh api --paginate --slurp "repos/$repo/releases?per_page=100" |
+              jq --arg tag "$tag" '[.[][] | select(.tag_name == $tag)]' > existing.json
+          }
+          verify_tag() {
+            gh api "repos/$repo/git/matching-refs/tags/$tag" |
+              jq -e --arg tag "refs/tags/$tag" '[.[] | select(.ref == $tag)] | length == 1' >/dev/null &&
+              [[ "$(gh api "repos/$repo/commits/$tag" --jq .sha)" == "$TARGET" ]]
+          }
+          verify_release() {
+            jq -e --arg exe "$exe" '
+              length == 1 and (.[0] | .draft == false and .prerelease == false and
+              (.assets | length == 2) and
+              ([.assets[].name] | sort) == ([$exe, $exe + ".sha256"] | sort) and
+              all(.assets[]; .state == "uploaded" and .size > 0 and
+                (.digest // "" | test("^sha256:[0-9a-f]{64}$"))))
+            ' existing.json >/dev/null
+            verify_tag
+            local actual sidecar checksum_digest
+            actual="$(jq -r --arg exe "$exe" '.[0].assets[] | select(.name == $exe) | .digest | sub("^sha256:"; "")' existing.json)"
+            sidecar="$(jq -r --arg exe "$exe.sha256" '.[0].assets[] | select(.name == $exe) | .id' existing.json)"
+            checksum_digest="$(jq -r --arg exe "$exe.sha256" '.[0].assets[] | select(.name == $exe) | .digest | sub("^sha256:"; "")' existing.json)"
+            gh api -H 'Accept: application/octet-stream' "repos/$repo/releases/assets/$sidecar" > released.sha256
+            [[ "$(sha256sum released.sha256 | cut -d ' ' -f1)" == "$checksum_digest" ]]
+            [[ "$(tr -d '\r' < released.sha256)" == "$actual  $exe" ]]
+            jq '.[0] | {html_url,tag_name,draft,prerelease,assets:[.assets[] | {name,size,digest,browser_download_url}]}' existing.json
+          }
+          exists
+          if [[ "$(jq length existing.json)" != 0 ]]; then
+            # The normal main workflow may already have published a separately built,
+            # complete installer at the same commit. Check it, never replace it.
+            verify_release
+            echo "Complete regular release already exists; left unchanged."
+            exit 0
+          fi
+          gh api "repos/$repo/git/matching-refs/tags/$tag" |
+            jq --arg tag "refs/tags/$tag" '[.[] | select(.ref == $tag)]' > tagged.json
+          extra=()
+          if [[ "$(jq length tagged.json)" != 0 ]]; then
+            verify_tag
+            extra+=(--verify-tag)
+          fi
+
+          gh api "repos/$repo/actions/runs/$WINDOWS_RUN" | jq -e \
+            --arg head "$PR_HEAD" --arg repo "$repo" '
+            .event == "pull_request" and .status == "completed" and .conclusion == "success" and
+            .head_sha == $head and .run_attempt == 1 and
+            .repository.full_name == $repo and .head_repository.full_name == $repo and
+            .path == ".github/workflows/windows.yml" and .workflow_id == 449608995 and
+            .head_branch == "path/0.3.71-windows-integration"
+          ' >/dev/null
+          gh api "repos/$repo/actions/jobs/$BUILD_JOB" |
+            jq -e --arg run "$WINDOWS_RUN" '
+              .name == "build" and .run_id == ($run | tonumber) and .conclusion == "success" and
+              any(.steps[]; .name == "Package Path" and .conclusion == "success") and
+              any(.steps[]; .name == "Upgrade Path, verify its shortcut, folder opt-in and launch" and .conclusion == "success") and
+              any(.steps[]; .name == "Check Path sidebar hover and integration settings on the candidate desktop" and .conclusion == "success")
+            ' >/dev/null
+          gh api "repos/$repo/actions/jobs/$UPDATER_JOB" |
+            jq -e --arg run "$WINDOWS_RUN" '
+              .name == "update-tests" and .run_id == ($run | tonumber) and .conclusion == "success" and
+              any(.steps[]; .name == "Test release selection, download integrity and mixed Path feeds" and .conclusion == "success")
+            ' >/dev/null
+          gh api "repos/$repo/actions/artifacts/$ARTIFACT" | jq -e \
+            --arg id "$ARTIFACT" --arg run "$WINDOWS_RUN" --arg head "$PR_HEAD" --arg digest "sha256:$ARCHIVE_SHA" '
+            .id == ($id | tonumber) and .name == "path-windows-x64" and .expired == false and .digest == $digest and
+            .workflow_run.id == ($run | tonumber) and .workflow_run.head_sha == $head and
+            .workflow_run.repository_id == 1491167192 and .workflow_run.head_repository_id == 1491167192
+          ' >/dev/null
+          gh api "repos/$repo/actions/artifacts/$ARTIFACT/zip" > verified.zip
+          [[ "$(sha256sum verified.zip | cut -d ' ' -f1)" == "$ARCHIVE_SHA" ]]
+
+          python3 - "$exe" "$INSTALLER_SHA" "$version" <<'PY'
+          from hashlib import sha256
+          import json, pathlib, struct, sys, zipfile
+
+          exe, expected_sha, version = sys.argv[1:]
+          checksum = exe + ".sha256"
+          with zipfile.ZipFile("verified.zip") as archive:
+              # No filesystem extraction: copy only the two exact expected members.
+              assert sorted(archive.namelist()) == sorted((exe, checksum))
+              sidecar = archive.read(checksum)
+              assert sidecar.decode("ascii").splitlines() == [f"{expected_sha}  {exe}"]
+              binary = archive.read(exe)
+          assert binary[:2] == b"MZ" and sha256(binary).hexdigest() == expected_sha
+          payload_len, manifest_len, body_sha, magic = struct.unpack("<QI32s8s", binary[-52:])
+          assert magic == b"NATIVE\x01\0" and 0 < manifest_len < 1_000_000 and 0 < payload_len < len(binary)
+          start = len(binary) - 52 - payload_len - manifest_len
+          assert start > 0 and sha256(binary[start:-52]).digest() == body_sha
+          manifest = json.loads(binary[-52-manifest_len:-52])
+          assert manifest["id"] == "native.path" and manifest["version"] == version
+          assert manifest["exe"] == "current\\Path.exe" and manifest["aumid"] == "native.Path.Rebuilt.Preview"
+          pathlib.Path(exe).write_bytes(binary)
+          pathlib.Path(checksum).write_bytes(sidecar)
+          print(f"{manifest['name']} {version}: verified deployment EXE SHA-256 {expected_sha}")
+          PY
+
+          exact_file() {
+            gh api "repos/$repo/contents/$1?ref=$TARGET" --jq .content | base64 -d
+          }
+          [[ "$(exact_file installer/preview-version.txt)" == "$version" ]]
+          exact_file "release-notes/$tag.md" > notes.md
+          test -s notes.md
+          on_main
+          gh release create "$tag" "$exe" "$exe.sha256" --target "$TARGET" --latest \
+            --title "Path $version" --notes-file notes.md "${extra[@]}"
+          exists
+          verify_release
+          [[ "$(gh api "repos/$repo/releases/latest" --jq .tag_name)" == "$tag" ]]
