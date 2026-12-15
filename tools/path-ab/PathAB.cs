@@ -157,6 +157,54 @@ public static class PathAB {
         }
         return null;
     }
+    public sealed class FixtureRow {
+        public int Index;
+        public PT Point;
+        public bool SelectedOrFocused;
+    }
+    static class FixtureCondition { internal static readonly Condition Names=BuildFixtureNames(); }
+    static Condition BuildFixtureNames() {
+        // Bound discovery to the first 128 synthetic-name rows. At the pinned
+        // Details viewport a Page Down at the bottom of the first page fits.
+        var tests=new List<Condition>();
+        for(int i=0;i<128;i++) {
+            var stem="gate"+i.ToString("D6",System.Globalization.CultureInfo.InvariantCulture);
+            tests.Add(new PropertyCondition(AutomationElement.NameProperty,stem));
+            tests.Add(new PropertyCondition(AutomationElement.NameProperty,stem+".txt"));
+        }
+        var type=new OrCondition(new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.ListItem),
+                                 new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.DataItem));
+        return new AndCondition(type,new OrCondition(tests.ToArray()));
+    }
+    public static FixtureRow[] VisibleFixtureRows(IntPtr hwnd) {
+        var result=new List<FixtureRow>();
+        if(GetForegroundWindow()!=hwnd) return result.ToArray();
+        var root=AutomationElement.FromHandle(hwnd);
+        RECT client;
+        var origin=new PT();
+        if(root==null||!GetClientRect(hwnd,out client)||!ClientToScreen(hwnd,ref origin)) return result.ToArray();
+        foreach(AutomationElement element in root.FindAll(TreeScope.Descendants,FixtureCondition.Names)) {
+            var current=element.Current;
+            var bounds=current.BoundingRectangle;
+            if(current.IsOffscreen||!current.IsEnabled||bounds.IsEmpty||bounds.Width<1||bounds.Height<1||
+               bounds.Top<origin.Y||bounds.Bottom>origin.Y+client.Bottom) continue;
+            var name=current.Name;
+            int index;
+            if(name==null||!name.StartsWith("gate",StringComparison.Ordinal)||
+               (name.Length!=10&&name.Length!=14)||!Int32.TryParse(name.Substring(4,6),out index)||index<0||index>=128) continue;
+            var left=Math.Max(bounds.Left,origin.X);
+            var right=Math.Min(bounds.Right,origin.X+client.Right);
+            if(left>=right) continue;
+            var point=new PT{X=(int)((left+right)/2),Y=(int)(bounds.Top+bounds.Height/2)};
+            if(GetAncestor(WindowFromPoint(point),2)!=hwnd) continue;
+            object pattern;
+            var focused=current.HasKeyboardFocus||
+                (element.TryGetCurrentPattern(SelectionItemPattern.Pattern,out pattern)&&((SelectionItemPattern)pattern).Current.IsSelected);
+            result.Add(new FixtureRow{Index=index,Point=point,SelectedOrFocused=focused});
+        }
+        result.Sort((a,b)=>a.Point.Y.CompareTo(b.Point.Y));
+        return result.ToArray();
+    }
     // The automation Document may expose a different dispatch type (or be
     // absent) during navigation. Use the actual active browser/view instead.
     // COM slot order below follows shobjidl_core.h; only named query methods

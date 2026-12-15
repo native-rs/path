@@ -56,7 +56,7 @@ $log = [ordered]@{
   explorer = @{ version = (Get-Item -LiteralPath $explorerBinary).VersionInfo.FileVersion; sha256 = (Get-FileHash -LiteralPath $explorerBinary).Hash.ToLowerInvariant() }
   protocol = @{ profile = $Profile; preferred_client_width = $preferredWidth; preferred_client_height = $preferredHeight; client_tolerance_physical_px = $viewportTolerance; mode = 'Details, text-only; single-pane Path scratch config';
     isolation = 'Shipping seed keeps background/index/DirectLook defaults; binds index to the fixture and suppresses global hotkey via named scratch instance. Reduced diagnostic disables them.';
-    input = 'foreground Page Down, confirmed by a previously offscreen exact row';
+    input = 'foreground Page Down from the last visible selected/focused Details row; forward viewport movement requires new verified file rows';
     probe = '20 ms target polling; verification uses accessibility on both apps and Explorer exact shell location with native folder mode or visible Details headers';
     cache = 'directory fixture prepared and verified before both; no claim of cold OS cache';
     new_window = 'fresh Path process versus normal shared Explorer shell (not process-cold Explorer); includes verified client sizing and separately records sizing time';
@@ -67,8 +67,8 @@ $log = [ordered]@{
   fixtures = @(); window_checks = @(); viewports = @(); samples = @(); summary = @()
 }
 function Persist { $log | ConvertTo-Json -Depth 9 | Set-Content -LiteralPath $resultPath -Encoding UTF8 }
-function Wait-Proof([scriptblock]$Predicate,[string]$Failure) {
-  $end = [DateTime]::UtcNow.AddSeconds(12)
+function Wait-Proof([scriptblock]$Predicate,[string]$Failure,[int]$Seconds=12) {
+  $end = [DateTime]::UtcNow.AddSeconds($Seconds)
   do {
     try {
       $matched = & $Predicate
@@ -208,6 +208,23 @@ function Ready([string]$Tool,[IntPtr]$H,[string]$Folder,[PathAB+Viewport]$Viewpo
     if (!$second -or $second.Y -le $first.Y -or $second.Y-$first.Y -gt $rowLimit -or [Math]::Abs($second.X-$first.X) -gt 18) { return $null }
   }
   return $first
+}
+function Scroll-Range([IntPtr]$H,[PathAB+Viewport]$Viewport) {
+  if ([PathAB]::GetForegroundWindow() -ne $H -or ![PathAB]::HasClientSize($H,$Viewport.Width,$Viewport.Height,$Viewport.Dpi,0)) { return $null }
+  $rows = @([PathAB]::VisibleFixtureRows($H))
+  if ($rows.Count -lt 3) { return $null }
+  for ($j=1; $j -lt $rows.Count; $j++) {
+    if ($rows[$j].Index -ne ($rows[$j-1].Index+1) -or $rows[$j].Point.Y -le $rows[$j-1].Point.Y) { return $null }
+  }
+  return [pscustomobject]@{ first=$rows[0].Index; last=$rows[-1].Index; count=$rows.Count; items=$rows }
+}
+function Range-Evidence($Range) {
+  return [ordered]@{ first=$Range.first; last=$Range.last; visible_count=$Range.count }
+}
+function Scroll-Advanced($Before,$After) {
+  # Require genuine movement at both viewport edges, not only an item becoming
+  # selected or a partially visible end row being rounded differently.
+  return ($After.first -ge ($Before.first+2) -and $After.last -ge ($Before.last+2))
 }
 function Close-Proven([string]$Tool,[IntPtr]$H,[int]$Owner,[string[]]$AllowedFolders) {
   if ($H -eq [IntPtr]::Zero -or ![PathAB]::IsWindow($H) -or [PathAB]::Owner($H) -ne $Owner) { return }
@@ -349,51 +366,90 @@ show_thumbnails = false
           }
 
           if (!([PathAB]::ReadViewport($h)).Matches($view.Width,$view.Height,$view.Dpi,0)) {
-            throw 'Viewport changed during idle; warm sample would not be matched'
+            throw 'Viewport changed during idle; the core matched timing/resource trial is invalid'
           }
-          [PathAB]::Address($h,$anchor); [PathAB]::Enter($h)
-          $null = Wait-Proof {
-            if ($tool -eq 'Explorer' -and !(Find-Explorer $h $anchor)) { return $null }
-            if ($tool -eq 'Path' -and ![PathAB]::Caption($h).Contains('ab-anchor')) { return $null }
-            [PathAB]::VisibleRow($h,'anchor000000')
-          } 'Warm navigation setup could not prove anchor folder'
-          [PathAB]::Address($h,$folder)
-          $preWarm = Snapshot $owner
-          $warm = [Diagnostics.Stopwatch]::StartNew()
-          [PathAB]::Enter($h)
-          $first = Wait-Proof { Ready $tool $h $folder $view } 'Warm navigation did not prove exact visible child'
-          $warm.Stop(); $postWarm = Snapshot $owner
-
-          $scrollStem = 'gate000032'
-          if ([PathAB]::VisibleRow($h,$scrollStem)) { throw 'Scroll target is already visible; cannot validate Page Down' }
-          [PathAB]::Click($h,$first)
-          $preScroll = Snapshot $owner
-          $scroll = [Diagnostics.Stopwatch]::StartNew()
-          [PathAB]::PageDown($h)
-          $null = Wait-Proof {
-            if ([PathAB]::GetForegroundWindow() -ne $h -or ![PathAB]::HasClientSize($h,$view.Width,$view.Height,$view.Dpi,0)) { return $null }
-            [PathAB]::VisibleRow($h,$scrollStem)
-          } 'Page Down did not reveal the fixed previously invisible row'
-          $scroll.Stop(); $postScroll = Snapshot $owner
-          $postViewport = [PathAB]::ReadViewport($h)
-          $log.viewports[-1]['after_scroll'] = Viewport-Record $postViewport
-          if (!$postViewport.Matches($view.Width,$view.Height,$view.Dpi,0)) { throw 'Viewport changed during input; trial rejected' }
-
-          if ($i -ge 0) {
-            $log.samples += [ordered]@{
-              dataset_files=$count; fixture_sha256=$manifest.sha256; tool=$tool; pair=$i+1; pair_position=([array]::IndexOf($order,$tool)+1);
-              started_utc=$started; finished_utc=[DateTime]::UtcNow.ToString('o'); hwnd=$h.ToInt64(); dpi=$dpi; client_width=$view.Width; client_height=$view.Height; viewport_fit_ms=$log.viewports[-1].fit_ms;
-              explorer_shared_owner_baseline=($tool -eq 'Explorer' -and $early.ContainsKey($owner));
-              first_visible_stem='gate000000'; post_scroll_visible_stem=$scrollStem; owner_started_utc=$atReady.process_started_utc; fresh_ms=$fresh.Elapsed.TotalMilliseconds; fresh_cpu_ms=$freshCpu;
-              warm_ms=$warm.Elapsed.TotalMilliseconds; warm_cpu_ms=$postWarm.cpu_ms-$preWarm.cpu_ms;
-              scroll_ms=$scroll.Elapsed.TotalMilliseconds; scroll_cpu_ms=$postScroll.cpu_ms-$preScroll.cpu_ms;
-              idle_cpu_ms=$postIdle.cpu_ms-$preIdle.cpu_ms; idle_private_bytes=$postIdle.private_bytes; idle_working_set_bytes=$postIdle.working_set_bytes;
-              idle_observations=$idle; idle_peak_private_bytes=($idle.private_bytes | Measure-Object -Maximum).Maximum;
-              idle_peak_working_set_bytes=($idle.working_set_bytes | Measure-Object -Maximum).Maximum;
-              explorer_private_delta_since_before_open=if ($early.ContainsKey($owner)) {$postIdle.private_bytes-$early[$owner].private_bytes} else {$null}
+          # Commit validated fresh+idle evidence before optional interactions.
+          # Failed warm/scroll proof cannot erase it or fabricate a timing.
+          $record = [ordered]@{
+            dataset_files=$count; fixture_sha256=$manifest.sha256; tool=$tool; pair=$i+1; pair_position=([array]::IndexOf($order,$tool)+1);
+            started_utc=$started; core_finished_utc=[DateTime]::UtcNow.ToString('o'); hwnd=$h.ToInt64(); dpi=$dpi;
+            client_width=$view.Width; client_height=$view.Height; viewport_fit_ms=$log.viewports[-1].fit_ms;
+            explorer_shared_owner_baseline=($tool -eq 'Explorer' -and $early.ContainsKey($owner));
+            first_visible_stem='gate000000'; owner_started_utc=$atReady.process_started_utc; fresh_ms=$fresh.Elapsed.TotalMilliseconds; fresh_cpu_ms=$freshCpu;
+            idle_cpu_ms=$postIdle.cpu_ms-$preIdle.cpu_ms; idle_private_bytes=$postIdle.private_bytes; idle_working_set_bytes=$postIdle.working_set_bytes;
+            idle_observations=$idle; idle_peak_private_bytes=($idle.private_bytes | Measure-Object -Maximum).Maximum;
+            idle_peak_working_set_bytes=($idle.working_set_bytes | Measure-Object -Maximum).Maximum;
+            explorer_private_delta_since_before_open=if ($early.ContainsKey($owner)) {$postIdle.private_bytes-$early[$owner].private_bytes} else {$null}
+            warm_status='pending'; warm_ms=$null; warm_cpu_ms=$null;
+            scroll_status='pending'; scroll_ms=$null; scroll_cpu_ms=$null
+          }
+          if ($i -ge 0) { $log.samples += $record; Persist }
+          try {
+            [PathAB]::Address($h,$anchor); [PathAB]::Enter($h)
+            $null = Wait-Proof {
+              if ($tool -eq 'Explorer' -and !(Find-Explorer $h $anchor)) { return $null }
+              if ($tool -eq 'Path' -and ![PathAB]::Caption($h).Contains('ab-anchor')) { return $null }
+              [PathAB]::VisibleRow($h,'anchor000000')
+            } 'Warm navigation setup could not prove anchor folder'
+            [PathAB]::Address($h,$folder)
+            $preWarm = Snapshot $owner
+            $warm = [Diagnostics.Stopwatch]::StartNew()
+            [PathAB]::Enter($h)
+            $null = Wait-Proof { Ready $tool $h $folder $view } 'Warm navigation did not prove exact visible child'
+            $warm.Stop(); $postWarm = Snapshot $owner
+            $record.warm_ms = $warm.Elapsed.TotalMilliseconds
+            $record.warm_cpu_ms = $postWarm.cpu_ms-$preWarm.cpu_ms
+            $record.warm_status = 'verified'
+          } catch {
+            $record.warm_status = 'not-verified'
+            $record['warm_reason'] = $_.Exception.Message
+          }
+          if ($record.warm_status -ne 'verified') {
+            $record.scroll_status = 'not-run-warm-unverified'
+          } else {
+            try {
+              $visible = Wait-Proof { Scroll-Range $h $view } 'No consecutive Details row range from UI Automation' 4
+              if ($visible.first -ne 0) { throw 'Scroll trial did not begin at the top of the exact sorted fixture' }
+              $target = $visible.items[-1]
+              $record['scroll_click_index'] = $target.Index
+              [PathAB]::Click($h,$target.Point)
+              $beforeScroll = Wait-Proof {
+                $span = Scroll-Range $h $view
+                if (!$span -or !($span.items | Where-Object { $_.Index -eq $target.Index -and $_.SelectedOrFocused })) { return $null }
+                return $span
+              } 'Could not verify selection or keyboard focus on the last visible file row' 4
+              if ($beforeScroll.first -gt 1) { throw 'Selecting the last visible row moved too far to validate the original scroll baseline' }
+              $record['scroll_before'] = Range-Evidence $beforeScroll
+              $record['scroll_foreground_before'] = ([PathAB]::GetForegroundWindow() -eq $h)
+              $preScroll = Snapshot $owner
+              $scroll = [Diagnostics.Stopwatch]::StartNew()
+              [PathAB]::PageDown($h)
+              $afterScroll = Wait-Proof {
+                $span = Scroll-Range $h $view
+                if ($span) {
+                  $record['scroll_last_observed'] = Range-Evidence $span
+                  if (Scroll-Advanced $beforeScroll $span) { return $span }
+                }
+              } 'Page Down did not prove forward motion at both visible fixture-row boundaries' 4
+              $scroll.Stop(); $postScroll = Snapshot $owner
+              $postViewport = [PathAB]::ReadViewport($h)
+              $log.viewports[-1]['after_scroll'] = Viewport-Record $postViewport
+              if (!$postViewport.Matches($view.Width,$view.Height,$view.Dpi,0) -or [PathAB]::Owner($h) -ne $owner) { throw 'Viewport or ownership changed during input; scroll timing rejected' }
+              if ($tool -eq 'Explorer' -and !(Find-Explorer $h $folder)) { throw 'Explorer scroll target no longer describes the exact fixture' }
+              $record['scroll_after'] = Range-Evidence $afterScroll
+              $record.scroll_ms = $scroll.Elapsed.TotalMilliseconds
+              $record.scroll_cpu_ms = $postScroll.cpu_ms-$preScroll.cpu_ms
+              $record.scroll_status = 'verified'
+            } catch {
+              $record.scroll_status = 'not-verified'
+              $record['scroll_reason'] = $_.Exception.Message
             }
-            Persist
           }
+          $record['finished_utc'] = [DateTime]::UtcNow.ToString('o')
+          if ($i -ge 0) { Persist }
+          Write-Host "$tool pair $($i+1): fresh/idle verified, warm=$($record.warm_status), scroll=$($record.scroll_status)"
+          if ($record.warm_status -ne 'verified') { Write-Host "  warm: $($record.warm_reason)" }
+          if ($record.scroll_status -eq 'not-verified') { Write-Host "  scroll: $($record.scroll_reason)" }
         } finally {
           try {
             if ($h -ne [IntPtr]::Zero) { Close-Proven $tool $h $owner @($folder,$anchor) }
@@ -410,18 +466,33 @@ show_thumbnails = false
     $v=@($Values|Sort-Object); $m=[int][Math]::Floor($v.Count/2)
     if ($v.Count%2) { return $v[$m] }; return ($v[$m-1]+$v[$m])/2
   }
+  $optionalGaps=$false
   foreach ($count in $datasets) {
+    $rows = @($log.samples | Where-Object {$_.dataset_files -eq $count})
+    $warmPairs=@()
+    $scrollPairs=@()
+    foreach ($pair in 1..$Runs) {
+      $both = @($rows | Where-Object {$_.pair -eq $pair})
+      if ($both.Count -ne 2) { throw 'Core pair missing; refusing dataset summary' }
+      if (@($both | Where-Object {$_.warm_status -eq 'verified'}).Count -eq 2) { $warmPairs += $pair }
+      if (@($both | Where-Object {$_.scroll_status -eq 'verified'}).Count -eq 2) { $scrollPairs += $pair }
+    }
+    if ($warmPairs.Count -lt $Runs -or $scrollPairs.Count -lt $Runs) { $optionalGaps=$true }
     foreach ($tool in 'Path','Explorer') {
-      $r = @($log.samples | Where-Object {$_.dataset_files -eq $count -and $_.tool -eq $tool})
+      $r = @($rows | Where-Object {$_.tool -eq $tool})
+      $wr = @($r | Where-Object {$_.pair -in $warmPairs})
+      $sr = @($r | Where-Object {$_.pair -in $scrollPairs})
       $log.summary += @{
         dataset_files=$count; tool=$tool; samples=$r.Count; fresh_median_ms=(Median $r.fresh_ms);
-        warm_median_ms=(Median $r.warm_ms); scroll_median_ms=(Median $r.scroll_ms);
-        warm_cpu_median_ms=(Median $r.warm_cpu_ms); idle_cpu_median_ms=(Median $r.idle_cpu_ms);
+        warm_paired_samples=$wr.Count; scroll_paired_samples=$sr.Count; idle_cpu_median_ms=(Median $r.idle_cpu_ms);
+        warm_median_ms=if ($wr.Count) { Median $wr.warm_ms } else {$null};
+        warm_cpu_median_ms=if ($wr.Count) { Median $wr.warm_cpu_ms } else {$null};
+        scroll_median_ms=if ($sr.Count) { Median $sr.scroll_ms } else {$null};
         idle_private_median_bytes=(Median $r.idle_private_bytes); idle_working_set_median_bytes=(Median $r.idle_working_set_bytes)
       }
     }
   }
-  $log.status='complete'
+  $log.status=if ($optionalGaps) {'complete_with_optional_gaps'} else {'complete'}
 } catch {
   $log.status='failed'
   $log.error=$_.Exception.Message
