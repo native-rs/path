@@ -573,6 +573,8 @@ impl Render for ColumnGhost {
 /// Quick Look is showing (Esc closes it instead of clearing the selection).
 pub static QUICK_LOOK_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+mod open_name_order;
+
 /// Filter + sort + grouping result, computable on any thread.
 struct View {
     visible: Vec<u32>,
@@ -2959,6 +2961,8 @@ impl FolderView {
             return;
         }
         let entries_before = self.entries.len();
+        let entries_gen_before = self.entries_gen;
+        let append_only = msgs.iter().all(|m| matches!(m, Msg::Batch(_)));
         let mut done = false;
         let mut view = None;
         for m in msgs {
@@ -3050,7 +3054,9 @@ impl FolderView {
         if done && self.try_install_view(view) {
             // sorted on the listing thread
         } else if done || self.entries.len() <= 20_000 || self.group != GroupBy::None {
-            self.rebuild_visible();
+            if !append_only || done || !self.extend_opening_order(entries_before, entries_gen_before, cx) {
+                self.rebuild_visible();
+            }
         } else {
             // A filtered view can have fewer rows than entries already processed.
             self.visible.extend((entries_before..self.entries.len())
@@ -3065,6 +3071,36 @@ impl FolderView {
             self.sortx_ensure(cx);
         }
         cx.notify();
+    }
+
+    /// Only a live, ordinary Name-sort listing's append path. Keep the first view and the
+    /// authoritative final worker view on their existing paths.
+    fn extend_opening_order(&mut self, before: usize, before_gen: u64, cx: &App) -> bool {
+        if self.group != GroupBy::None || !self.sort_then.is_empty() || self.props.sort_active() || self.sort.key != SortKey::Name {
+            return false;
+        }
+        let Some((known_sort, known_gen, known)) = &self.sorted_cache else {
+            return false;
+        };
+        if *known_sort != self.sort || *known_gen != before_gen || known.len() != before || before < 512 {
+            return false;
+        }
+        let Location::Path(path) = self.location() else {
+            return false;
+        };
+        // Use the sidebar's already known drives, not a blocking filesystem probe on the UI.
+        let Some(letter) = rf_win::diskusage::drive_letter(path) else {
+            return false;
+        };
+        if !self.places.read(cx).drives.iter().any(|d| d.letter == letter && d.kind == rf_win::drives::DriveKind::Fixed) {
+            return false;
+        }
+        let Some(sorted) = open_name_order::extend_name_order(&self.entries, known, self.sort) else {
+            return false;
+        };
+        let view = view_from_sorted(&self.entries, Arc::new(sorted), &self.filter, self.sort, self.sort_then, self.group, None);
+        self.install_view(view);
+        true
     }
 
     fn apply_reselect(&mut self, cx: &mut Context<Self>) {
