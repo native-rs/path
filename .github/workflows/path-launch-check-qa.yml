@@ -1,0 +1,74 @@
+name: Check Path launch control (isolated; screenshots only)
+on:
+  push:
+    branches: [qa/path-v3-launch-check]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  setup:
+    if: github.repository == 'native-rs/path' && github.ref == 'refs/heads/qa/path-v3-launch-check' && !github.event.deleted
+    runs-on: windows-2025
+    timeout-minutes: 12
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: native-rs/sdk
+          ref: 52ce4ffde90170a72133e15d8b8c9ea291d740c9
+          path: sdk
+          persist-credentials: false
+      - name: Fetch and verify previous Windows QA package (immutable artifact)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api repos/native-rs/path/actions/artifacts/16972061261/zip > prior.zip
+          if ($LASTEXITCODE -or (Get-FileHash prior.zip).Hash -ne 'efeb640829d7f4f8c352061e45afdb43538fab4e5c1e39a289bb31f7981dd89f') { throw 'Unexpected previous Path QA artifact' }
+          Expand-Archive prior.zip prior
+      - name: Repack unchanged Path 0.3.73 with the actual updated SDK executable
+        working-directory: sdk
+        run: |
+          $file = 'Path-Rebuilt-Preview-Setup-0.3.73.exe'
+          $prior = (Get-ChildItem ../prior -Recurse -Filter $file).FullName
+          if (!$prior -or (Get-Content "$prior.sha256" -Raw).Trim() -ne "$((Get-FileHash $prior).Hash)  $file") { throw 'Wrong Path 0.3.73' }
+          @'
+          use std::{env,fs,path::Path};
+          fn main() {
+              let mut input = native_setup::Package::open(Path::new(&env::args().nth(1).unwrap())).unwrap().unwrap();
+              assert_eq!(input.manifest.id, "native.path");
+              assert_eq!(input.manifest.version,"0.3.73");
+              input.extract(Path::new("payload"), |_| {}).unwrap();
+              fs::write("recipe.json",serde_json::to_vec(&input.manifest).unwrap()).unwrap();
+          }
+          '@ | Set-Content crates/native-setup/examples/disposable_extract.rs -Encoding utf8NoBOM
+          rustup toolchain install 1.100.1 --profile minimal --component clippy,rustfmt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo +1.100.1 build -p native-setup --locked --example disposable_extract --bin native-setup
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./target/debug/examples/disposable_extract.exe $prior
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./target/debug/native-setup.exe pack --manifest recipe.json --payload payload --out $file --level 1 | Out-Host
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "$((Get-FileHash $file).Hash.ToLowerInvariant())  $file" | Set-Content "$file.sha256" -Encoding ascii
+      - name: Exercise actual update, focus, Space, label, launch and silent modes
+        run: |
+          ./tools/check-path-installer-v3.ps1 -Setup sdk/Path-Rebuilt-Preview-Setup-0.3.73.exe -Version 0.3.73 -Screenshots "$env:RUNNER_TEMP/checkbox"
+      - name: Keep only windows and test evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: path-launch-control
+          path: ${{ runner.temp }}/checkbox/*.png
+          retention-days: 7
+          if-no-files-found: warn
+      - name: Verify Win32 build and lints
+        working-directory: sdk
+        run: |
+          cargo +1.100.1 clippy -p native-setup --locked -- -D warnings
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo +1.100.1 test -p native-setup --locked

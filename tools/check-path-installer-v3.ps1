@@ -6,7 +6,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 if (!$IsWindows -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
-    $env:GITHUB_REPOSITORY -cne 'native-rs/path' -or $env:GITHUB_REF_NAME -cne 'qa/path-v3-exact-handoff') {
+    $env:GITHUB_REPOSITORY -cne 'native-rs/path' -or $env:GITHUB_REF_NAME -cne 'qa/path-v3-launch-check') {
     throw 'This pilot may only run on the disposable native-rs/path Windows pilot branch.'
 }
 $Setup = (Resolve-Path -LiteralPath $Setup).Path
@@ -30,13 +30,19 @@ function Assert-NativeFooter([string] $File) {
 }
 Assert-NativeFooter $Setup
 
-Add-Type -AssemblyName System.Drawing, System.Windows.Forms
+Add-Type -AssemblyName System.Drawing, System.Windows.Forms, UIAutomationTypes, UIAutomationClient
 Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.ComTypes;
 
 public static class PathV3Test {
+    [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr hwnd, uint msg, IntPtr wp, IntPtr lp);
+    [DllImport("user32.dll")] public static extern bool EnableWindow(IntPtr hwnd, bool enabled);
+    public static void KeyPress(IntPtr parent, int id, int key) {
+        IntPtr h=GetDlgItem(parent,id);
+        if(h==IntPtr.Zero || !PostMessageW(h,0x100,(IntPtr)key,(IntPtr)1) || !PostMessageW(h,0x101,(IntPtr)key,(IntPtr)0xC0000001L)) throw new Exception("Could not post key");
+    }
     [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left, Top, Right, Bottom; }
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
@@ -232,7 +238,7 @@ function Assert-WindowText([IntPtr] $Hwnd, [int] $Control, [string] $Expected) {
     if ($actual -cne $Expected) { throw "Installer control $Control displayed '$actual', expected '$Expected'." }
 }
 function Invoke-UpgradeUI([bool] $Cancel, [string] $Directory, [string] $Kind) {
-    if ($Kind -ceq 'PathCache') {
+    if ($Kind -like 'PathCache*') {
         # Same filename, location and arguments as preview_update::launch(). Local verified
         # fixture only: never replace the production feed or run the updater on a live account.
         $cache = Join-Path $Directory 'data/rebuilt-update'
@@ -265,6 +271,45 @@ function Invoke-UpgradeUI([bool] $Cancel, [string] $Directory, [string] $Kind) {
         if ([PathV3Test]::Message($hwnd, 101, 0x00F0, 0, 0).ToInt32() -ne 0) {
             throw 'Open after update is not unchecked.'
         }
+        Assert-WindowText $hwnd 101 'Открыть после обновления'
+        $check = [PathV3Test]::GetDlgItem($hwnd,101)
+        $uia = [System.Windows.Automation.AutomationElement]::FromHandle($check)
+        if ($uia.Current.ControlType -ne [System.Windows.Automation.ControlType]::CheckBox -or
+            $uia.Current.Name -cne 'Открыть после обновления') { throw 'Incorrect accessible checkbox name or role' }
+        $toggle = $uia.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
+        if ($toggle.Current.ToggleState -ne 'Off') { throw 'Unexpected UIA initial state' }
+        if ($Cancel) {
+            # Tab from the primary action, then Space on the HWND with actual keyboard focus.
+            [PathV3Test]::KeyPress($hwnd,1,9)
+            Wait-Until { [PathV3Test]::Message($hwnd,101,0xF2,0,0).ToInt32() -band 8 } 'Tab did not give launch keyboard focus'
+            [PathV3Test]::KeyPress($hwnd,101,32)
+            Wait-Until { $toggle.Current.ToggleState -eq 'On' } 'Space did not set launch'
+            Capture $hwnd "$Kind-keyboard" @(101)
+            # Label, not the glyph: one actual down/up pair with Win32 client coordinates.
+            $null = [PathV3Test]::Message($hwnd,101,0x201,1,(17*65536 + 73))
+            $null = [PathV3Test]::Message($hwnd,101,0x202,0,(17*65536 + 73))
+            if ($toggle.Current.ToggleState -ne 'Off') { throw 'Label did not clear launch' }
+            $toggle.Toggle()
+            Wait-Until { $toggle.Current.ToggleState -eq 'On' } 'UI Automation Toggle failed'
+            [PathV3Test]::KeyPress($hwnd,101,9)
+            Wait-Until { [PathV3Test]::Message($hwnd,2,0xF2,0,0).ToInt32() -band 8 } 'Cannot Tab past checkbox'
+            Capture $hwnd "$Kind-checked" @(101)
+            [void][PathV3Test]::EnableWindow($check,$false)
+            Capture $hwnd "$Kind-disabled" @(101)
+            [void][PathV3Test]::EnableWindow($check,$true)
+            Write-Host "$Kind UI Automation CheckBox, accessible name, defaults, Tab/Space, label click, UIA.Toggle passed."
+        }
+        if (!$Cancel -and $Kind -ceq 'PathCacheLaunch') {
+            $null = [PathV3Test]::Message($hwnd,101,0xF5,0,0)
+            if ($toggle.Current.ToggleState -ne 'On') { throw 'Launch not checked' }
+            $null = [PathV3Test]::Message($hwnd,1,0xF5,0,0)
+            if (!$p.WaitForExit(60000) -or $p.ExitCode) { throw 'Checkbox did not finish setup automatically' }
+            $target = Join-Path $Directory 'current\Path.exe'
+            Wait-Until { Get-Process -Name 'Path' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $target -and $_.MainWindowHandle -ne [IntPtr]::Zero } } 'Installed Path did not open'
+            Write-Host 'Opt-in opened the updated Path from the correct existing location'
+            Get-Process -Name 'Path' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $target } | Stop-Process
+            return
+        }
         if (!$Cancel) {
             $null = [PathV3Test]::Message($hwnd, 1, 0x00F5, 0, 0)
             Wait-Until {
@@ -296,7 +341,11 @@ Assert-Install $clean $Version
 Remove-Installation $clean '/S'
 Write-Host 'Fresh V3 and alias removal: same installed ID, no routing side effects.'
 
-foreach ($kind in 'Interactive', 'PathCache', 'Hub') {
+foreach ($kind in 'PathCache', 'Interactive', 'Hub', 'PathCacheLaunch') {
+    # The disposable runner only. Distinguish the two theme captures.
+    $personalize = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
+    if (!(Test-Path $personalize)) { New-Item -Path $personalize -Force | Out-Null }
+    New-ItemProperty $personalize -Name AppsUseLightTheme -PropertyType DWord -Value ([int]($kind -ne 'Interactive')) -Force | Out-Null
     $dir = Join-Path $work.FullName "$kind legacy Path"
     $dirArg = '"/DIR=' + $dir + '"'
     $profile = Join-Path $dir 'data\settings.toml'
@@ -314,6 +363,12 @@ foreach ($kind in 'Interactive', 'PathCache', 'Hub') {
         Invoke-Setup $Setup $hubQuiet
     }
     Assert-Install $dir $Version
+    if ($kind -eq 'PathCacheLaunch') {
+        # Running Path is allowed to save the profile. For every other case check exact original bytes.
+        $profileHash = (Get-FileHash -LiteralPath $profile).Hash
+    } elseif (Get-Process -Name 'Path' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq (Join-Path $dir 'current\Path.exe') }) {
+        throw 'Unchecked update unexpectedly launched Path'
+    }
     if ((Get-FileHash -LiteralPath $profile).Hash -ne $profileHash) { throw 'Upgrade altered the old profile.' }
     if ($kind -eq 'Interactive') {
         python "$PSScriptRoot/check-launch-paths.py" (Join-Path $dir 'current\Path.exe')
