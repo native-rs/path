@@ -65,6 +65,7 @@ pub struct LookWindow {
     pub(crate) hwnd: isize,
     /// Her yüklemede artar: içerik geçiş animasyonu yeniden başlar.
     load_gen: u64,
+    initial_frame_ready: bool,
     /// Otomatik yeniden yükleme: dosyanın klasörü izlenir.
     _watch: Option<rf_win::watch::DirWatch>,
     _watch_task: Option<Task<()>>,
@@ -241,6 +242,7 @@ impl LookWindow {
             drag_from: None,
             hwnd,
             load_gen: 0,
+            initial_frame_ready: false,
             _watch: None,
             _watch_task: None,
             focus,
@@ -255,6 +257,9 @@ impl LookWindow {
         let b = window.bounds();
         v.programmatic = (f32::from(b.size.width), f32::from(b.size.height));
         v.apply(prepared, false, window, cx);
+        if super::app::first_paint_enabled() {
+            v.initial_frame_ready = v.viewer.try_first_frame(cx);
+        }
         v
     }
 
@@ -672,7 +677,10 @@ impl Render for LookWindow {
         let show_bar = !overlay || self.chrome_shown || self.more_open;
         let content = self.render_content(window, cx);
         // geçiş: yeni içerik kısa bir solmayla gelir
-        let content = if cx.global::<LookSettings>().look_transition {
+        // The window did not previously display a file. If full pixels are already
+        // available, put them in the first paint. Keep transitions between files.
+        let first_ready = self.initial_frame_ready && self.load_gen == 1;
+        let content = if !first_ready && cx.global::<LookSettings>().look_transition {
             div()
                 .size_full()
                 .child(content)

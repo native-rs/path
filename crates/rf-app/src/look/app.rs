@@ -113,6 +113,14 @@ fn handle(msg: Msg, cx: &mut App) {
     }
 }
 
+/// Only the initial synchronous Show/Toggle dispatch may enable the handoff.
+/// No preload, persistent worker or changes to follow, reload, compare or RAW.
+static FIRST_PAINT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn first_paint_enabled() -> bool {
+    FIRST_PAINT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// directlook.exe
 pub fn main() {
     super::trace::begin_startup();
@@ -200,7 +208,11 @@ pub fn main() {
         })
         .detach();
         super::trace::stage("dispatch");
+        let first_paint = matches!(&first, Msg::Toggle(_) | Msg::Show(_, _))
+            && std::env::var_os("PATH_LOOK_FIRST_PAINT").as_deref() == Some(std::ffi::OsStr::new("1"));
+        FIRST_PAINT.store(first_paint, std::sync::atomic::Ordering::Relaxed);
         handle(first.clone(), cx);
+        FIRST_PAINT.store(false, std::sync::atomic::Ordering::Relaxed);
         cx.spawn(async move |cx| {
             use futures::StreamExt;
             while let Some(m) = rx.next().await {

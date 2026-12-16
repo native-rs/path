@@ -124,6 +124,10 @@ pub trait Viewer: 'static {
     }
     fn take_loaded(&mut self, _loaded: Loaded) {}
     fn prepare(&mut self, f: &Probe, cx: &mut App) -> Prepared;
+    /// Window creation overlapped asynchronous preparation. Never block for it.
+    fn try_first_frame(&mut self, _cx: &mut App) -> bool {
+        false
+    }
     fn render(&mut self, window: &mut Window, cx: &mut App) -> AnyElement;
     fn more_menu(&self) -> Vec<MoreItem> {
         vec![]

@@ -77,6 +77,21 @@ impl Viewer for ImageViewer {
         });
         p
     }
+    fn try_first_frame(&mut self, cx: &mut App) -> bool {
+        self.view.as_ref().is_some_and(|view| {
+            view.update(cx, |v, cx| {
+                if !v.active.get() {
+                    return false;
+                }
+                let Some(result) = v.take_delivery() else { return false };
+                let usable = result.as_ref().is_ok_and(|d| !d.frames.is_empty());
+                crate::look::trace::stage("early_delivery");
+                crate::look::trace::stage("ui_deliver");
+                v.loaded(result, None, cx);
+                usable
+            })
+        })
+    }
     fn render(&mut self, _window: &mut Window, _cx: &mut App) -> AnyElement {
         self.view.as_ref().map_or_else(|| div().into_any_element(), |v| v.clone().into_any_element())
     }
@@ -198,6 +213,7 @@ pub struct ImageView {
     show_exif: bool,
     raw_detail: Option<Task<()>>,
     pending_actions: PendingActions,
+    delivery: Option<std::sync::mpsc::Receiver<anyhow::Result<Ready>>>,
     _tasks: Vec<Task<()>>,
 }
 
@@ -318,6 +334,7 @@ impl ImageView {
             show_exif: false,
             raw_detail: None,
             pending_actions: PendingActions::default(),
+            delivery: None,
             _tasks: Vec::new(),
         };
         // pencere kapanınca ya da başka dosyaya geçilince GPU dokuları bırakılır
@@ -357,6 +374,14 @@ impl ImageView {
         v
     }
 
+    /// Both consumers are on the UI thread, in the same ImageView. Only one
+    /// takes the result. An empty poll leaves the original completion armed.
+    fn take_delivery(&mut self) -> Option<anyhow::Result<Ready>> {
+        let result = self.delivery.as_ref()?.try_recv().ok()?;
+        self.delivery = None;
+        Some(result)
+    }
+
     fn load_with_thumbnail(&mut self, raw: bool, cx: &mut Context<Self>) {
         use rf_win::look::decode::{decode_full, decode_picture};
         use rf_win::thumbs::Kind;
@@ -384,6 +409,14 @@ impl ImageView {
         }));
         let path = self.path.clone();
         let decode = if raw { decode_picture } else { decode_full };
+        let delivery = if !raw && crate::look::app::first_paint_enabled() {
+            crate::look::trace::stage("handoff_enabled");
+            let (send, receive) = std::sync::mpsc::channel();
+            self.delivery = Some(receive);
+            Some(send)
+        } else {
+            None
+        };
         crate::look::trace::stage("decode_queue");
         let full = cx.background_spawn(async move {
             crate::look::trace::stage("decode_begin");
@@ -391,13 +424,21 @@ impl ImageView {
             crate::look::trace::stage("decode_end");
             let result = result.map(ready);
             crate::look::trace::stage("frame_ready");
-            result
+            if let Some(send) = delivery {
+                // A closed window drops the receiver: no retained pixels, no retry.
+                let _ = send.send(result);
+                None
+            } else {
+                Some(result)
+            }
         });
         self._tasks.push(cx.spawn(async move |this, cx| {
             let r = full.await;
             let _ = this.update(cx, |v, cx| {
-                crate::look::trace::stage("ui_deliver");
-                v.loaded(r, None, cx)
+                if let Some(result) = r.or_else(|| v.take_delivery()) {
+                    crate::look::trace::stage("ui_deliver");
+                    v.loaded(result, None, cx);
+                }
             });
         }));
     }
