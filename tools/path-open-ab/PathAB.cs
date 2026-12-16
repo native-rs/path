@@ -344,8 +344,11 @@ public static class PathAB {
     public static void PreviousTab(IntPtr hwnd) {
         Send(hwnd,new[]{Key(0x11,0,0),Key(0x10,0,0),Key(9,0,0),Key(9,0,2),Key(0x10,0,2),Key(0x11,0,2)});
     }
-    public static void Filter(IntPtr hwnd,string filter) {
+    public static void ToggleFilter(IntPtr hwnd) {
         Send(hwnd,new[]{Key(0x11,0,0),Key(0x10,0,0),Key(0x46,0,0),Key(0x46,0,2),Key(0x10,0,2),Key(0x11,0,2)});
+    }
+    public static void Filter(IntPtr hwnd,string filter) {
+        ToggleFilter(hwnd);
         System.Threading.Thread.Sleep(120);
         var list=new List<INPUT>();
         foreach(char c in filter) { list.Add(Key(0,c,4)); list.Add(Key(0,c,6)); }

@@ -1,0 +1,75 @@
+name: Replay Path Back and index proof using preserved binaries
+on:
+  push:
+    branches: [qa/path-open-index-replay-run]
+
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: path-opening-index-replay-one-run
+  cancel-in-progress: false
+
+jobs:
+  replay:
+    runs-on: windows-2025
+    timeout-minutes: 22
+    env:
+      PATH_AB_BINARY_SOURCE: d5f10bcce4f4a4b6b29fa4aa2d69d4401e63bd36
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: isolated-path-ab-test-binaries
+          run-id: 49844728822
+          github-token: ${{ github.token }}
+          path: qa-bins
+      - name: Verify the exact previously tested EXE bytes
+        id: receipt
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force artifacts | Out-Null
+          $path=@(Get-ChildItem -LiteralPath qa-bins -Recurse -File -Filter Path.exe)
+          $index=@(Get-ChildItem -LiteralPath qa-bins -Recurse -File -Filter index_name_build_ab.exe)
+          if ($path.Count -ne 1 -or $index.Count -ne 1) { throw 'not the exact known artifact member list' }
+          $seen=@([string](Get-FileHash -Algorithm SHA256 $path[0].FullName).Hash,[string](Get-FileHash -Algorithm SHA256 $index[0].FullName).Hash)
+          $want=@('a818662196dad876868fae38e9eabc7f276160c467c28a8a6e11fd1a5df3a62c','372a4cb2a16940a3d9a9669d96e72951b5b681ea380f8fe3332ea99b333eaa45')
+          if ($seen[0] -ne $want[0] -or $seen[1] -ne $want[1]) { throw 'Wrong Path or index proof binary checksum' }
+          "path=$($path[0].FullName)" >> $env:GITHUB_OUTPUT
+          "index=$($index[0].FullName)" >> $env:GITHUB_OUTPUT
+          [ordered]@{ controller=$env:GITHUB_SHA; binary_from=$env:PATH_AB_BINARY_SOURCE; original_run=49844728822; original_artifact=17021974711; path_exe_sha256=$want[0]; index_exe_sha256=$want[1] } | ConvertTo-Json | Set-Content artifacts/receipt.json -Encoding utf8
+      - name: Replay only missing and failed UI controls with real Path
+        shell: pwsh
+        env:
+          EXACT_PATH_BINARY: ${{ steps.receipt.outputs.path }}
+        run: |
+          $out=Join-Path (Get-Location) 'artifacts/opening-replay'
+          & powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File tools/path-open-ab/measure-path-opening.ps1 -PathBin $env:EXACT_PATH_BINARY -Out $out -ReplayOnly
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Independent first index proof, only on owned nonce NTFS VHD
+        if: always() && !cancelled() && steps.receipt.outcome == 'success'
+        continue-on-error: true
+        shell: pwsh
+        env:
+          EXACT_INDEX_BINARY: ${{ steps.receipt.outputs.index }}
+        run: |
+          $out=Join-Path (Get-Location) 'artifacts/index/result.json'
+          $ux=Join-Path (Get-Location) 'artifacts/opening-replay/opening.jsonl'
+          if ((Test-Path -LiteralPath $ux) -and (Select-String -Quiet -LiteralPath $ux -SimpleMatch '"kind":"cleanup_blocked"')) {
+            New-Item -ItemType Directory -Force (Split-Path -Parent $out) | Out-Null
+            '{"status":"blocked","error":"Owned UX fixture cleanup could not be verified; refusing a confounded or unsafe index run."}' | Set-Content -LiteralPath $out -Encoding utf8
+            exit 0
+          }
+          & pwsh -NoLogo -NoProfile -File ./tools/path-open-ab/measure-index-ab.ps1 -IndexExe $env:EXACT_INDEX_BINARY -Out $out
+          $code=$LASTEXITCODE
+          if ($code -eq 2) { Write-Warning 'No guarded owned NTFS VHD capability. Index not run.'; exit 0 }
+          elseif ($code -ne 0) { exit $code }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: isolated-path-back-index-replay-evidence
+          path: artifacts
+          if-no-files-found: warn
+          retention-days: 7
