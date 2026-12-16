@@ -654,6 +654,8 @@ fn view_from_sorted(entries: &[Entry], sorted: Arc<Vec<u32>>, filter: &Filter, s
 
 enum Msg {
     Batch(Vec<Entry>),
+    /// The complete buffer of a local F5; the old rows stay visible until Done.
+    WholeRefresh(Vec<Entry>),
     /// Final sorted view computed on the listing thread (keeps big sorts off the UI thread).
     View(View),
     /// Search hits: entries plus their parent folders.
@@ -2901,6 +2903,7 @@ impl FolderView {
             .spawn(move || {
                 let tx2 = tx.clone();
                 let mut all: Vec<Entry> = Vec::new();
+                let mut whole_refresh = false;
                 let r = match crate::archive_view::split(&path) {
                     // inside an archive: list its entries like a folder
                     // a protected archive asks for its password first (zip lists without one,
@@ -2919,16 +2922,30 @@ impl FolderView {
                                 None => format!("{e:#}"),
                             }),
                     },
-                    None => rf_win::list_dir(&path, 512, &|| cancel.load(Ordering::Relaxed), &mut |b| {
-                        all.extend(b.iter().cloned());
-                        let _ = tx2.unbounded_send(Msg::Batch(b));
-                    })
-                    .map_err(|e| e.to_string()),
+                    None => {
+                        // An explicit refresh keeps the old list until the new one is ready.
+                        // Build the view from the same buffer that will become the new list.
+                        whole_refresh = mode == LoadMode::Refresh && !rf_win::localized::is_network(&path);
+                        rf_win::list_dir(&path, 512, &|| cancel.load(Ordering::Relaxed), &mut |b| {
+                            if whole_refresh {
+                                all.extend(b);
+                            } else {
+                                all.extend(b.iter().cloned());
+                                let _ = tx2.unbounded_send(Msg::Batch(b));
+                            }
+                        })
+                        .map_err(|e| e.to_string())
+                    }
                 };
                 // (a sort by tag or path is made from ranks the view makes after the listing: a by-name view
                 // made here would be thrown away)
-                if r.is_ok() && !cancel.load(Ordering::Relaxed) && !spec.1.key.needs_ranks() {
-                    let _ = tx.unbounded_send(Msg::View(compute_view(&all, &spec.0, spec.1, spec.3, spec.2, None)));
+                let view = (r.is_ok() && !cancel.load(Ordering::Relaxed) && !spec.1.key.needs_ranks())
+                    .then(|| compute_view(&all, &spec.0, spec.1, spec.3, spec.2, None));
+                if whole_refresh {
+                    let _ = tx.unbounded_send(Msg::WholeRefresh(all));
+                }
+                if let Some(view) = view {
+                    let _ = tx.unbounded_send(Msg::View(view));
                 }
                 let _ = tx.unbounded_send(Msg::Done(r.map_err(|e| e.to_string())));
             })
@@ -2964,7 +2981,7 @@ impl FolderView {
         for m in msgs {
             match m {
                 Msg::View(v) => view = Some(v),
-                Msg::Batch(b) => {
+                Msg::Batch(b) | Msg::WholeRefresh(b) => {
                     self.entries.extend(b);
                     self.entries_gen += 1;
                 }
@@ -3193,6 +3210,11 @@ impl FolderView {
                 Msg::Batch(b) => {
                     if let Some(pending) = self.soft_pending.as_mut() {
                         pending.entries.extend(b);
+                    }
+                }
+                Msg::WholeRefresh(entries) => {
+                    if let Some(pending) = self.soft_pending.as_mut() {
+                        pending.entries = entries;
                     }
                 }
                 Msg::Hits(..) | Msg::Shell(..) | Msg::ShellKept(..) | Msg::ShellName(_) | Msg::ShellTrail(_) | Msg::Stage(_) => {}
