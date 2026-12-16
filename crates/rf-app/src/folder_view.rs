@@ -654,6 +654,8 @@ fn view_from_sorted(entries: &[Entry], sorted: Arc<Vec<u32>>, filter: &Filter, s
 
 enum Msg {
     Batch(Vec<Entry>),
+    /// The complete buffer of a local F5; the old rows stay visible until Done.
+    WholeRefresh(Vec<Entry>),
     /// Final sorted view computed on the listing thread (keeps big sorts off the UI thread).
     View(View),
     /// Search hits: entries plus their parent folders.
@@ -2901,6 +2903,10 @@ impl FolderView {
             .spawn(move || {
                 let tx2 = tx.clone();
                 let mut all: Vec<Entry> = Vec::new();
+                let mut single = false;
+                let measured = mode == LoadMode::Refresh && trace_live();
+                let worker_start = measured.then(Instant::now);
+                let mut batches = 0usize;
                 let r = match crate::archive_view::split(&path) {
                     // inside an archive: list its entries like a folder
                     // a protected archive asks for its password first (zip lists without one,
@@ -2919,16 +2925,45 @@ impl FolderView {
                                 None => format!("{e:#}"),
                             }),
                     },
-                    None => rf_win::list_dir(&path, 512, &|| cancel.load(Ordering::Relaxed), &mut |b| {
-                        all.extend(b.iter().cloned());
-                        let _ = tx2.unbounded_send(Msg::Batch(b));
-                    })
-                    .map_err(|e| e.to_string()),
+                    None => {
+                        single = mode == LoadMode::Refresh
+                            && std::env::var_os("PATH_QA_F5_ONE_BUFFER").as_deref() == Some(std::ffi::OsStr::new("1"))
+                            && !rf_win::localized::is_network(&path);
+                        rf_win::list_dir(&path, 512, &|| cancel.load(Ordering::Relaxed), &mut |b| {
+                            if measured { batches += 1; }
+                            if single {
+                                all.extend(b);
+                            } else {
+                                all.extend(b.iter().cloned());
+                                let _ = tx2.unbounded_send(Msg::Batch(b));
+                            }
+                        })
+                        .map_err(|e| e.to_string())
+                    }
                 };
                 // (a sort by tag or path is made from ranks the view makes after the listing: a by-name view
                 // made here would be thrown away)
-                if r.is_ok() && !cancel.load(Ordering::Relaxed) && !spec.1.key.needs_ranks() {
-                    let _ = tx.unbounded_send(Msg::View(compute_view(&all, &spec.0, spec.1, spec.3, spec.2, None)));
+                let enum_us = worker_start.map(|t| t.elapsed().as_micros());
+                let view = (r.is_ok() && !cancel.load(Ordering::Relaxed) && !spec.1.key.needs_ranks())
+                    .then(|| compute_view(&all, &spec.0, spec.1, spec.3, spec.2, None));
+                if let (Some(t), Some(enum_us)) = (worker_start, enum_us) {
+                    let worker_us = t.elapsed().as_micros();
+                    // Names, metadata and sorted file order must match across modes.
+                    use std::hash::{Hash, Hasher};
+                    let mut h = std::collections::hash_map::DefaultHasher::new();
+                    for entry in &all {
+                        (&entry.name, &entry.ext, entry.kind, entry.size, entry.modified_ms, entry.created_ms,
+                         entry.attrs, &entry.label, entry.link).hash(&mut h);
+                    }
+                    view.as_ref().map(|v| (&v.visible, &v.sorted)).hash(&mut h);
+                    log::info!("F5_QA_BUILT generation={} single={} rows={} batches={} enum_us={} worker_us={} size={} digest={:016x}",
+                        generation, single, all.len(), batches, enum_us, worker_us, std::mem::size_of::<Entry>(), h.finish());
+                }
+                if single {
+                    let _ = tx.unbounded_send(Msg::WholeRefresh(all));
+                }
+                if let Some(view) = view {
+                    let _ = tx.unbounded_send(Msg::View(view));
                 }
                 let _ = tx.unbounded_send(Msg::Done(r.map_err(|e| e.to_string())));
             })
@@ -2964,7 +2999,7 @@ impl FolderView {
         for m in msgs {
             match m {
                 Msg::View(v) => view = Some(v),
-                Msg::Batch(b) => {
+                Msg::Batch(b) | Msg::WholeRefresh(b) => {
                     self.entries.extend(b);
                     self.entries_gen += 1;
                 }
@@ -3195,6 +3230,11 @@ impl FolderView {
                         pending.entries.extend(b);
                     }
                 }
+                Msg::WholeRefresh(entries) => {
+                    if let Some(pending) = self.soft_pending.as_mut() {
+                        pending.entries = entries;
+                    }
+                }
                 Msg::Hits(..) | Msg::Shell(..) | Msg::ShellKept(..) | Msg::ShellName(_) | Msg::ShellTrail(_) | Msg::Stage(_) => {}
                 Msg::Done(Err(error)) if self.soft_pending.as_ref().is_some_and(|pending| pending.report_errors) => {
                     self.soft_pending = None;
@@ -3224,6 +3264,11 @@ impl FolderView {
             self.error = None;
         }
         self.swap_in(pending.entries, view, None, cx);
+        if pending.report_errors && trace_live() {
+            log::info!("F5_QA_APPLIED generation={} ready_us={} rows={} visible={} selection={}",
+                self.generation, self.soft_started.elapsed().as_micros(), self.entries.len(),
+                self.visible.len(), self.selected.len());
+        }
     }
 
     /// Changed entries read from the disk (the folder watcher): `found` is each changed name

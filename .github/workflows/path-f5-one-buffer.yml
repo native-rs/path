@@ -1,0 +1,59 @@
+name: Path 0.3.72 GUI folder refresh A/A and A/B (no release)
+
+on:
+  push:
+    branches: ['bench/path-072-f5-one-buffer-v1']
+permissions:
+  contents: read
+concurrency:
+  group: path-072-f5-one-buffer-v1
+  cancel-in-progress: false
+
+jobs:
+  compare:
+    if: github.repository == 'native-rs/path' && github.ref == 'refs/heads/bench/path-072-f5-one-buffer-v1' && github.event_name == 'push' && !github.event.deleted
+    runs-on: windows-2025
+    timeout-minutes: 75
+    env:
+      PIN: 06adeaf67eafd74067c10e2618a6c7a31d00fd47
+      CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Pin unchanged production parent and QA-only files
+        run: |
+          $parent = (git show -s --format=%P HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $parent -cne $env:PIN) { throw 'Unexpected parent' }
+          $paths = @('crates/rf-app/src/folder_view.rs','tools/path-f5/PathAB.cs','tools/path-f5/measure.ps1','.github/workflows/path-f5-one-buffer.yml')
+          $actual = @(git diff --name-only --no-renames $parent HEAD)
+          if ($LASTEXITCODE -ne 0 -or $null -ne (Compare-Object $actual $paths -CaseSensitive)) { throw 'Unexpected file set' }
+      - name: Compile Path once for both flags, no Setup
+        timeout-minutes: 54
+        run: |
+          rustup target add x86_64-pc-windows-msvc
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo build --locked --profile fast --target x86_64-pc-windows-msvc -p path-app --bin Path
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Navigate into 100000-file NTFS folder, real F5, matched controls and tab safety
+        timeout-minutes: 18
+        run: |
+          $exe = (Resolve-Path 'target/x86_64-pc-windows-msvc/fast/Path.exe').Path
+          $out = Join-Path $env:RUNNER_TEMP 'path-f5-evidence'
+          powershell.exe -STA -NoLogo -NoProfile -File tools/path-f5/measure.ps1 -PathBin $exe -Seed installer/preview-settings.toml -OutputDir $out
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          (Get-Content -Raw -LiteralPath "$out/result.json" | ConvertFrom-Json).rows | ForEach-Object {
+            "{0} {1} {2} {3} {4}" -f $_.arm,$_.case,$_.built.enum_us,$_.built.worker_us,$_.ready.ready_us
+          }
+      - name: Retain diagnostic results even if an acceptance check fails
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: path-072-gui-f5-evidence
+          retention-days: 7
+          if-no-files-found: warn
+          path: ${{ runner.temp }}/path-f5-evidence/*
