@@ -53,7 +53,9 @@ impl Viewer for ImageViewer {
     fn prepare(&mut self, f: &Probe, cx: &mut App) -> Prepared {
         let name = super::file_name(&f.path);
         let raw = rf_win::look::decode::is_raw(&f.ext);
+        crate::look::trace::stage("before_dimensions");
         let dims = if raw { None } else { rf_win::look::decode::dimensions(&f.path) };
+        crate::look::trace::stage("dimensions");
         let path = f.path.clone();
         self.cleanup();
         let active = Rc::new(Cell::new(true));
@@ -362,7 +364,13 @@ impl ImageView {
         // önce kabuk küçük resmi (çoğunlukla önbellekte, anında)
         let p = self.path.clone();
         let kind = if raw { Kind::ThumbnailOnly } else { Kind::Thumbnail };
-        let thumb = cx.background_spawn(async move { rf_win::thumbs::get_image(&p, 256, kind).ok() });
+        crate::look::trace::stage("thumb_queue");
+        let thumb = cx.background_spawn(async move {
+            crate::look::trace::stage("thumb_begin");
+            let result = rf_win::thumbs::get_image(&p, 256, kind).ok();
+            crate::look::trace::stage("thumb_end");
+            result
+        });
         self._tasks.push(cx.spawn(async move |this, cx| {
             if let Some(t) = thumb.await {
                 let _ = this.update(cx, |v, cx| {
@@ -376,10 +384,21 @@ impl ImageView {
         }));
         let path = self.path.clone();
         let decode = if raw { decode_picture } else { decode_full };
-        let full = cx.background_spawn(async move { decode(&path, MAX_SIDE).map(ready) });
+        crate::look::trace::stage("decode_queue");
+        let full = cx.background_spawn(async move {
+            crate::look::trace::stage("decode_begin");
+            let result = decode(&path, MAX_SIDE);
+            crate::look::trace::stage("decode_end");
+            let result = result.map(ready);
+            crate::look::trace::stage("frame_ready");
+            result
+        });
         self._tasks.push(cx.spawn(async move |this, cx| {
             let r = full.await;
-            let _ = this.update(cx, |v, cx| v.loaded(r, None, cx));
+            let _ = this.update(cx, |v, cx| {
+                crate::look::trace::stage("ui_deliver");
+                v.loaded(r, None, cx)
+            });
         }));
     }
 
@@ -623,6 +642,12 @@ impl Render for ImageView {
         }
         let (ox, oy) = self.offset;
         let image = self.frames.get(self.frame).cloned().or_else(|| self.thumb.clone());
+        // A render request is NOT presentation. Only an external pixel witness can prove that.
+        if self.frames.get(self.frame).is_some() {
+            crate::look::trace::stage("detail_render");
+        } else if self.thumb.is_some() {
+            crate::look::trace::stage("thumb_render");
+        }
         let label = self.label_until.filter(|t| Instant::now() < *t).and(layout).map(|(z, ..)| format!("{:.0}%", z * 100.0));
 
         let mut root = div()

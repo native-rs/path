@@ -102,6 +102,7 @@ impl LookManager {
     }
 
     pub fn show(path: PathBuf, opts: ShowOpts, cx: &mut App) {
+        trace::stage("show");
         trace::start();
         // kabuk API'leri `C:/a/b` biçimini ayrıştıramaz (özellikler, küçük resimler boş gelir)
         let path = PathBuf::from(path.to_string_lossy().replace('/', "\\"));
@@ -125,11 +126,13 @@ impl LookManager {
         let work = rect(rf_win::look::win::work_area_at_cursor());
         // a file in a slow place (a network drive) opens off the UI thread, in the window (two compared files always do)
         let slow = other.is_none() && rf_win::drives::slow_to_read(&path);
+        trace::stage("before_probe");
         let (viewer, prepared): (Box<dyn viewer::Viewer>, _) = match &other {
             Some(o) => viewers::compare::open(&path, o, cx),
             None if slow => (Box::new(window::Opening), window::Opening::prepared(&path)),
             None => window::prepare_viewer(&path, cx),
         };
+        trace::stage("prepared");
         let size = geometry::fit(prepared.preferred, work, prepared.fit_ratio);
         let r = geometry::first_rect(size, work);
         let topmost = opts.topmost || s.look_topmost;
@@ -151,7 +154,9 @@ impl LookManager {
             ..TitleBar::window_options()
         };
         let show_in_taskbar = s.look_show_in_taskbar;
+        trace::stage("open_begin");
         match cx.open_window(options, move |window, cx| {
+            trace::stage("window_callback");
             let hwnd = window::hwnd_of(window);
             rf_win::look::win::set_show_in_taskbar(hwnd, show_in_taskbar);
             if topmost {
@@ -164,6 +169,7 @@ impl LookManager {
             })
         }) {
             Ok(h) => {
+                trace::stage("open_return");
                 // opened without focus and not kept on top: in front of the window it was opened from all the same, without taking
                 // the keyboard from the list (issue 1197). After the first frame, when the window is on the screen.
                 if !s.look_focus_on_open && !topmost {

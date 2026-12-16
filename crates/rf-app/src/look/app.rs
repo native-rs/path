@@ -115,11 +115,14 @@ fn handle(msg: Msg, cx: &mut App) {
 
 /// directlook.exe
 pub fn main() {
+    super::trace::begin_startup();
     // (not in the installation folder: see `rf_win::ownfolder`)
     rf_win::ownfolder::leave();
     crate::install_panic_log();
     rf_win::shell::suppress_critical_error_dialogs();
+    super::trace::stage("pre_gdi");
     rf_win::thumbs::keep_gdiplus_alive();
+    super::trace::stage("gdi");
     // Into rustyfiles.log too, as the app's own lines (the file takes lines from several processes). WHY (issue 660): DirectLook has no
     // console, so its warnings went to a stderr nobody reads; "no audio-related lines in the log" while its sound failed to open.
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn"))
@@ -127,6 +130,7 @@ pub fn main() {
         .format_timestamp_millis()
         .init();
     crate::background::DIRECTLOOK_PROCESS.store(true, std::sync::atomic::Ordering::Relaxed);
+    super::trace::stage("logging");
 
     let raw: Vec<String> = std::env::args().skip(1).collect();
     let first = parse_args(&raw.iter().map(String::as_str).collect::<Vec<_>>());
@@ -134,6 +138,7 @@ pub fn main() {
         rf_win::single_instance::Role::Forwarded => return,
         rf_win::single_instance::Role::Primary(g) => g,
     };
+    super::trace::stage("primary");
     let (tx, mut rx) = futures::channel::mpsc::unbounded::<Msg>();
     let _ = AGAIN.set(tx.clone());
     {
@@ -146,19 +151,29 @@ pub fn main() {
     }
     // (DirectLook opens on the card: the fast start is for the file manager's own window only, see `fast_start::before_app`)
     crate::fast_start::before_app(false);
+    super::trace::stage("before_gpui");
     gpui_kit::application().with_assets(crate::path_assets::PathAssets).run(move |cx| {
+        super::trace::stage("gpui_run");
         rf_win::shell::mark_ui_thread();
         gpui_kit::init(cx);
+        super::trace::stage("gpui_init");
         // rustyfiles'ın ayarları: yalnız dil, tema, tarih biçimi için okunur, asla yazılmaz
         cx.set_global(crate::settings::Settings::load());
+        super::trace::stage("settings");
         if !rf_win::encoding::user_locale_is_turkish() {
             rf_core::textload::set_locale_hint(None);
         }
         crate::settings::apply_component_theme(cx);
+        super::trace::stage("theme");
         cx.set_global(LookSettings::load());
+        super::trace::stage("look_config");
         // önizleme penceresi kapanınca DirectLook çalışmayı sürdürür (arka planda bekler)
         cx.set_quit_mode(gpui_kit::QuitMode::Explicit);
         cx.on_window_closed(|cx, _| {
+            // The test closes the real preview only AFTER the independent screen capture.
+            if let Some(record) = super::trace::take_startup() {
+                log::warn!("PATH_LOOK_TIMINGS_V1 {record}");
+            }
             if !LookManager::is_visible(cx) {
                 let stays = cx.global::<LookSettings>().stays_alone();
                 std::thread::spawn(move || {
@@ -184,6 +199,7 @@ pub fn main() {
             super::system::sync(cx);
         })
         .detach();
+        super::trace::stage("dispatch");
         handle(first.clone(), cx);
         cx.spawn(async move |cx| {
             use futures::StreamExt;
