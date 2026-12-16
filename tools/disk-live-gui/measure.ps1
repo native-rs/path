@@ -29,7 +29,7 @@ Add-Type -TypeDefinition (Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot
 [PathAB]::DpiAware()
 $report=[ordered]@{
   host=(Get-CimInstance Win32_OperatingSystem).Caption; exe=(Get-FileHash $PathBin).Hash
-  source=$env:GITHUB_SHA; fs='NTFS'; synthetic_hold='five seconds in the own fixture after 512 real root files; no speed claim'
+  source=$env:RF_LIVE_WIN32_SOURCE; harness=$env:GITHUB_SHA; fs='NTFS'; synthetic_hold='five seconds in the own fixture after 512 real root files; no speed claim'
   rows=@(); cleanup=@(); error=$null
 }
 $reportPath=Join-Path $Out 'results.json'
@@ -112,7 +112,7 @@ animations = "off"
       'RUSTYFILES_MULTI_INSTANCE=1','RUSTYFILES_NO_DOCK=1','RUSTYFILES_MUTE=1','RUST_LOG=warn,rf_disk_usage_live=debug',"RF_LIVE_QA_ROOT=$fixture")
     if(!$isLive){$vars+=@('RF_LIVE_QA_CONTROL=1')}
     $job=$null; $h=[IntPtr]::Zero
-    $row=[ordered]@{mode=$mode; partial_visible=$false; ready_parent=$false; ready_source=$false}
+    $row=[ordered]@{mode=$mode; partial_visible=$false; ready_parent=$false}
     $report.rows+=,$row
     try {
       $job=[PathAB+PathJob]::Start($PathBin,$parent,$vars)
@@ -120,16 +120,20 @@ animations = "off"
       $null=[PathAB]::FitClient($h,$job.Id,900,650,2)
       if(![PathAB]::Focus($h)){throw 'owned Path not foreground'}
       $source=Wait-Proof { [PathAB]::VisibleRowExact($h,'drive-fixture','drive-fixture') } 'owned fixture folder row not accessible'
-      $row.ready_source=$true
       $row.dpi=[PathAB]::GetDpiForWindow($h)
       [PathAB]::RightClick($h,$source)
       $menu=Wait-Proof {
-        $r=[PathAB]::FindBox($h,$menuLabel)
-        if(!$r.IsEmpty){$r}
-      } 'exact Disk Usage menu action not accessible'
+        $front=[PathAB]::GetForegroundWindow()
+        if([PathAB]::Owner($front) -eq $job.Id){
+          $r=[PathAB]::FindBox($front,$menuLabel)
+          if(!$r.IsEmpty){@{ hwnd=$front; rect=$r }}
+        }
+      } 'exact Disk Usage menu item not visible in foreground HWND owned by Path'
+      $row.menu_same_hwnd=$menu.hwnd -eq $h
+      $row.menu_pid=[PathAB]::Owner($menu.hwnd)
       Capture-Rect (Client $h) (Join-Path $Out "$mode-menu.png")
       $clock=[System.Diagnostics.Stopwatch]::StartNew()
-      [PathAB]::Click($h,[PathAB]::Mid($menu))
+      [PathAB]::Click($menu.hwnd,[PathAB]::Mid($menu.rect))
       $null=Wait-Proof { Trace $cfg 'LIVE_QA_HOLD' } 'real action did not hit owned controlled NTFS scan'
       if($isLive){
         $shot=Join-Path $Out "$mode-before-done.png"
@@ -192,11 +196,19 @@ animations = "off"
       $row.ready_parent=$true
       Save
     }catch{
-      if($h -ne [IntPtr]::Zero){
-        if($row.ready_source -and [PathAB]::GetForegroundWindow() -eq $h){
-          try { Capture-Rect (Client $h) (Join-Path $Out "$mode-failure.png") } catch { }
+      if($h -ne [IntPtr]::Zero -and $null -ne $job){
+        $foreground=[PathAB]::GetForegroundWindow()
+        foreach($candidateH in ([PathAB]::Visible() | Where-Object {[PathAB]::Owner($_) -eq $job.Id})){
+          $id=$candidateH.ToInt64()
+          if($candidateH -eq $foreground){
+            try { Capture-Rect (Client $candidateH) (Join-Path $Out "$mode-failure-owned-$id.png") } catch { }
+            # Record the observed menu or window only, without blind fallback input.
+            if($candidateH -ne $h){
+              try { Capture-Rect (Client $h) (Join-Path $Out "$mode-failure-parent-with-popup.png") } catch { }
+            }
+          }
+          try { [PathAB]::Describe($candidateH)|Set-Content -LiteralPath (Join-Path $Out "$mode-failure-uia-$id.txt") -Encoding utf8 } catch { }
         }
-        try { [PathAB]::Describe($h)|Set-Content -LiteralPath (Join-Path $Out "$mode-failure-uia.txt") -Encoding utf8 } catch { }
       }
       throw
     }finally{
