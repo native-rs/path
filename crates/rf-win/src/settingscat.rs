@@ -360,11 +360,43 @@ pub fn load(cache_dir: &Path) -> Vec<Entry> {
 
 enum State {
     Idle,
-    Loading,
+    Loading(Option<std::task::Waker>),
     Ready(Arc<Vec<Entry>>),
 }
 
 static STATE: Mutex<State> = Mutex::new(State::Idle);
+
+/// Quick Search has one live window. Wait for its in-flight catalogue without polling the disk or
+/// starting a worker. A newer query replaces the previous waiter. Ready-before-subscribe also works.
+pub async fn wait_for_quick_search() -> bool {
+    std::future::poll_fn(|cx| poll_ready(&STATE, cx.waker())).await
+}
+
+fn poll_ready(state: &Mutex<State>, wake: &std::task::Waker) -> std::task::Poll<bool> {
+    use std::task::Poll;
+    let mut state = state.lock().unwrap_or_else(|p| p.into_inner());
+    match &mut *state {
+        State::Ready(_) => Poll::Ready(true),
+        State::Idle => Poll::Ready(false),
+        State::Loading(waiter) => {
+            if waiter.as_ref().is_none_or(|old| !old.will_wake(wake)) {
+                *waiter = Some(wake.clone());
+            }
+            Poll::Pending
+        }
+    }
+}
+
+fn publish_ready(state: &Mutex<State>, entries: Arc<Vec<Entry>>) {
+    let previous = {
+        let mut state = state.lock().unwrap_or_else(|p| p.into_inner());
+        std::mem::replace(&mut *state, State::Ready(entries))
+    };
+    // The consumer can observe Ready from its first wake, and no callback runs under the state lock.
+    if let State::Loading(Some(wake)) = previous {
+        wake.wake();
+    }
+}
 
 /// The catalogue, if it has been read; the first call starts the reading on a low-priority thread and answers `None`, and so does
 /// every call until it is done. Never waits.
@@ -372,17 +404,17 @@ pub fn get_or_start(cache_dir: &Path) -> Option<Arc<Vec<Entry>>> {
     let mut st = STATE.lock().unwrap_or_else(|p| p.into_inner());
     match &*st {
         State::Ready(v) => return Some(v.clone()),
-        State::Loading => return None,
+        State::Loading(_) => return None,
         State::Idle => {}
     }
-    *st = State::Loading;
+    *st = State::Loading(None);
     let dir = cache_dir.to_path_buf();
     let spawned = std::thread::Builder::new().name("rf-settings-catalogue".into()).spawn(move || {
         use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_LOWEST};
         // SAFETY: the calling thread's own pseudo handle.
         let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST) };
         let entries = Arc::new(load(&dir));
-        *STATE.lock().unwrap_or_else(|p| p.into_inner()) = State::Ready(entries);
+        publish_ready(&STATE, entries);
     });
     if spawned.is_err() {
         *st = State::Idle;
@@ -644,5 +676,57 @@ mod tests {
         println!("entries {} (classic {}), built in {built:?}, from the small file in {:?}, file {} KB", first.len(), first.iter().filter(|e| e.launch.is_classic()).count(), t.elapsed(), std::fs::metadata(dir.join("settings-catalogue.tsv")).map_or(0, |m| m.len() / 1024));
         assert_eq!(first, again);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+
+#[cfg(test)]
+mod readiness_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::task::{Poll, Wake, Waker};
+
+    struct WakeCount(AtomicUsize);
+    impl Wake for WakeCount {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    fn waiter() -> (Arc<WakeCount>, Waker) {
+        let count = Arc::new(WakeCount(AtomicUsize::new(0)));
+        let waker = Waker::from(count.clone());
+        (count, waker)
+    }
+
+    #[test]
+    fn completion_wakes_only_the_latest_window_query_once() {
+        let state = Mutex::new(State::Loading(None));
+        let (old, a) = waiter();
+        let (latest, b) = waiter();
+        assert_eq!(poll_ready(&state, &a), Poll::Pending);
+        assert_eq!(poll_ready(&state, &b), Poll::Pending);
+        assert_eq!(poll_ready(&state, &b), Poll::Pending);
+        publish_ready(&state, Arc::new(Vec::new()));
+        assert_eq!(old.0.load(Ordering::Relaxed), 0);
+        assert_eq!(latest.0.load(Ordering::Relaxed), 1);
+        assert_eq!(poll_ready(&state, &b), Poll::Ready(true));
+    }
+
+    #[test]
+    fn subscribe_after_publication_neither_misses_it_nor_adds_an_extra_wake() {
+        let state = Mutex::new(State::Loading(None));
+        let (count, wake) = waiter();
+        publish_ready(&state, Arc::new(Vec::new()));
+        assert_eq!(poll_ready(&state, &wake), Poll::Ready(true));
+        assert_eq!(count.0.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn unavailable_worker_does_not_wait_or_restart_the_catalogue() {
+        let state = Mutex::new(State::Idle);
+        let (count, wake) = waiter();
+        assert_eq!(poll_ready(&state, &wake), Poll::Ready(false));
+        assert_eq!(count.0.load(Ordering::Relaxed), 0);
     }
 }

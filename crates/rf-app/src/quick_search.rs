@@ -735,6 +735,26 @@ pub struct Found {
     pub index_building: bool,
     /// No file index (turned off in Settings): no files at all.
     pub index_off: bool,
+    waiting_for_settings: Option<SettingsRefresh>,
+}
+
+/// Keep only the already capped, unmerged results, so adding Settings cannot rescan apps/files
+/// or retain a second copy of the whole index. The calculation stays above all search results.
+struct SettingsRefresh {
+    candidates: Vec<Item>,
+    calculation: Option<String>,
+}
+
+impl SettingsRefresh {
+    fn resolve(mut self, query: &str) -> Option<Vec<Item>> {
+        let (_, lift) = lifts(query);
+        let settings = crate::settings_rows::find(&fold(query.trim()), &lift)?;
+        if settings.is_empty() {
+            return None;
+        }
+        self.candidates.extend(settings);
+        Some(merged_results(query, self.candidates, self.calculation))
+    }
 }
 
 pub(crate) fn web_url(engine: WebSearch, q: &str) -> String {
@@ -771,20 +791,35 @@ pub(crate) fn file_name(p: &Path) -> String {
 fn search(query: &str, engine: WebSearch, with_bookmarks: bool, index_on: bool, show_recent: bool) -> Found {
     if fold(query.trim()).is_empty() {
         // nothing typed: what was opened most lately, unless the setting says to show nothing (`quick_search_recent`)
-        return Found { items: if show_recent { recent() } else { Vec::new() }, index_building: false, index_off: false };
+        return Found {
+            items: if show_recent { recent() } else { Vec::new() },
+            index_building: false,
+            index_off: false,
+            waiting_for_settings: None,
+        };
     }
-    let local = search_local(query, engine, with_bookmarks);
+    let (mut local, settings_pending) = search_local_with_status(query, engine, with_bookmarks);
     let mut files = search_files(query, index_on);
     let answer = crate::calc::answer(query);
     // the "*" of a multiplication is not a wildcard: what the index matched with it is noise
     if answer.is_some() && query.contains('*') {
         files.items.clear();
     }
-    let mut items = merge(query, local, files.items);
+    local.extend(files.items);
+    let waiting_for_settings = settings_pending.then(|| SettingsRefresh {
+        candidates: local.clone(),
+        calculation: answer.clone(),
+    });
+    let items = merged_results(query, local, answer);
+    Found { items, index_building: files.index_building, index_off: files.index_off, waiting_for_settings }
+}
+
+fn merged_results(query: &str, candidates: Vec<Item>, answer: Option<String>) -> Vec<Item> {
+    let mut items = merge(query, candidates, Vec::new());
     if let Some(result) = answer {
         items.insert(0, Item { title: result.clone(), detail: t!("Panoya kopyala").to_string(), target: Target::Calc { result }, section: Section::Calc, score: 0 });
     }
-    Found { items, index_building: files.index_building, index_off: files.index_off }
+    items
 }
 
 /// Whether the app `id` is among the installed apps. An empty list (not read yet, or the read failed) keeps everything: nothing is
@@ -814,6 +849,10 @@ pub(crate) fn recent() -> Vec<Item> {
 /// The sources that need no file index and answer at once: installed apps, bookmarks (when asked for) and the web search, in that
 /// order. The dock's search shows these on every keystroke and the files when they arrive. `query` must not be blank.
 pub(crate) fn search_local(query: &str, engine: WebSearch, with_bookmarks: bool) -> Vec<Item> {
+    search_local_with_status(query, engine, with_bookmarks).0
+}
+
+fn search_local_with_status(query: &str, engine: WebSearch, with_bookmarks: bool) -> (Vec<Item>, bool) {
     let q = fold(query.trim());
     let (_, lift) = lifts(query);
     let mut items = Vec::new();
@@ -844,7 +883,9 @@ pub(crate) fn search_local(query: &str, engine: WebSearch, with_bookmarks: bool)
     a.sort_by_key(|i| std::cmp::Reverse(i.score));
     items.extend(a.into_iter().take(MAX_APPS));
     // Windows' settings and tools, from Windows' own catalogue (read in the background the first time: no rows until it is there)
-    items.extend(crate::settings_rows::find(&q, &lift));
+    let settings = crate::settings_rows::find(&q, &lift);
+    let settings_pending = settings.is_none();
+    items.extend(settings.into_iter().flatten());
     // bookmarks
     if with_bookmarks {
         let mut b: Vec<Item> = bookmarks()
@@ -867,7 +908,7 @@ pub(crate) fn search_local(query: &str, engine: WebSearch, with_bookmarks: bool)
         section: Section::Web,
         score: 0,
     });
-    items
+    (items, settings_pending)
 }
 
 /// What the file index found for a query.
@@ -1121,6 +1162,46 @@ struct DragPress {
     button: MouseButton,
 }
 
+/// A painted list is current only while both its query and its roster still match. Selection
+/// moves do not change the roster. A late Enter never turns into an action on a replacement row.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct ResultFrame {
+    query: u64,
+    roster: u64,
+}
+
+impl ResultFrame {
+    fn next(&mut self, query: u64) {
+        *self = Self { query, roster: self.roster.wrapping_add(1) };
+    }
+
+    fn matches(self, query: u64, painted: Self) -> bool {
+        self.query == query && self == painted
+    }
+}
+
+/// Match the actual semantic target (not its label or its position in a ranked list).
+fn position_of(items: &[Item], target: &Target) -> Option<usize> {
+    items.iter().position(|item| &item.target == target)
+}
+
+fn apply_settings_roster(items: &mut Vec<Item>, selected: &mut usize, ready: Vec<Item>) -> bool {
+    if *items == ready {
+        return false;
+    }
+    let Some(current) = items.get(*selected) else { return false };
+    let Some(next) = position_of(&ready, &current.target) else { return false };
+    *items = ready;
+    *selected = next;
+    true
+}
+
+struct ReadySettings {
+    frame: ResultFrame,
+    epoch: u64,
+    items: Vec<Item>,
+}
+
 pub struct QuickSearch {
     input: Entity<InputState>,
     images: Entity<ImageCache>,
@@ -1129,10 +1210,10 @@ pub struct QuickSearch {
     index_off: bool,
     selected: usize,
     generation: u64,
-    /// The search `items` came from: Enter pressed before the newest results arrive waits
-    /// for them (it would open the previous query's result).
-    items_generation: u64,
-    pending: Option<How>,
+    frame: ResultFrame,
+    published_query: String,
+    settings_refresh_epoch: u64,
+    ready_settings: Option<ReadySettings>,
     /// The window's tallest size (from its top to the screen's bottom): the list scrolls past it.
     max_h: f32,
     scroll: ScrollHandle,
@@ -1151,13 +1232,29 @@ pub struct QuickSearch {
 impl QuickSearch {
     fn new(images: Entity<ImageCache>, max_h: f32, glassy: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Uygulama, dosya ya da web'de ara")));
-        let mut subs = vec![cx.subscribe_in(&input, window, |this: &mut Self, _, ev: &InputEvent, _, cx| {
+        let mut subs = vec![cx.subscribe_in(&input, window, |this: &mut Self, _, ev: &InputEvent, window, cx| {
             if let InputEvent::Change = ev {
-                this.run_search(cx);
+                this.run_search(window, cx);
             }
         })];
+        subs.push(cx.observe_global::<Settings>(|this, cx| {
+            if !cx.global::<Settings>().quick_search {
+                this.settings_refresh_epoch = this.settings_refresh_epoch.wrapping_add(1);
+                this.ready_settings = None;
+            }
+        }));
+        let input_focus = input.read(cx).focus_handle(cx);
+        subs.push(cx.on_focus(&input_focus, window, |this, window, cx| {
+            if this.flush_ready_settings(window, cx) {
+                cx.notify();
+            }
+        }));
         subs.push(cx.observe_window_activation(window, |this, window, cx| {
-            if !window.is_window_active() {
+            if window.is_window_active() {
+                if this.flush_ready_settings(window, cx) {
+                    cx.notify();
+                }
+            } else {
                 if this.dragging || rf_win::dnd::our_drag_running() {
                     return;
                 }
@@ -1210,8 +1307,10 @@ impl QuickSearch {
             index_off: false,
             selected: 0,
             generation: 0,
-            items_generation: 0,
-            pending: None,
+            frame: ResultFrame::default(),
+            published_query: String::new(),
+            settings_refresh_epoch: 0,
+            ready_settings: None,
             max_h,
             scroll: ScrollHandle::new(),
             reveal: false,
@@ -1223,35 +1322,105 @@ impl QuickSearch {
             _search: None,
             _subs: subs,
         };
-        this.run_search(cx);
+        this.run_search(window, cx);
         this
     }
 
-    fn run_search(&mut self, cx: &mut Context<Self>) {
-        self.generation += 1;
+    fn run_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.generation = self.generation.wrapping_add(1);
+        self.ready_settings = None;
         let generation = self.generation;
         let query = self.input.read(cx).value().to_string();
+        let initial_query = query.clone();
         let s = cx.global::<Settings>();
         let (engine, with_bookmarks, index_on, show_recent) = (s.web_search, s.quick_search_bookmarks, s.name_index, s.quick_search_recent);
-        let work = cx.background_spawn(async move { search(&query, engine, with_bookmarks, index_on, show_recent) });
-        self._search = Some(cx.spawn(async move |this, cx| {
-            let found = work.await;
-            let _ = this.update(cx, |this, cx| {
+        let refresh_epoch = self.settings_refresh_epoch;
+        let can_wait = s.quick_search;
+        let work = cx.background_spawn(async move { search(&initial_query, engine, with_bookmarks, index_on, show_recent) });
+        self._search = Some(cx.spawn_in(window, async move |this, cx| {
+            let mut found = work.await;
+            let later = found.waiting_for_settings.take();
+            let painted = this.update_in(cx, |this, _, cx| {
                 if this.generation != generation {
-                    return;
+                    return None;
                 }
                 this.items = found.items;
                 this.index_building = found.index_building;
                 this.index_off = found.index_off;
-                this.items_generation = generation;
+                this.frame.next(generation);
+                this.published_query = query.clone();
                 this.selected = 0;
                 this.reveal = true;
                 cx.notify();
-                if let Some(how) = this.pending.take() {
-                    this.activate(how, cx);
+                Some(this.frame)
+            }).ok().flatten();
+            let (Some(later), Some(frame)) = (later, painted) else { return };
+            if !can_wait || !rf_win::settingscat::wait_for_quick_search().await {
+                return;
+            }
+            let still_current = this.update_in(cx, |this, window, cx| {
+                this.owns_settings_refresh(frame, refresh_epoch, window, cx)
+            }).unwrap_or(false);
+            if !still_current {
+                return;
+            }
+            let resolved = cx.background_executor().spawn(async move { later.resolve(&query) }).await;
+            let Some(items) = resolved else { return };
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.owns_settings_refresh(frame, refresh_epoch, window, cx) {
+                    this.ready_settings = Some(ReadySettings { frame, epoch: refresh_epoch, items });
+                    if this.flush_ready_settings(window, cx) {
+                        cx.notify();
+                    }
                 }
             });
         }));
+    }
+
+    fn owns_settings_refresh(&self, frame: ResultFrame, epoch: u64, window: &Window, cx: &App) -> bool {
+        self.frame.matches(self.generation, frame)
+            && self.input.read(cx).value().to_string() == self.published_query
+            && self.settings_refresh_epoch == epoch
+            && cx.global::<Settings>().quick_search
+            && cx.try_global::<Host>().is_some_and(|host| {
+                host.window.is_some_and(|w| w.window_id() == window.window_handle().window_id())
+            })
+    }
+
+    /// Closing or editing invalidates the delivery. Temporary focus loss, a menu or a drag only
+    /// defers it until focus/activation, pointer release or the next safe paint. There is no poll.
+    fn flush_ready_settings(&mut self, window: &Window, cx: &App) -> bool {
+        let Some(ready) = self.ready_settings.as_ref() else { return false };
+        if !self.owns_settings_refresh(ready.frame, ready.epoch, window, cx) {
+            self.ready_settings = None;
+            return false;
+        }
+        if !window.is_window_active()
+            || !self.input.read(cx).focus_handle(cx).is_focused(window)
+            || self.dragging
+            || self.drag_press.is_some()
+            || crate::fluent_menu::is_open_for(window.window_handle().window_id(), cx)
+        {
+            return false;
+        }
+        let ready = self.ready_settings.take().unwrap();
+        if !apply_settings_roster(&mut self.items, &mut self.selected, ready.items) {
+            return false;
+        }
+        self.frame.next(self.generation);
+        self.reveal = true;
+        true
+    }
+
+    fn after_pointer_release(&self, window: &Window, cx: &mut Context<Self>) {
+        if self.ready_settings.is_some() {
+            // Finish dispatching the pointer action against the old frame before changing the rows.
+            cx.defer_in(window, |this, window, cx| {
+                if this.flush_ready_settings(window, cx) {
+                    cx.notify();
+                }
+            });
+        }
     }
 
     /// Enter (`how` = Open), Ctrl+Enter (ShowInFolder), Shift+Enter (Preview).
@@ -1269,17 +1438,25 @@ impl QuickSearch {
             }
         }
         self.selected = self.selected.min(self.items.len().saturating_sub(1));
+        self.frame.next(self.frame.query);
         cx.notify();
     }
 
-    fn activate(&mut self, how: How, cx: &mut Context<Self>) {
-        if self.items_generation != self.generation {
-            self.pending = Some(how);
+    fn activate(&mut self, painted: ResultFrame, clicked: Option<&Target>, how: How, cx: &mut Context<Self>) {
+        let query = self.input.read(cx).value().to_string();
+        if !self.frame.matches(self.generation, painted) || query != self.published_query {
             return;
         }
-        let Some(item) = self.items.get(self.selected).cloned() else { return };
-        let query = self.input.read(cx).value().to_string();
-        Self::activate_item(&item, how, &query, &self.images, cx);
+        let ix = match clicked {
+            Some(id) => {
+                let Some(ix) = position_of(&self.items, id) else { return };
+                ix
+            }
+            None => self.selected,
+        };
+        let Some(item) = self.items.get(ix) else { return };
+        self.selected = ix;
+        Self::activate_item(item, how, &query, &self.images, cx);
     }
 
     fn activate_item(item: &Item, how: How, query: &str, images: &Entity<ImageCache>, cx: &mut App) {
@@ -1373,10 +1550,11 @@ impl QuickSearch {
         self.drag_press = None;
     }
 
-    fn drag_up(&mut self, ev: &MouseUpEvent) {
+    fn drag_up(&mut self, ev: &MouseUpEvent, window: &Window, cx: &mut Context<Self>) {
         if self.drag_press.as_ref().is_some_and(|p| p.button == ev.button) {
             self.drag_press = None;
         }
+        self.after_pointer_release(window, cx);
     }
 
     fn drag_move(&mut self, ev: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1386,6 +1564,7 @@ impl QuickSearch {
         let Some(press) = self.drag_press.as_ref() else { return };
         if ev.pressed_button != Some(press.button) {
             self.drag_press = None;
+            self.after_pointer_release(window, cx);
             return;
         }
         if !moved_past_drag_threshold(press.origin, ev.position) {
@@ -1558,8 +1737,12 @@ fn img_el(i: Arc<RenderImage>) -> impl IntoElement {
 
 impl Render for QuickSearch {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // A menu restores focus and requests a paint when it closes; apply any held roster here
+        // as part of that paint rather than causing another one.
+        self.flush_ready_settings(window, cx);
         let p = Palette::for_window(window);
         let n = self.items.len();
+        let painted = self.frame;
         let mut list = v_flex().px_2().pb_2();
         let mut last: Option<Section> = None;
         let items = self.items.clone();
@@ -1587,7 +1770,11 @@ impl Render for QuickSearch {
                                     .cursor_pointer()
                                     .hover(|s| s.bg(p.hover).text_color(p.text))
                                     .child(t!("Temizle"))
-                                    .on_click(cx.listener(|this, _, _, cx| this.forget_recent(None, cx))),
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if this.frame.matches(this.generation, painted) {
+                                            this.forget_recent(None, cx);
+                                        }
+                                    })),
                             ),
                     );
                     child += 1;
@@ -1615,6 +1802,7 @@ impl Render for QuickSearch {
             };
             let icon = self.icon(item, &p, cx);
             let recent = item.section == Section::Recent;
+            let clicked = item.target.clone();
             list = list.child(
                 h_flex()
                     .id(("qs", ix))
@@ -1651,7 +1839,9 @@ impl Render for QuickSearch {
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
-                                    this.forget_recent(Some(ix), cx);
+                                    if this.frame.matches(this.generation, painted) {
+                                        this.forget_recent(Some(ix), cx);
+                                    }
                                 })),
                         )
                     })
@@ -1662,7 +1852,7 @@ impl Render for QuickSearch {
                         d.on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, ev: &MouseDownEvent, _, _| {
-                                if !this.dragging {
+                                if !this.dragging && this.frame.matches(this.generation, painted) {
                                     this.drag_press = Some(DragPress { path: path.clone(), item: item_l.clone(), origin: ev.position, button: MouseButton::Left });
                                 }
                             }),
@@ -1670,7 +1860,7 @@ impl Render for QuickSearch {
                         .on_mouse_down(
                             MouseButton::Right,
                             cx.listener(move |this, ev: &MouseDownEvent, _, _| {
-                                if !this.dragging {
+                                if !this.dragging && this.frame.matches(this.generation, painted) {
                                     this.drag_press = Some(DragPress { path: path_r.clone(), item: item_r.clone(), origin: ev.position, button: MouseButton::Right });
                                 }
                             }),
@@ -1679,7 +1869,7 @@ impl Render for QuickSearch {
                     .when(matches!(item.target, Target::Path { .. }), |d| {
                         let target = item.clone();
                         d.on_mouse_up(MouseButton::Right, cx.listener(move |this, ev: &MouseUpEvent, window, cx| {
-                            if !this.dragging && !this.suppress_click {
+                            if !this.dragging && !this.suppress_click && this.frame.matches(this.generation, painted) {
                                 this.selected = ix;
                                 this.file_menu(&target, ev.position, window, cx);
                                 cx.notify();
@@ -1691,9 +1881,8 @@ impl Render for QuickSearch {
                         if this.dragging || std::mem::take(&mut this.suppress_click) {
                             return;
                         }
-                        this.selected = ix;
                         let m = ev.modifiers();
-                        this.activate(if m.control { How::ShowInFolder } else if m.shift { How::Preview } else { How::Open }, cx);
+                        this.activate(painted, Some(&clicked), if m.control { How::ShowInFolder } else if m.shift { How::Preview } else { How::Open }, cx);
                     })),
             );
         }
@@ -1723,26 +1912,27 @@ impl Render for QuickSearch {
                 }
                 let m = &ev.keystroke.modifiers;
                 match ev.keystroke.key.as_str() {
-                    "down" if n > 0 => {
+                    "down" if n > 0 && this.frame.matches(this.generation, painted) => {
                         this.selected = (this.selected + 1) % n;
                         this.reveal = true;
                         cx.stop_propagation();
                         cx.notify();
                     }
-                    "up" if n > 0 => {
+                    "up" if n > 0 && this.frame.matches(this.generation, painted) => {
                         this.selected = (this.selected + n - 1) % n;
                         this.reveal = true;
                         cx.stop_propagation();
                         cx.notify();
                     }
-                    "delete" if m.shift && this.items.get(this.selected).is_some_and(|i| i.section == Section::Recent) => {
+                    "delete" if m.shift && this.frame.matches(this.generation, painted)
+                        && this.items.get(this.selected).is_some_and(|i| i.section == Section::Recent) => {
                         cx.stop_propagation();
                         let ix = this.selected;
                         this.forget_recent(Some(ix), cx);
                     }
                     "enter" => {
                         cx.stop_propagation();
-                        this.activate(if m.alt { How::Properties } else if m.control { How::ShowInFolder } else if m.shift { How::Preview } else { How::Open }, cx);
+                        this.activate(painted, None, if m.alt { How::Properties } else if m.control { How::ShowInFolder } else if m.shift { How::Preview } else { How::Open }, cx);
                     }
                     "escape" => {
                         cx.stop_propagation();
@@ -1813,9 +2003,9 @@ impl Render for QuickSearch {
                                 }
                             });
                             let v = me.clone();
-                            window.on_mouse_event(move |ev: &MouseUpEvent, phase, _, cx| {
+                            window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| {
                                 if phase == DispatchPhase::Capture {
-                                    let _ = v.update(cx, |this, _| this.drag_up(ev));
+                                    let _ = v.update(cx, |this, cx| this.drag_up(ev, window, cx));
                                 }
                             });
                         },
@@ -2093,5 +2283,86 @@ mod installed_tests {
         assert!(!still_installed(r"{6D809377-6AF0-444B-8957-A3773F02200E}\Image-Line\FL Studio 2025\FL64.exe", &list));
         assert!(still_installed(r"{6d809377-6af0-444b-8957-a3773f02200e}\Image-Line\FL Studio 2026\FL64.exe", &list), "letters' case does not matter");
         assert!(still_installed("anything", &[]), "no list yet: nothing is taken away");
+    }
+}
+
+
+#[cfg(test)]
+mod settings_refresh_tests {
+    use super::{BEST_MIN, HashMap, Item, ResultFrame, Section, Target, apply_settings_roster, merge_with, position_of};
+
+    fn row(section: Section, target: Target, title: &str) -> Item {
+        Item { target, title: title.into(), detail: String::new(), section, score: 0 }
+    }
+
+    fn app(title: &str) -> Item {
+        row(Section::Apps, Target::App { id: "owned.app".into(), name: title.into() }, title)
+    }
+
+    fn web() -> Item {
+        row(Section::Web, Target::Web { query: "mouse".into() }, "Mouse")
+    }
+
+    fn mouse() -> Item {
+        row(Section::Settings, Target::Setting { launch: "page:SettingsPageMouse".into(), name: "Mouse".into() }, "Mouse")
+    }
+
+    #[test]
+    fn existing_web_choice_is_not_switched_to_the_new_settings_row_with_the_same_label() {
+        let mut current = vec![web()];
+        let mut ix = 0;
+        let ready = vec![mouse(), web()];
+        assert!(apply_settings_roster(&mut current, &mut ix, ready.clone()));
+        assert_eq!(ix, 1);
+        assert_eq!(current[ix].target, web().target);
+        assert!(!apply_settings_roster(&mut current, &mut ix, ready));
+    }
+
+    #[test]
+    fn whichever_row_was_selected_while_async_results_were_pending_stays_selected() {
+        let mut current = vec![app("Paint"), web()];
+        let ready = vec![mouse(), app("Paint"), web()];
+        let mut ix = 1; // Down was pressed while the catalogue was still building
+        assert!(apply_settings_roster(&mut current, &mut ix, ready));
+        assert_eq!(ix, 2);
+        assert_eq!(current[ix].target, web().target);
+    }
+
+    #[test]
+    fn late_settings_may_become_best_without_moving_the_selected_app_to_that_target() {
+        let app = app("Paint");
+        let mouse = mouse();
+        let weights = HashMap::from([(app.target.key(), BEST_MIN + 1.0), (mouse.target.key(), BEST_MIN + 2.0)]);
+        let mut initial = merge_with(&weights, vec![app.clone(), web()], Vec::new());
+        assert_eq!(initial[0].section, Section::Best);
+        let final_rows = merge_with(&weights, vec![app.clone(), web(), mouse.clone()], Vec::new());
+        assert_eq!(final_rows[0].target, mouse.target);
+        assert_eq!(final_rows[1].section, Section::Apps);
+        let mut ix = 0;
+        assert!(apply_settings_roster(&mut initial, &mut ix, final_rows));
+        assert_eq!(ix, 1);
+        assert_eq!(initial[ix].target, app.target);
+    }
+
+    #[test]
+    fn disappearing_selection_does_not_turn_into_an_unrelated_activation() {
+        let mut current = vec![app("Paint")];
+        let mut ix = 0;
+        assert!(!apply_settings_roster(&mut current, &mut ix, vec![mouse()]));
+        assert_eq!(current[ix].target, app("Paint").target);
+        assert!(position_of(&current, &mouse().target).is_none());
+    }
+
+    #[test]
+    fn earlier_enter_or_mouse_event_is_discarded_across_a_new_query_or_a_same_query_rerank() {
+        let mut current = ResultFrame::default();
+        current.next(1);
+        let painted = current;
+        assert!(!current.matches(2, painted)); // new query's partial list is still in-flight
+        current.next(1); // list changed after Settings finished, query did not
+        assert!(!current.matches(1, painted));
+        assert!(current.matches(1, current));
+        current.next(2);
+        assert!(!current.matches(2, painted));
     }
 }

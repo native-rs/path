@@ -131,12 +131,9 @@ fn where_of(e: &Entry) -> Where {
     }
 }
 
-/// The settings rows for the folded query `q` (not blank). `lift` is what the user's own use adds to a row.
-pub(crate) fn find(q: &str, lift: &dyn Fn(&Target) -> i32) -> Vec<Item> {
-    match folded() {
-        Some(all) => rows_of(&all, q, lift),
-        None => Vec::new(),
-    }
+/// The settings rows for the folded query `q` (not blank). None means the catalogue is not ready, not zero matches.
+pub(crate) fn find(q: &str, lift: &dyn Fn(&Target) -> i32) -> Option<Vec<Item>> {
+    folded().map(|all| rows_of(&all, q, lift))
 }
 
 /// Starts reading the catalogue (on a low-priority thread of its own; from the small file it takes milliseconds) so that the first
