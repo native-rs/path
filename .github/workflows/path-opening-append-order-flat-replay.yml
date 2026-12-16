@@ -1,0 +1,75 @@
+name: Path 100k scalar-evidence bounded replay of prior exact EXE (no Rust)
+on:
+  push:
+    branches: ['qa/path-opening-append-order-flat-replay']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: path-opening-append-order-flat-replay
+  cancel-in-progress: false
+jobs:
+  compare:
+    if: github.repository == 'native-rs/path' && github.ref == 'refs/heads/qa/path-opening-append-order-flat-replay' && github.event_name == 'push' && !github.event.deleted
+    runs-on: windows-2025
+    timeout-minutes: 8
+    env:
+      PARENT: f064d5938c849ceaf27b49f334094dd29b557ede
+      PIN: b18ab8619b7a85dd20129d645c2df9161c90fc91
+      EXE_SHA: 5322B5AF4EE2C7119260248F6DE212D8F8966859AAFFCFA0B4E384965F2B9164
+      ZIP_SHA: sha256:67837e82b6c4915c2359884c8f9311f155edc007c678da39bcbce1bfc9f50112
+      QA_EXE_SOURCE: b18ab8619b7a85dd20129d645c2df9161c90fc91
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Pin prior source and exact GitHub receipt
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if((git rev-parse HEAD^).Trim() -cne $env:PARENT){throw 'Wrong immutable preceding replay source'}
+          $want=@('tools/path-open-qa/measure.ps1','tools/path-open-qa/flat-reporter.ps1','.github/workflows/path-opening-append-order-flat-replay.yml')
+          $actual=@(git diff --name-only --no-renames $env:PARENT HEAD)
+          if($LASTEXITCODE -ne 0 -or $null -ne (Compare-Object $actual $want -CaseSensitive)){throw 'Only PowerShell/driver replay QA changes allowed'}
+          $headers=@{Authorization="Bearer $env:GH_TOKEN";Accept='application/vnd.github+json'}
+          $r=Invoke-RestMethod -Headers $headers -Uri 'https://api.github.com/repos/native-rs/path/actions/artifacts/17016622515'
+          if($r.id -ne 17016622515 -or $r.expired -or $r.digest -cne $env:ZIP_SHA -or $r.workflow_run.id -ne 49827939988 -or $r.workflow_run.head_sha -cne $env:PIN){
+            throw 'Unexpected artifact receipt'
+          }
+      - name: Download exact prior test executable, no compiler
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          github-token: ${{ github.token }}
+          repository: native-rs/path
+          run-id: 49827939988
+          artifact-ids: 17016622515
+          merge-multiple: true
+          path: ${{ runner.temp }}/path-opening-flat-replay-bin
+      - name: Replay owned Ctrl+L Enter and bounded optional UIA on 100k NTFS
+        timeout-minutes: 6
+        run: |
+          $bin=Join-Path $env:RUNNER_TEMP 'path-opening-flat-replay-bin'
+          $files=@(Get-ChildItem -LiteralPath $bin -Recurse -Filter Path.exe -File)
+          if($files.Count -ne 1 -or (Get-FileHash $files[0].FullName).Hash -cne $env:EXE_SHA){throw 'Wrong or missing replay binary'}
+          $out=Join-Path $env:RUNNER_TEMP 'path-opening-flat-replay-evidence'
+          $testDir=Join-Path $env:RUNNER_TEMP 'path-opening-replay-harness'
+          $null=New-Item -ItemType Directory -Force $testDir
+          $test=Join-Path $testDir 'measure-winps51.ps1'
+          $src=(Resolve-Path 'tools/path-open-qa/measure.ps1').Path
+          [IO.File]::WriteAllText($test,[IO.File]::ReadAllText($src),[Text.UTF8Encoding]::new($true))
+          Copy-Item 'tools/path-open-qa/PathAB.cs' $testDir
+          Copy-Item 'tools/path-open-qa/flat-reporter.ps1' $testDir
+          powershell.exe -STA -NoLogo -NoProfile -File $test -PathBin $files[0].FullName -Seed installer/preview-settings.toml -Out $out
+          if($LASTEXITCODE){exit $LASTEXITCODE}
+      - name: Retain all completed trials and exact staged failure data without releasing bins
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: path-opening-flat-replay-evidence
+          retention-days: 7
+          if-no-files-found: warn
+          path: ${{ runner.temp }}/path-opening-flat-replay-evidence/*

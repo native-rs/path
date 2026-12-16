@@ -22,15 +22,14 @@ $refs=@([System.Windows.Automation.AutomationElement].Assembly.Location,
 Add-Type -TypeDefinition (Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'PathAB.cs')) -ReferencedAssemblies $refs
 [PathAB]::DpiAware()
 [PathAB]::MakeFiles($target,100000)
-$report=[ordered]@{
+. (Join-Path $PSScriptRoot 'flat-reporter.ps1')
+$events=Open-QAWriter (Join-Path $Out 'opening-evidence.tsv')
+$report=[ordered]@{rows=@(); cleanup=@()}
+QA-Write $events 'meta' ([ordered]@{
   host=(Get-CimInstance Win32_OperatingSystem).Caption; exe=(Get-FileHash $PathBin).Hash
   source=$env:QA_EXE_SOURCE; replay=$env:GITHUB_SHA; fs='NTFS'; fixture_files=100000
-  scope='cold app process per trial, warm filesystem fixture cache, actual Ctrl+L/Enter navigation'
-  pace='6ms after each batch below 22000 entries; correctness/partial branch proof only'
-  rows=@(); cleanup=@(); error=$null
-}
-$reportPath=Join-Path $Out 'results.json'
-function Save { $report|ConvertTo-Json -Depth 10|Set-Content -LiteralPath $reportPath -Encoding utf8 }
+  warm_filesystem=$true; cold_process=$true; paced_proof_sleep_ms=6
+})
 function Wait-Proof([scriptblock]$Probe,[string]$Why,[int]$maxMs=9000){
   $watch=[System.Diagnostics.Stopwatch]::StartNew()
   while($watch.ElapsedMilliseconds -lt $maxMs){
@@ -42,7 +41,7 @@ function Wait-Proof([scriptblock]$Probe,[string]$Why,[int]$maxMs=9000){
 function Trace([string]$Cfg,[string]$Name){
   $p=Join-Path $Cfg 'Path.log'
   if(!(Test-Path -LiteralPath $p)){return}
-  Get-Content -LiteralPath $p -Tail 220 -ErrorAction SilentlyContinue|Where-Object {$_ -like "*$Name*"}
+  Get-Content -LiteralPath $p -Tail 220 -ErrorAction SilentlyContinue|Where-Object {$_ -like "*$Name*"}|ForEach-Object {$_.ToString()}
 }
 function Pairs([string]$Line){
   $m=@{}
@@ -53,7 +52,7 @@ function Pairs([string]$Line){
 function Mark($row,[string]$stage){
   $row.stage=$stage
   Write-Host ("phase "+$row.series+" "+$row.pair+" "+$row.arm+" "+$stage)
-  Save
+  QA-Write $events 'phase' ([ordered]@{series=$row.series;pair=$row.pair;arm=$row.arm;stage=$stage})
 }
 function Run-Trial([string]$lane,[int]$pair,[string]$arm,[bool]$pace,[bool]$grouped,[bool]$interaction){
   $candidate=$arm -ceq 'B'
@@ -150,8 +149,34 @@ animations = "off"
       $row.partial_apply_total_us=[long]$m.Sum
       $row.partial_apply_max_us=[long]$m.Maximum
     }
-    $row.deliveries=$deliveries
-    $row.render_trace=@(Trace $cfg 'live: first rows at')
+    QA-Write $events 'worker' ([ordered]@{
+      series=$lane;pair=$pair;arm=$arm;count=[long]$worker.rows;digest=$worker.digest
+      enum_us=[long]$worker.enum_us;sort_us=[long]$worker.sort_us
+    })
+    foreach($d in $deliveries){
+      QA-Write $events 'delivery' ([ordered]@{
+        series=$lane;pair=$pair;arm=$arm;old=[long]$d.old;count=[long]$d.count;visible=[long]$d.vis
+        mode=$d.mode;done=($d.done -ceq 'true');apply_us=[long]$d.apply_us
+      })
+    }
+    foreach($line in @(Trace $cfg 'live: first rows at')){
+      $m=[regex]::Match($line,'first rows at ([0-9]+) ms since navigation, ([0-9]+) ms since process start')
+      if($m.Success){
+        QA-Write $events 'render' ([ordered]@{
+          series=$lane;pair=$pair;arm=$arm;navigation_ms=[long]$m.Groups[1].Value;process_ms=[long]$m.Groups[2].Value
+        })
+      }
+    }
+    QA-Write $events 'trial' ([ordered]@{
+      series=$lane;pair=$pair;arm=$arm;paced=$pace;grouped=$grouped
+      viewport_width=[int]$row.viewport[0];viewport_height=[int]$row.viewport[1];dpi=[int]$row.viewport[2]
+      count=[long]$ready.count;visible=[long]$ready.vis;mode=$ready.mode;digest=$worker.digest
+      delivery_log_observed_ms=$row.delivery_log_observed_ms;group_cpu_ms=$row.group_cpu_ms
+      first_visible_uia_ms=$row.first_visible_uia_ms;selection_proved_ms=$row.selection_proved_ms
+      external_uia_status=$row.external_uia_status;external_uia_error=$row['external_uia_error']
+      partial_count=$row.partial_count;partial_merges=$row.partial_merges
+      partial_apply_total_us=$row.partial_apply_total_us;partial_apply_max_us=$row.partial_apply_max_us
+    })
     Mark $row 'done'
     if((!$candidate -or $grouped) -and $row.partial_merges -ne 0){throw 'wrong merge enabled in gated control'}
     if($pace -and $candidate -and !$grouped -and $row.partial_merges -lt 1){throw 'paced proof reached no eligible intermediate merge'}
@@ -161,9 +186,12 @@ animations = "off"
     }
     if($null -ne $job){
       Write-Host ("phase "+$row.series+" "+$row.pair+" "+$row.arm+" close owned job")
-      $null=$job.StopAndWait(1500);$report.cleanup+=,[int](@($job.Pids()).Count);$job.Dispose()
+      $null=$job.StopAndWait(1500)
+      $remaining=[int](@($job.Pids()).Count)
+      $report.cleanup+=,$remaining
+      QA-Write $events 'cleanup' ([ordered]@{series=$lane;pair=$pair;arm=$arm;remaining=$remaining})
+      $job.Dispose()
     }
-    Save
   }
 }
 try {
@@ -183,7 +211,6 @@ try {
   if(@($report.rows).Count -ne 21 -or @($report.cleanup).Count -ne 21 -or @($report.cleanup|Where-Object {$_ -ne 0}).Count){throw 'missing trial/group cleanup'}
   if(@($report.rows|ForEach-Object {$_.worker.digest}|Sort-Object -Unique).Count -ne 1){throw 'metadata or native comparator digest changed across arms'}
 } catch{
-  $report.error=$_.Exception.Message
-  $report.stack=$_.ScriptStackTrace
+  QA-Write $events 'error' ([ordered]@{message=$_.Exception.Message;stack=$_.ScriptStackTrace})
   throw
-} finally {Save}
+} finally {$events.Dispose()}
