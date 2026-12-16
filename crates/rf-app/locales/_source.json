@@ -1,5 +1,23 @@
 [
  {
+  "id": "51174246",
+  "key": "Kökteki dosyalar",
+  "tr": "Kökteki dosyalar",
+  "en": "Files in root"
+ },
+ {
+  "id": "555ec0bd",
+  "key": "Taranan diğer öğeler",
+  "tr": "Taranan diğer öğeler",
+  "en": "Other scanned items"
+ },
+ {
+  "id": "f6479482",
+  "key": "Kısmi görünüm: yalnızca taranan veriler",
+  "tr": "Kısmi görünüm: yalnızca taranan veriler",
+  "en": "Partial view: scanned data only"
+ },
+ {
   "id": "a398a64c",
   "key": "Görev çubuğunda Path",
   "tr": "Görev çubuğunda Path",

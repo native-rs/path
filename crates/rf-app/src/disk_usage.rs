@@ -13,7 +13,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rf_core::format;
 use rf_core::treemap::{Rect, squarify};
-use rf_win::diskusage::{DiskScan, DiskTree, Metric};
+use rf_win::diskusage::{DiskScan, DiskTree, LiveLabel, LiveSnapshot, Metric};
 
 use crate::fluent_menu::{self, Item, Menu, MenuIcon};
 use crate::icons;
@@ -67,6 +67,9 @@ pub struct DiskUsageView {
     scan: Option<DiskScan>,
     /// (entries, bytes) while walking.
     progress: (u64, u64),
+    live: Option<LiveSnapshot>,
+    live_area: Option<Size<Pixels>>,
+    live_cells: Option<((u64, i32, i32), Vec<Rect>)>,
     /// (shared: the Duplicates tab's search reads it on its own thread)
     tree: Option<Arc<DiskTree>>,
     tab: Tab,
@@ -94,6 +97,9 @@ impl DiskUsageView {
             scan: Some(DiskScan::start_with(root.clone(), crate::admin_helper::fast_tree)),
             root,
             progress: (0, 0),
+            live: None,
+            live_area: None,
+            live_cells: None,
             tree: None,
             tab: Tab::Usage,
             dupes: None,
@@ -130,14 +136,27 @@ impl DiskUsageView {
                     if let Some(t) = scan.take() {
                         v.tree = Some(Arc::new(t));
                         v.scan = None;
+                        v.live = None;
+                        v.live_cells = None;
                         v.cur = 0;
                         v.refresh_kids();
                         cx.notify();
                         return true;
                     }
+                    let revision = v.live.as_ref().map_or(0, |live| live.revision);
+                    let live = scan.live_snapshot(revision);
                     let second = v.started.elapsed().as_secs();
-                    if progress != v.progress || second != last_second {
-                        v.progress = progress;
+                    let show_counters = v.live.is_none() && progress != v.progress;
+                    v.progress = progress;
+                    let update = live.is_some() || show_counters || second != last_second;
+                    if let Some(live) = live {
+                        if v.live.is_none() {
+                            log::debug!(target: "rf_disk_usage_live", "first_snapshot_ms={} seq={} tiles={} bytes={}",
+                                live.elapsed.as_millis(), live.published, live.tiles.len(), live.logical_bytes);
+                        }
+                        v.live = Some(live);
+                    }
+                    if update {
                         last_second = second;
                         cx.notify();
                     }
@@ -348,7 +367,11 @@ impl Render for DiskUsageView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::for_window(window);
         let Some(t) = self.tree.as_ref() else {
-            return self.render_scanning(&p).into_any_element();
+            return if self.live.is_some() {
+                self.render_live(&p, cx).into_any_element()
+            } else {
+                self.render_scanning(&p).into_any_element()
+            };
         };
         let metric = self.metric;
         let cur = self.cur;
@@ -703,6 +726,80 @@ impl Render for DiskUsageView {
 }
 
 impl DiskUsageView {
+    /// Provisional logical bytes only. No selection, path actions or unknown-total percentages.
+    fn render_live(&mut self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let live = self.live.as_ref().expect("a provisional snapshot exists");
+        let mut map = div().relative().size_full().overflow_hidden();
+        if let Some(area) = self.live_area {
+            let (w, h) = (f32::from(area.width), f32::from(area.height));
+            let key = (live.revision, w as i32, h as i32);
+            if self.live_cells.as_ref().is_none_or(|(k, _)| *k != key) && w > 0. && h > 0. {
+                let weights: Vec<u64> = live.tiles.iter().map(|t| t.logical_bytes).collect();
+                let cells = squarify(&weights, Rect::new(0., 0., w, h));
+                if self.live_cells.is_none() && !cells.is_empty() {
+                    // This is a layout timestamp, not proof of compositor visibility.
+                    log::debug!(target: "rf_disk_usage_live", "first_layout_ms={} rectangles={}",
+                        self.started.elapsed().as_millis(), cells.len());
+                }
+                self.live_cells = Some((key, cells));
+            }
+        }
+        if let Some((_, cells)) = &self.live_cells {
+            for (tile, rect) in live.tiles.iter().zip(cells) {
+                if rect.w <= MIN_RECT || rect.h <= MIN_RECT {
+                    continue;
+                }
+                let rect = rect.inset(1.);
+                let readable = rect.w > 72. && rect.h > 25.;
+                let label = match &tile.label {
+                    LiveLabel::RootFiles => t!("Kökteki dosyalar"),
+                    LiveLabel::Directory(name) => name.as_ref(),
+                    LiveLabel::Other => t!("Taranan diğer öğeler"),
+                };
+                map = map.child(
+                    div().absolute().left(px(rect.x)).top(px(rect.y)).w(px(rect.w)).h(px(rect.h))
+                        .rounded(theme::RADIUS_SM).border_1().border_color(p.border).bg(p.hover)
+                        .overflow_hidden().p_1p5()
+                        .when(readable, |d| d.child(
+                            v_flex()
+                                .text_xs()
+                                .child(div().text_color(p.text).whitespace_nowrap().overflow_hidden().text_ellipsis().child(label.to_owned()))
+                                .when(rect.h > 42., |d| d.child(div().text_color(p.text_secondary).child(format::size(tile.logical_bytes)))),
+                        )),
+                );
+            }
+        }
+        let entity = cx.entity();
+        let probe = canvas(
+            move |bounds, window, cx| {
+                let changed = entity.update(cx, |v, cx| {
+                    let changed = v.live_area != Some(bounds.size);
+                    if changed {
+                        v.live_area = Some(bounds.size);
+                        cx.notify();
+                    }
+                    changed
+                });
+                if changed {
+                    window.request_animation_frame();
+                }
+            },
+            |_, _, _, _| {},
+        ).absolute().size_full();
+        let secs = self.started.elapsed().as_secs();
+        v_flex().size_full()
+            .child(v_flex().px_3().py_2().gap_1().border_b_1().border_color(p.divider)
+                .child(div().text_sm().text_color(p.text).child(t!("Disk kullanımı hesaplanıyor…")))
+                .child(div().text_xs().text_color(p.text_secondary).child(t!("Kısmi görünüm: yalnızca taranan veriler")))
+            )
+            .child(div().relative().flex_1().min_h_0().p_2().child(div().relative().size_full().child(probe).child(map)))
+            .child(h_flex().px_3().py_1p5().gap_3().items_center().border_t_1().border_color(p.divider)
+                .child(div().text_xs().text_color(p.text_secondary).child(format!("{} · {} · {}",
+                    crate::i18n::file_count(live.files as usize), format::size(live.logical_bytes), format::duration(secs))))
+                .child(div().text_xs().text_color(p.text_tertiary).child(t!("Sekmeyi kapatmak taramayı durdurur")))
+            )
+    }
+
     fn render_scanning(&self, p: &Palette) -> impl IntoElement {
         let (entries, bytes) = self.progress;
         let secs = self.started.elapsed().as_secs();
