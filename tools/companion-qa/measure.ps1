@@ -109,24 +109,24 @@ function Until([scriptblock]$Probe,[string]$Why){
   }
   throw $Why
 }
-function Key([IntPtr]$H,[ushort]$Code,[switch]$Ctrl,[switch]$Shift){
+function Key([IntPtr]$H,[System.UInt16]$Code,[switch]$Ctrl,[switch]$Shift){
   [CompProbe]::Stroke($H,$Code,$Ctrl.IsPresent,$Shift.IsPresent)
   Start-Sleep -Milliseconds 110
 }
 function Copy-Proof([IntPtr]$H,[string]$Expected,[string]$label){
-  [Windows.Forms.Clipboard]::SetText('companion-test')
+  [System.Windows.Forms.Clipboard]::SetText('companion-test')
   Key $H 67 -Ctrl -Shift
-  $null=Until { [Windows.Forms.Clipboard]::GetText() -ceq $Expected } "Wrong clipboard for $label"
+  $null=Until { [System.Windows.Forms.Clipboard]::GetText() -ceq $Expected } "Wrong clipboard for $label"
   $report.checks[$label]=$true
 }
 function Shot([IntPtr]$H,[string]$Name){
   $r=New-Object 'CompProbe+Rect'
   if (![CompProbe]::GetWindowRect($H,[ref]$r)) {throw 'No window screenshot bounds'}
-  $b=New-Object Drawing.Bitmap ($r.R-$r.L),($r.B-$r.T)
-  $g=[Drawing.Graphics]::FromImage($b)
+  $b=New-Object System.Drawing.Bitmap ($r.R-$r.L),($r.B-$r.T)
+  $g=[System.Drawing.Graphics]::FromImage($b)
   try {
     $g.CopyFromScreen($r.L,$r.T,0,0,$b.Size)
-    $b.Save((Join-Path $Out "$Name.png"),[Drawing.Imaging.ImageFormat]::Png)
+    $b.Save((Join-Path $Out "$Name.png"),[System.Drawing.Imaging.ImageFormat]::Png)
   } finally {$g.Dispose();$b.Dispose()}
 }
 $spawned=@()
@@ -140,8 +140,9 @@ try {
     $find.Refresh()
     if($find.MainWindowHandle -ne 0 -and [CompProbe]::Focus($find.MainWindowHandle,$find.Id)) {$find.MainWindowHandle}
   } 'Find did not open an owned foreground window'
+  $null=Until { [CompProbe]::Has($h,'Enter · начать поиск',$false) } 'Find did not expose its rendered ready state'
+  Start-Sleep -Milliseconds 200
   Shot $h 'find-standalone-start'
-  Start-Sleep -Milliseconds 400
   $report.checks['Find owned window opened']=$true
   [CompProbe]::Text($h,'needle')
   Key $h 13
@@ -151,7 +152,7 @@ try {
   # Query keeps Ctrl+C and ignores Copy path.
   Key $h 65 -Ctrl
   Key $h 67 -Ctrl
-  $null=Until { [Windows.Forms.Clipboard]::GetText() -ceq 'needle' } 'Query lost its text Ctrl+C'
+  $null=Until { [System.Windows.Forms.Clipboard]::GetText() -ceq 'needle' } 'Query lost its text Ctrl+C'
   Copy-Proof $h 'companion-test' 'Find no row shortcut in text field'
   Key $h 9
   Copy-Proof $h (Join-Path $root 'needle-000.txt') 'Find Tab enters one list stop'

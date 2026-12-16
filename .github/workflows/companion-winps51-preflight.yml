@@ -1,0 +1,39 @@
+name: WinPS 5.1 companion harness preflight (no Rust)
+on:
+  push:
+    branches: ['qa/companion-winps51-preflight']
+permissions:
+  contents: read
+jobs:
+  tool-preflight:
+    if: github.repository == 'native-rs/path' && github.ref == 'refs/heads/qa/companion-winps51-preflight' && github.event_name == 'push' && !github.event.deleted
+    runs-on: windows-2025
+    timeout-minutes: 5
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Validate WinPS types, encoding, SendInput and UIA against an owned fixture
+        run: |
+          if((git rev-parse HEAD^).Trim() -cne '8997c0770b644b947fac20b05a06cb763a4ae221'){throw 'Wrong immutable production source'}
+          $want=@('tools/companion-qa/preflight.ps1','tools/companion-qa/measure.ps1','.github/workflows/companion-winps51-preflight.yml')
+          $actual=@(git diff --name-only --no-renames HEAD^ HEAD)
+          if($LASTEXITCODE -ne 0 -or $null -ne (Compare-Object $actual $want -CaseSensitive)){throw 'Only PowerShell QA harness files allowed'}
+          $evidence=Join-Path $env:RUNNER_TEMP 'native-winps-preflight'
+          $test=Join-Path $env:RUNNER_TEMP 'native-companion-preflight-winps51.ps1'
+          $src=(Resolve-Path 'tools/companion-qa/preflight.ps1').Path
+          [IO.File]::WriteAllText($test,[IO.File]::ReadAllText($src),[Text.UTF8Encoding]::new($true))
+          powershell.exe -STA -NoLogo -NoProfile -File $test -Measure 'tools/companion-qa/measure.ps1' -Out $evidence
+          if($LASTEXITCODE){exit $LASTEXITCODE}
+      - name: Retain evidence if the fixture reached the UI
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: companion-winps51-preflight
+          retention-days: 7
+          if-no-files-found: warn
+          path: ${{ runner.temp }}/native-winps-preflight/*
