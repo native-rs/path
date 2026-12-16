@@ -1,0 +1,95 @@
+name: Path 0.3.72 Quick Search source split (one QA-only build, no Setup)
+on:
+  push:
+    branches: ['qa/path-quick-source-split']
+permissions:
+  contents: read
+concurrency:
+  group: path-quick-source-split
+  cancel-in-progress: false
+jobs:
+  quick-source-split:
+    if: github.repository == 'native-rs/path' && github.ref == 'refs/heads/qa/path-quick-source-split' && github.event_name == 'push' && !github.event.deleted
+    runs-on: windows-2025
+    timeout-minutes: 55
+    env:
+      PIN: 06adeaf67eafd74067c10e2618a6c7a31d00fd47
+      CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Pin production base and allow only trace + QA harness
+        run: |
+          if((git rev-parse HEAD^).Trim() -cne $env:PIN){throw 'Not exact .72 release parent'}
+          if((git rev-parse 'HEAD^1^{tree}').Trim() -ne '5123261c1a2439a21e4ffc83c2bab358f6c926e7'){throw 'Not exact .72 source tree'}
+          $want=@('crates/rf-win/src/lib.rs','crates/rf-win/src/apps.rs','crates/rf-win/src/settingscat.rs','crates/rf-win/src/quick_source_trace.rs',
+            'tools/path-quick-source/extract_path.py','tools/path-quick-source/flat-reporter.ps1','tools/path-quick-source/QuickSourceDriver.cs',
+            'tools/path-quick-source/quick-sources.ps1','.github/workflows/path-quick-source-split.yml')
+          $actual=@(git diff --name-only --no-renames $env:PIN HEAD)
+          if($LASTEXITCODE -ne 0 -or $null -ne (Compare-Object $actual $want -CaseSensitive)){throw 'Only trace-specific production files and QA harness allowed'}
+          $base=@($env:RUNNER_TEMP,(Join-Path $env:LOCALAPPDATA 'Temp'))|
+            Where-Object { (Test-Path -LiteralPath $_ -PathType Container) -and
+             ([IO.DriveInfo]::new([IO.Path]::GetPathRoot($_))).DriveFormat -eq 'NTFS' }|Select-Object -First 1
+          if(!$base){throw 'Fixture requires an existing isolated NTFS scratch root'}
+          $env:NATIVE_PILOT_NTFS_TEMP=[IO.Path]::GetFullPath($base)
+          "NATIVE_PILOT_NTFS_TEMP=$($env:NATIVE_PILOT_NTFS_TEMP)"|Out-File -Encoding utf8 -FilePath $env:GITHUB_ENV -Append
+          $r=Join-Path $env:NATIVE_PILOT_NTFS_TEMP 'native-path-arke-pilot'
+          if(Test-Path -LiteralPath $r){throw 'New hosted scratch must be empty'}
+          $null=New-Item -ItemType Directory $r
+          $setup=Join-Path $r 'path-setup.bytes'
+          Invoke-WebRequest 'https://github.com/native-rs/path/releases/download/v0.3.72/Path-Rebuilt-Preview-Setup-0.3.72.exe' -OutFile $setup -TimeoutSec 60
+          python -B tools/path-quick-source/extract_path.py $setup (Join-Path $r 'pathpkg')
+          if($LASTEXITCODE){exit $LASTEXITCODE}
+      - name: Build Path only, one Rust invocation; no setup, IDE or publish
+        id: build
+        timeout-minutes: 43
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --target x86_64-pc-windows-msvc
+          if($LASTEXITCODE){exit $LASTEXITCODE}
+          cargo +1.100.1 build --locked --profile fast --target x86_64-pc-windows-msvc -p path-app --bin Path
+          if($LASTEXITCODE){exit $LASTEXITCODE}
+          $r=Join-Path $env:NATIVE_PILOT_NTFS_TEMP 'native-path-arke-pilot'
+          $bundle=Join-Path $r 'qa-build'
+          $out=Join-Path $env:RUNNER_TEMP 'path-quick-source-split-evidence'
+          $null=New-Item -ItemType Directory -Force $bundle,$out
+          Copy-Item 'target/x86_64-pc-windows-msvc/fast/Path.exe' $bundle
+          Copy-Item (Join-Path $r 'pathpkg/current/directlook.exe') $bundle
+          $sha=(Get-FileHash (Join-Path $bundle 'Path.exe')).Hash.ToLowerInvariant()
+          "QA_PATH_HASH=$sha"|Out-File -Encoding utf8 -FilePath $env:GITHUB_ENV -Append
+          $lock=(Get-FileHash Cargo.lock).Hash.ToLowerInvariant()
+          "exact QA source=$env:GITHUB_SHA parent=$env:PIN rust=1.100.1 profile=fast Path.exe sha256=$sha lock sha256=$lock" |
+            Out-File -FilePath (Join-Path $out 'binary-receipt.txt') -Encoding utf8
+          "DirectLook official sha256=$((Get-FileHash (Join-Path $bundle 'directlook.exe')).Hash.ToLowerInvariant())" |
+            Out-File -FilePath (Join-Path $out 'binary-receipt.txt') -Append -Encoding utf8
+      - name: Preserve exact built Path.exe before runtime testing
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: path-quick-source-split-qa-only-exe
+          retention-days: 2
+          if-no-files-found: error
+          path: target/x86_64-pc-windows-msvc/fast/Path.exe
+      - name: Compare fresh vs persisted profile and witness published Quick Search
+        timeout-minutes: 6
+        run: |
+          $r=Join-Path $env:NATIVE_PILOT_NTFS_TEMP 'native-path-arke-pilot'
+          $out=Join-Path $env:RUNNER_TEMP 'path-quick-source-split-evidence'
+          $h=Join-Path $r 'scripts'
+          $null=New-Item -ItemType Directory -Force $h
+          foreach($name in 'quick-sources.ps1','QuickSourceDriver.cs','flat-reporter.ps1'){
+            [IO.File]::WriteAllText((Join-Path $h $name),[IO.File]::ReadAllText((Resolve-Path ('tools/path-quick-source/'+$name)).Path),[Text.UTF8Encoding]::new($true))
+          }
+          powershell.exe -STA -NoLogo -NoProfile -File (Join-Path $h 'quick-sources.ps1') -Root $r -Harness $h -Out $out
+          if($LASTEXITCODE){exit $LASTEXITCODE}
+      - name: Keep receipts, allowlisted scalar trace and owned synthetic screenshots
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: path-quick-source-split-evidence
+          retention-days: 7
+          if-no-files-found: warn
+          path: ${{ runner.temp }}/path-quick-source-split-evidence/*

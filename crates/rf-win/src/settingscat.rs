@@ -328,13 +328,20 @@ impl Drop for ComGuard {
 /// Reads the catalogue: from the small file in `cache_dir` when it is valid, else from Windows' files (seconds), writing the small
 /// file for the next time. Blocks: never on the UI thread.
 pub fn load(cache_dir: &Path) -> Vec<Entry> {
+    let span = crate::quick_source_trace::Span::start("settings_catalogue");
     let files = catalogue_files();
     if files.is_empty() {
+        if let Some(span) = span {
+            span.finish("no_sources", 0);
+        }
         return Vec::new();
     }
     let key = key_now(&files);
     let cache = cache_dir.join("settings-catalogue.tsv");
     if let Some(entries) = std::fs::read_to_string(&cache).ok().and_then(|t| from_text(&key, &t)) {
+        if let Some(span) = span {
+            span.finish("cache_hit", entries.len());
+        }
         return entries;
     }
     // SHLoadIndirectString needs COM initialized on this worker thread for @{windows?ms-resource://...} strings on Win10.
@@ -354,6 +361,9 @@ pub fn load(cache_dir: &Path) -> Vec<Entry> {
         if std::fs::write(&tmp, to_text(&key, &entries)).is_ok() {
             let _ = std::fs::rename(&tmp, &cache);
         }
+    }
+    if let Some(span) = span {
+        span.finish("rebuilt", entries.len());
     }
     entries
 }

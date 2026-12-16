@@ -52,6 +52,18 @@ fn is_uninstaller(name: &str) -> bool {
 
 /// Everything in "All apps", sorted by name.
 pub fn list() -> anyhow::Result<Vec<App>> {
+    let span = crate::quick_source_trace::Span::start("apps_folder");
+    let result = list_inner();
+    if let Some(span) = span {
+        match &result {
+            Ok(apps) => span.finish("listed", apps.len()),
+            Err(_) => span.finish("error", 0),
+        }
+    }
+    result
+}
+
+fn list_inner() -> anyhow::Result<Vec<App>> {
     ensure_com();
     let w = wide(APPS_FOLDER);
     let folder: IShellItem = unsafe { SHCreateItemFromParsingName(PCWSTR(w.as_ptr()), None)? };

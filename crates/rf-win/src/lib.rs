@@ -110,6 +110,7 @@ pub mod recycle_settings;
 pub mod search;
 pub mod runcmd;
 pub mod runfind;
+mod quick_source_trace;
 pub mod settingscat;
 pub mod shell;
 pub mod shellfolder;
