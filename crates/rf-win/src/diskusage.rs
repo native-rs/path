@@ -30,6 +30,10 @@ use crate::mft::Table;
 use crate::search::for_each_raw_until;
 use crate::wide::from_wide;
 
+mod live;
+pub use live::{LiveLabel, LiveSnapshot};
+use live::{Bucket, Collector};
+
 const DIR: u8 = 1;
 /// No parent: the root.
 const NONE: u32 = u32::MAX;
@@ -91,14 +95,16 @@ struct Build<'a> {
     cancel: &'a AtomicBool,
     progress: &'a Progress,
     skipped: &'a AtomicU32,
+    live: Option<&'a Collector>,
 }
 
-fn walk<'s>(sc: &rayon::Scope<'s>, b: &'s Build<'s>, dir: PathBuf, id: u32) {
+fn walk<'s>(sc: &rayon::Scope<'s>, b: &'s Build<'s>, dir: PathBuf, id: u32, top: Bucket) {
     if b.cancel.load(Ordering::Relaxed) {
         return;
     }
     let (mut names, mut lens, mut sizes, mut flags, mut subs) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let (mut bytes, mut entries) = (0u64, 0u64);
+    let mut batch = b.live.map(|live| live.batch(top));
     let r = for_each_raw_until(&dir, |d| {
         if b.cancel.load(Ordering::Relaxed) {
             return ControlFlow::Break(());
@@ -115,7 +121,14 @@ fn walk<'s>(sc: &rayon::Scope<'s>, b: &'s Build<'s>, dir: PathBuf, id: u32) {
         let is_dir = a & attrs::DIRECTORY != 0;
         let size = if is_dir { 0 } else { ((d.nFileSizeHigh as u64) << 32) | d.nFileSizeLow as u64 };
         if is_dir {
-            subs.push((flags.len() as u32, name.clone()));
+            let child_top = if id == 0 {
+                b.live.map_or(Bucket::Other, |live| live.root_folder(subs.len(), &name))
+            } else {
+                top
+            };
+            subs.push((flags.len() as u32, name.clone(), child_top));
+        } else if let Some(batch) = &mut batch {
+            batch.file(size);
         }
         lens.push(name.len().min(u16::MAX as usize) as u16);
         names.extend_from_slice(&name.as_bytes()[..name.len().min(u16::MAX as usize)]);
@@ -125,6 +138,9 @@ fn walk<'s>(sc: &rayon::Scope<'s>, b: &'s Build<'s>, dir: PathBuf, id: u32) {
         entries += 1;
         ControlFlow::Continue(())
     });
+    // Commit at EOF/stop before allocating IDs and scheduling children. This adds only
+    // observed records to the preview and doesn't change ownership of the final Chunk.
+    drop(batch);
     if r.is_err() {
         b.skipped.fetch_add(1, Ordering::Relaxed);
     }
@@ -134,13 +150,13 @@ fn walk<'s>(sc: &rayon::Scope<'s>, b: &'s Build<'s>, dir: PathBuf, id: u32) {
     b.progress.entries.fetch_add(entries, Ordering::Relaxed);
     b.progress.bytes.fetch_add(bytes, Ordering::Relaxed);
     let base = b.next.fetch_add(lens.len() as u32, Ordering::Relaxed);
-    for (k, name) in subs {
+    for (k, name, child_top) in subs {
         if b.cancel.load(Ordering::Relaxed) {
             break;
         }
         let sub = dir.join(name);
         let child = base + k;
-        sc.spawn(move |sc| walk(sc, b, sub, child));
+        sc.spawn(move |sc| walk(sc, b, sub, child, child_top));
     }
     b.chunks.lock().push(Chunk { base, parent: id, names, lens, sizes, flags });
 }
@@ -161,11 +177,15 @@ impl DiskTree {
     /// Walks `root` (blocking; `cancel` stops it early, and the tree then holds what was found
     /// so far, see [`DiskTree::cancelled`]). `progress` is updated as directories are listed.
     pub fn build(root: &Path, cancel: &AtomicBool, progress: &Progress) -> DiskTree {
+        Self::walk_with_live(root, cancel, progress, None)
+    }
+
+    fn walk_with_live(root: &Path, cancel: &AtomicBool, progress: &Progress, live: Option<&Collector>) -> DiskTree {
         let next = AtomicU32::new(1);
         let chunks = Mutex::new(Vec::new());
         let skipped = AtomicU32::new(0);
-        let b = Build { next: &next, chunks: &chunks, cancel, progress, skipped: &skipped };
-        pool().scope(|sc| walk(sc, &b, root.to_path_buf(), 0));
+        let b = Build { next: &next, chunks: &chunks, cancel, progress, skipped: &skipped, live };
+        pool().scope(|sc| walk(sc, &b, root.to_path_buf(), 0, Bucket::RootFiles));
         let total = next.load(Ordering::Relaxed) as usize;
         DiskTree::assemble(root, total, chunks.into_inner(), skipped.load(Ordering::Relaxed), cancel.load(Ordering::Relaxed))
     }
@@ -483,6 +503,7 @@ pub struct DiskScan {
     cancel: Arc<AtomicBool>,
     progress: Arc<Progress>,
     result: Arc<Mutex<Option<DiskTree>>>,
+    live: Arc<Collector>,
 }
 
 impl DiskScan {
@@ -494,8 +515,10 @@ impl DiskScan {
     /// that is the result, and when it gives `None` or panics the folders are walked as ever. `fast` runs on the scan's own thread
     /// and gets the same cancel flag and counters as the walk.
     pub fn start_with(root: PathBuf, fast: impl FnOnce(&Path, &AtomicBool, &Progress) -> Option<DiskTree> + Send + 'static) -> DiskScan {
-        let scan = DiskScan { cancel: Arc::default(), progress: Arc::default(), result: Arc::default() };
-        let (cancel, progress, result) = (scan.cancel.clone(), scan.progress.clone(), scan.result.clone());
+        let scan = DiskScan {
+            cancel: Arc::default(), progress: Arc::default(), result: Arc::default(), live: Arc::new(Collector::new()),
+        };
+        let (cancel, progress, result, live) = (scan.cancel.clone(), scan.progress.clone(), scan.result.clone(), scan.live.clone());
         let _ = std::thread::Builder::new().name("rf-diskusage".into()).spawn(move || {
             let quick = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fast(&root, &cancel, &progress))).unwrap_or_else(|_| {
                 log::warn!("disk usage: the file table path panicked, walking instead");
@@ -507,9 +530,10 @@ impl DiskScan {
                     // (what the first try counted is not what the walk will)
                     progress.entries.store(0, Ordering::Relaxed);
                     progress.bytes.store(0, Ordering::Relaxed);
-                    DiskTree::build(&root, &cancel, &progress)
+                    DiskTree::walk_with_live(&root, &cancel, &progress, Some(&live))
                 }
             };
+            live.finish();
             *result.lock() = Some(t);
         });
         scan
@@ -518,6 +542,16 @@ impl DiskScan {
     /// (entries, bytes) found so far.
     pub fn progress(&self) -> (u64, u64) {
         (self.progress.entries.load(Ordering::Relaxed), self.progress.bytes.load(Ordering::Relaxed))
+    }
+
+    /// Bounded provisional logical bytes from the ordinary walk. Poll at any
+    /// interval; the mailbox never emits more than one changed snapshot per 500 ms.
+    /// The MFT path does not emit one. Always consume a completed tree first.
+    pub fn live_snapshot(&self, revision: u64) -> Option<LiveSnapshot> {
+        if self.cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        self.live.snapshot_after(revision)
     }
 
     /// The tree once the walk has finished (taken: later calls return `None`).
