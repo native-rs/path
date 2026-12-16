@@ -1434,6 +1434,9 @@ impl MenuView {
                 };
                 div()
                     .id(("mr", level * 1000 + ix))
+                    .when(option_env!("RF_LIVE_MAP_GUI_QA").is_some() && label.as_ref() == crate::t!("Disk kullanımını göster"), |d| {
+                        d.role(Role::Button).aria_label(label.clone())
+                    })
                     .h(px(m.row_h))
                     .flex_shrink_0()
                     // (the liquid highlight is the capsule behind the rows, not a fill of the row)

@@ -1,0 +1,71 @@
+name: Analyze Disk live map visual QA (one Path build, no setup)
+on:
+  push:
+    branches: ['qa/analyze-disk-live-win32']
+permissions:
+  contents: read
+concurrency:
+  group: analyze-disk-live-win32
+  cancel-in-progress: false
+jobs:
+  visual:
+    if: github.repository == 'native-rs/path' && github.ref == 'refs/heads/qa/analyze-disk-live-win32' && github.event_name == 'push' && !github.event.deleted
+    runs-on: windows-2025
+    timeout-minutes: 54
+    env:
+      PIN: 6ebebe8ce16e5d38119b52f6c95a741bccba250c
+      CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Pin the exact live-map candidate and isolated harness
+        run: |
+          if((git rev-parse HEAD^).Trim() -cne $env:PIN){throw 'Wrong immutable live-map candidate'}
+          $want=@('crates/rf-win/src/diskusage.rs','crates/rf-win/src/diskusage/live.rs','crates/rf-win/src/diskusage/live_ui_qa.rs',
+            'crates/rf-app/src/disk_usage.rs','crates/rf-app/src/fluent_menu.rs','tools/disk-live-gui/PathAB.cs','tools/disk-live-gui/measure.ps1',
+            '.github/workflows/analyze-disk-live-win32.yml')
+          $actual=@(git diff --name-only --no-renames $env:PIN HEAD)
+          if($LASTEXITCODE -ne 0 -or $null -ne (Compare-Object $actual $want -CaseSensitive)){throw 'Only isolated proof hooks and QA files allowed'}
+      - name: Compile Path once, no installer
+        id: build
+        timeout-minutes: 44
+        env:
+          RF_LIVE_MAP_GUI_QA: '1'
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --target x86_64-pc-windows-msvc
+          if($LASTEXITCODE){exit $LASTEXITCODE}
+          cargo +1.100.1 build --locked --profile fast --target x86_64-pc-windows-msvc -p path-app --bin Path
+          if($LASTEXITCODE){exit $LASTEXITCODE}
+      - name: Real Disk Usage menu, own NTFS state, pre-Done pixels and exact finished or cancelled parity
+        timeout-minutes: 8
+        run: |
+          $exe=(Resolve-Path 'target/x86_64-pc-windows-msvc/fast/Path.exe').Path
+          $out=Join-Path $env:RUNNER_TEMP 'path-live-map-evidence'
+          $testDir=Join-Path $env:RUNNER_TEMP 'path-live-map-harness'
+          $null=New-Item -ItemType Directory -Force $testDir
+          $test=Join-Path $testDir 'measure-winps51.ps1'
+          $src=(Resolve-Path 'tools/disk-live-gui/measure.ps1').Path
+          [IO.File]::WriteAllText($test,[IO.File]::ReadAllText($src),[Text.UTF8Encoding]::new($true))
+          Copy-Item 'tools/disk-live-gui/PathAB.cs' $testDir
+          powershell.exe -STA -NoLogo -NoProfile -File $test -PathBin $exe -Seed installer/preview-settings.toml -Out $out
+          if($LASTEXITCODE){exit $LASTEXITCODE}
+      - name: Retain controlled UI screenshots and evidence, no setup
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: path-live-map-evidence
+          retention-days: 7
+          if-no-files-found: warn
+          path: ${{ runner.temp }}/path-live-map-evidence/*
+      - name: Save exact QA-only Path test binary only if the harness fails, to avoid a rebuild
+        if: failure() && steps.build.outcome == 'success'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: path-live-map-qa-only-replay-exe
+          retention-days: 2
+          path: target/x86_64-pc-windows-msvc/fast/Path.exe

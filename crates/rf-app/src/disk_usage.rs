@@ -564,7 +564,11 @@ impl Render for DiskUsageView {
         let folder_head = if dark { hsla(0., 0., 1., 0.12) } else { hsla(0., 0., 0., 0.10) };
         let cells: Vec<(u32, Rect, bool, bool)> = self.layout(aw, ah).iter().map(|c| (c.id, c.rect, c.head, c.nested)).collect();
         let t = self.tree.as_ref().expect("tree");
-        let mut map = div().relative().size_full().overflow_hidden();
+        let mut map = div().id("du-qa-done-map")
+            .when(option_env!("RF_LIVE_MAP_GUI_QA").is_some(), |d| {
+                d.role(Role::Group).aria_label("PathQA completed disk map")
+            })
+            .relative().size_full().overflow_hidden();
         // a folder's label is measured as it is drawn, to tell how much of "name  size  share" fits (issue 1217)
         let xs = px(f32::from(window.rem_size()) * 0.75);
         let style = window.text_style();

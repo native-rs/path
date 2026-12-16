@@ -31,6 +31,7 @@ use crate::search::for_each_raw_until;
 use crate::wide::from_wide;
 
 mod live;
+mod live_ui_qa;
 pub use live::{LiveLabel, LiveSnapshot};
 use live::{Bucket, Collector};
 
@@ -96,6 +97,7 @@ struct Build<'a> {
     progress: &'a Progress,
     skipped: &'a AtomicU32,
     live: Option<&'a Collector>,
+    gui_qa: bool,
 }
 
 fn walk<'s>(sc: &rayon::Scope<'s>, b: &'s Build<'s>, dir: PathBuf, id: u32, top: Bucket) {
@@ -105,6 +107,7 @@ fn walk<'s>(sc: &rayon::Scope<'s>, b: &'s Build<'s>, dir: PathBuf, id: u32, top:
     let (mut names, mut lens, mut sizes, mut flags, mut subs) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let (mut bytes, mut entries) = (0u64, 0u64);
     let mut batch = b.live.map(|live| live.batch(top));
+    let mut gui_qa_files = 0u32;
     let r = for_each_raw_until(&dir, |d| {
         if b.cancel.load(Ordering::Relaxed) {
             return ControlFlow::Break(());
@@ -127,8 +130,13 @@ fn walk<'s>(sc: &rayon::Scope<'s>, b: &'s Build<'s>, dir: PathBuf, id: u32, top:
                 top
             };
             subs.push((flags.len() as u32, name.clone(), child_top));
-        } else if let Some(batch) = &mut batch {
-            batch.file(size);
+        } else {
+            if let Some(batch) = &mut batch {
+                batch.file(size);
+            }
+            if b.gui_qa && id == 0 {
+                gui_qa_files += 1;
+            }
         }
         lens.push(name.len().min(u16::MAX as usize) as u16);
         names.extend_from_slice(&name.as_bytes()[..name.len().min(u16::MAX as usize)]);
@@ -136,6 +144,9 @@ fn walk<'s>(sc: &rayon::Scope<'s>, b: &'s Build<'s>, dir: PathBuf, id: u32, top:
         flags.push(if is_dir { DIR } else { 0 });
         bytes += size;
         entries += 1;
+        if b.gui_qa && id == 0 && !is_dir && gui_qa_files == 512 && live_ui_qa::hold(b.cancel) {
+            return ControlFlow::Break(());
+        }
         ControlFlow::Continue(())
     });
     // Commit at EOF/stop before allocating IDs and scheduling children. This adds only
@@ -184,7 +195,7 @@ impl DiskTree {
         let next = AtomicU32::new(1);
         let chunks = Mutex::new(Vec::new());
         let skipped = AtomicU32::new(0);
-        let b = Build { next: &next, chunks: &chunks, cancel, progress, skipped: &skipped, live };
+        let b = Build { next: &next, chunks: &chunks, cancel, progress, skipped: &skipped, live, gui_qa: live_ui_qa::active(root) };
         pool().scope(|sc| walk(sc, &b, root.to_path_buf(), 0, Bucket::RootFiles));
         let total = next.load(Ordering::Relaxed) as usize;
         DiskTree::assemble(root, total, chunks.into_inner(), skipped.load(Ordering::Relaxed), cancel.load(Ordering::Relaxed))
@@ -530,9 +541,13 @@ impl DiskScan {
                     // (what the first try counted is not what the walk will)
                     progress.entries.store(0, Ordering::Relaxed);
                     progress.bytes.store(0, Ordering::Relaxed);
-                    DiskTree::walk_with_live(&root, &cancel, &progress, Some(&live))
+                    let feed = !(live_ui_qa::active(&root) && std::env::var_os("RF_LIVE_QA_CONTROL").is_some());
+                    DiskTree::walk_with_live(&root, &cancel, &progress, feed.then_some(live.as_ref()))
                 }
             };
+            if live_ui_qa::active(&root) {
+                live_ui_qa::result(&root, &t, &live);
+            }
             live.finish();
             *result.lock() = Some(t);
         });

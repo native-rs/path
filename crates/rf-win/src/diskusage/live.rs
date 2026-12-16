@@ -104,6 +104,11 @@ impl Collector {
         Batch { collector: self, bucket, bytes: 0, files: 0 }
     }
 
+    pub(super) fn gui_qa_state(&self) -> (usize, usize, u32) {
+        let s = self.state.lock();
+        (s.folders.len(), s.folders.iter().map(|f| f.name.len()).sum(), s.published)
+    }
+
     pub(super) fn finish(&self) {
         let mut s = self.state.lock();
         s.done = true;
