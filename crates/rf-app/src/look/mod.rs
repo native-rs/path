@@ -11,6 +11,25 @@ pub mod system;
 pub mod viewer;
 pub mod viewers;
 pub mod window;
+mod detail_first;
+
+std::thread_local! {
+    static COLD_IMAGE_TRIAL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn in_cold_image_trial<R>(enabled: bool, f: impl FnOnce() -> R) -> R {
+    COLD_IMAGE_TRIAL.with(|cell| {
+        let old = cell.replace(enabled);
+        struct Restore<'a>(&'a std::cell::Cell<bool>, bool);
+        impl Drop for Restore<'_> {
+            fn drop(&mut self) {
+                self.0.set(self.1);
+            }
+        }
+        let _restore = Restore(cell, old);
+        f()
+    })
+}
 
 use std::path::PathBuf;
 

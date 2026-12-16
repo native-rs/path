@@ -7,7 +7,7 @@ use std::cell::Cell;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::{h_flex, v_flex};
@@ -56,11 +56,14 @@ impl Viewer for ImageViewer {
         crate::look::trace::stage("before_dimensions");
         let dims = if raw { None } else { rf_win::look::decode::dimensions(&f.path) };
         crate::look::trace::stage("dimensions");
+        let detail_first = crate::look::COLD_IMAGE_TRIAL.get()
+            && !raw
+            && crate::look::detail_first::modest_static(&f.ext, &f.head, dims);
         let path = f.path.clone();
         self.cleanup();
         let active = Rc::new(Cell::new(true));
         self.active = Some(active.clone());
-        self.view = Some(cx.new(|cx| ImageView::new(path, dims, raw, active, cx)));
+        self.view = Some(cx.new(|cx| ImageView::new(path, dims, raw, detail_first, active, cx)));
         let (w, h) = dims.map_or((800.0, 600.0), |(w, h)| (w as f32, h as f32));
         let title = match dims {
             // (a design file's picture is its preview, not the design's size)
@@ -294,7 +297,7 @@ fn checker(dark: bool) -> Arc<RenderImage> {
 }
 
 impl ImageView {
-    fn new(path: PathBuf, dims: Option<(u32, u32)>, raw: bool, active: Rc<Cell<bool>>, cx: &mut Context<Self>) -> Self {
+    fn new(path: PathBuf, dims: Option<(u32, u32)>, raw: bool, detail_first: bool, active: Rc<Cell<bool>>, cx: &mut Context<Self>) -> Self {
         let mut v = Self {
             path: path.clone(),
             active,
@@ -347,25 +350,38 @@ impl ImageView {
                         Some((image, preview)) => {
                             v.loaded(Ok(image), Some(preview), cx);
                         }
-                        None => v.load_with_thumbnail(true, cx),
+                        None => v.load_with_thumbnail(true, false, cx),
                     }
                 });
             }));
         } else {
-            v.load_with_thumbnail(false, cx);
+            v.load_with_thumbnail(false, detail_first, cx);
         }
         v
     }
 
-    fn load_with_thumbnail(&mut self, raw: bool, cx: &mut Context<Self>) {
+    fn load_with_thumbnail(&mut self, raw: bool, detail_first: bool, cx: &mut Context<Self>) {
         use rf_win::look::decode::{decode_full, decode_picture};
         use rf_win::thumbs::Kind;
 
-        // önce kabuk küçük resmi (çoğunlukla önbellekte, anında)
+        if detail_first { crate::look::trace::stage("detail_first"); }
+        let detail_ready = detail_first.then(|| Arc::new(AtomicBool::new(false)));
+        let thumbnail_gate = detail_ready.clone();
+        let grace = detail_first.then(|| cx.background_executor().timer(Duration::from_millis(40)));
         let p = self.path.clone();
         let kind = if raw { Kind::ThumbnailOnly } else { Kind::Thumbnail };
         crate::look::trace::stage("thumb_queue");
         let thumb = cx.background_spawn(async move {
+            // A small local picture usually decodes while we build the HWND. Don't make
+            // the shell duplicate the decode during that startup window. If detail stalls
+            // or fails, continue with the same thumbnail provider as before.
+            if let (Some(grace), Some(gate)) = (grace, thumbnail_gate) {
+                grace.await;
+                if gate.load(Ordering::Acquire) {
+                    crate::look::trace::stage("thumb_skipped");
+                    return None;
+                }
+            }
             crate::look::trace::stage("thumb_begin");
             let result = rf_win::thumbs::get_image(&p, 256, kind).ok();
             crate::look::trace::stage("thumb_end");
@@ -390,6 +406,15 @@ impl ImageView {
             let result = decode(&path, MAX_SIDE);
             crate::look::trace::stage("decode_end");
             let result = result.map(ready);
+            let native_detail = detail_ready.is_some() && result.as_ref().is_ok_and(|ready| {
+                matches!(ready.source, DecodedSource::Image | DecodedSource::WindowsCodec)
+                    && !ready.frames.is_empty()
+            });
+            if let Some(gate) = &detail_ready
+                && native_detail
+            {
+                gate.store(true, Ordering::Release);
+            }
             crate::look::trace::stage("frame_ready");
             result
         });

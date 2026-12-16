@@ -1,0 +1,172 @@
+name: Path 0.3.72 DirectLook detail-first A/B (no release)
+
+on:
+  push:
+    branches: ['bench/path-072-directlook-detail-first-v1']
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: path-072-directlook-detail-first-v1
+  cancel-in-progress: false
+
+jobs:
+  compare:
+    if: github.repository == 'native-rs/path' && github.ref == 'refs/heads/bench/path-072-directlook-detail-first-v1' && github.event_name == 'push' && !github.event.deleted
+    runs-on: windows-2025
+    timeout-minutes: 85
+    env:
+      TRACE_PARENT: eca51c24548df7a980f75cfc049c0a8760caf7f8
+      PRIOR_RECHECK: 9ca8d30ed785e5354f5e016d83a4eaa36d4a3260
+      CANDIDATE_COMMIT: d08be69346abf33da4c3525fe5303c529be97f1a
+      CANDIDATE_TREE: a18ec8010ed041bd5eae191b43d3b766a1a0aebc
+      LAZY_SHA: f1672a9ff0875bfe96420e276304fd6e2f4bd955ad6b5acec212d68aedac8da5
+      PROBE_SHA: 0fcebb2b288b8a46eb1fb7fa627926e9b371061cb06e27462bc32e590151f9b7
+      CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+      TRIPLETS: '2'
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Pin parent, changed files, Rust sources and harness
+        run: |
+          $parents = (git show -s --format=%P HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $parents -cne $env:TRACE_PARENT) { throw 'Expected the child of the trace-only lineage.' }
+          $changed = @(git diff --name-only --no-renames $env:TRACE_PARENT HEAD)
+          $inputs = [ordered]@{
+            'crates/rf-app/src/look/app.rs' = '7bdad0ceb54f8a8194c47cf0b9b3371b68f28901'
+            'crates/rf-app/src/look/detail_first.rs' = 'f1b83e655fd3e17c7148ee97a7d021f317cb7491'
+            'crates/rf-app/src/look/mod.rs' = 'cead8aa45e925944ec45c562f76ac282d6fcaacf'
+            'crates/rf-app/src/look/viewers/image.rs' = '8c2369db28916b02b512d84feda7bcb125f7d04b'
+            'tools/path-idle/measure-directlook-detail-first.ps1' = '23736e7d0a2be81e9a1d56c89364c4bb2c48dc2a'
+          }
+          $expected = @($inputs.Keys) + @('.github/workflows/path-directlook-detail-first.yml')
+          if ($LASTEXITCODE -ne 0 -or $null -ne (Compare-Object $expected $changed -CaseSensitive)) { throw 'Unexpected changes in test branch.' }
+          foreach ($file in $inputs.Keys) {
+            $blob = (git rev-parse "HEAD:$file").Trim()
+            if ($LASTEXITCODE -ne 0 -or $blob -cne $inputs[$file]) { throw "Unexpected source: $file" }
+          }
+          $inputs | ConvertTo-Json | Set-Content -LiteralPath "$env:RUNNER_TEMP/trace-inputs.json" -Encoding utf8
+          if ((Get-FileHash tools/path-idle/PathAB.cs -Algorithm SHA256).Hash -ine $env:PROBE_SHA) { throw 'Unexpected desktop probe bytes.' }
+          if ($env:TRIPLETS -ne '2') { throw 'Expected two mirrored diagnostic triplets.' }
+      - uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Extract exact public baseline payload, without running Setup
+        run: |
+          python -m pip install --only-binary=:all: --require-hashes -r tools/path-idle/requirements-windows.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $root = Join-Path $env:RUNNER_TEMP 'path-072-idle-recheck'
+          New-Item -ItemType Directory -Force "$root/preflight","$root/full","$root/baseline" | Out-Null
+          $setup = Join-Path $root 'baseline/Path-Rebuilt-Preview-Setup-0.3.72.exe'
+          Invoke-WebRequest 'https://github.com/native-rs/path/releases/download/v0.3.72/Path-Rebuilt-Preview-Setup-0.3.72.exe' -OutFile $setup -MaximumRetryCount 3
+          $facts = python tools/path-idle/extract-path-0372.py $setup (Join-Path $root 'baseline/Path.exe')
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $facts | Set-Content -LiteralPath "$root/preflight/baseline-payload.json" -Encoding utf8
+      - name: Prove baseline navigation and real first Space pixels before starting the candidate build
+        timeout-minutes: 6
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'path-072-idle-recheck'
+          $result = "$root/preflight/baseline-functional.json"
+          powershell.exe -STA -NoLogo -NoProfile -File tools/path-idle/measure-directlook.ps1 -BaselinePath "$root/baseline/Path.exe" -ProbeSource tools/path-idle/PathAB.cs -Result $result -Pairs 1 -BaselinePreflight
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $preflight = Get-Content -LiteralPath $result -Raw | ConvertFrom-Json
+          if (!$preflight.functional_pass -or @($preflight.rows).Count -ne 1 -or $preflight.rows[0].variant -cne 'baseline' -or
+              !$preflight.rows[0].selected_before_space -or !$preflight.rows[0].first_preview_rendered -or $null -ne $preflight.rows[0].idle_cpu_ms -or
+              !$preflight.preview_ready_title -or $preflight.rows[0].preview_hwnd_title -cne $preflight.preview_ready_title -or
+              @($preflight.cleanup.owned_jobs).Count -ne 1 -or !$preflight.cleanup.owned_jobs[0].verified_empty -or
+              $preflight.cleanup.work_directory -notin @('removed','already-gone','deferred-hosted-scratch-lock')) {
+            throw 'The fast gate did not confirm a genuine baseline preview or was mislabelled as performance.'
+          }
+      - name: Retrieve retained lazy Path by artifact ID (not the latest run)
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: '16909624689'
+          run-id: '49602902665'
+          github-token: ${{ github.token }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/path-072-idle-recheck/lazy
+      - name: Verify the shared lazy Path and build only the new preview companion
+        timeout-minutes: 55
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'path-072-idle-recheck'
+          $manifest = Get-Content -LiteralPath "$root/lazy/candidate-build.json" -Raw | ConvertFrom-Json
+          if ($manifest.source_commit -cne $env:CANDIDATE_COMMIT -or $manifest.source_tree -cne $env:CANDIDATE_TREE -or
+              $manifest.harness_commit -cne $env:PRIOR_RECHECK -or $manifest.candidate_sha256 -cne $env:LAZY_SHA -or
+              (Get-FileHash "$root/lazy/Path.exe" -Algorithm SHA256).Hash -ine $env:LAZY_SHA) { throw 'Lazy Path provenance or binary mismatch.' }
+          $env:CARGO_TARGET_DIR = Join-Path $root 'isolated-candidate-target'
+          rustup target add x86_64-pc-windows-msvc
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo build --locked --profile fast --target x86_64-pc-windows-msvc -p rf-app --bin directlook
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $rust = rustc --version
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Path "$root/helper" | Out-Null
+          $helper = "$root/helper/directlook.exe"
+          Copy-Item -LiteralPath "$env:CARGO_TARGET_DIR/x86_64-pc-windows-msvc/fast/directlook.exe" -Destination $helper
+          $digest = (Get-FileHash -LiteralPath $helper -Algorithm SHA256).Hash.ToLowerInvariant()
+          @{ helper_commit=$env:GITHUB_SHA; helper_sha256=$digest; source_blobs=(Get-Content -Raw -LiteralPath "$env:RUNNER_TEMP/trace-inputs.json" | ConvertFrom-Json); lazy_sha256=$env:LAZY_SHA;
+             lazy_source_commit=$env:CANDIDATE_COMMIT; prior_recheck=$env:PRIOR_RECHECK; probe_sha256=$env:PROBE_SHA;
+             profile='fast'; rustc=$rust; variant='test artifact only; not a public release' } |
+             ConvertTo-Json | Set-Content -LiteralPath "$root/helper/build.json" -Encoding utf8
+      - name: Retain the tested helper and build provenance
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: path-072-directlook-detail-first-helper
+          retention-days: 7
+          if-no-files-found: error
+          compression-level: 1
+          path: ${{ runner.temp }}/path-072-idle-recheck/helper/*
+      - name: Probe first fine-detail pixels, separate startup stages and verify thumbnail decision (not an idle benchmark)
+        timeout-minutes: 12
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'path-072-idle-recheck'
+          $manifest = Get-Content -LiteralPath "$root/helper/build.json" -Raw | ConvertFrom-Json
+          $n = 3 * [int]$env:TRIPLETS
+          foreach ($mode in @('transition-on')) {
+            $out = "$root/full/$mode"
+            New-Item -ItemType Directory -Path $out | Out-Null
+            $argList = @('-STA','-NoLogo','-NoProfile','-File','tools/path-idle/measure-directlook-detail-first.ps1',
+              '-BaselinePath',"$root/baseline/Path.exe",'-CandidatePath',"$root/lazy/Path.exe",
+              '-CandidateSha256',$env:LAZY_SHA,'-CandidateCommit',$env:CANDIDATE_COMMIT,
+              '-CandidateHelper',"$root/helper/directlook.exe",'-CandidateHelperSha256',$manifest.helper_sha256,
+              '-CandidateHelperCommit',$env:GITHUB_SHA,'-ProbeSource','tools/path-idle/PathAB.cs',
+              '-Result',"$out/detail-first.json",'-Pairs',$env:TRIPLETS,'-IdleSeconds','10','-DetailWitness')
+            & powershell.exe @argList
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            $report = Get-Content -LiteralPath "$out/detail-first.json" -Raw | ConvertFrom-Json
+            if ($report.look_transition -ne ($mode -eq 'transition-on') -or !$report.detail_witness -or
+                @($report.summary).Count -ne 3 -or @($report.rows).Count -ne $n -or @($report.paired_deltas).Count -ne $n -or
+                @($report.cleanup.owned_jobs).Count -ne $n -or @($report.cleanup.owned_jobs | Where-Object { !$_.verified_empty }).Count -or
+                $report.cleanup.work_directory -notin @('removed','already-gone','deferred-hosted-scratch-lock') -or
+                @($report.rows | Where-Object { !$_.selected_before_space -or !$_.first_preview_rendered -or !$_.presentation.stripe_match -or $null -eq $_.idle_cpu_ms }).Count) {
+              throw "Incomplete detail-first validation: $mode"
+            }
+            if (@($report.rows | Where-Object { $_.trace_enabled -and $_.startup_us.pid -eq $_.preview_owner_pid }).Count -ne $n -or
+                @($report.rows | Where-Object { $_.detail_first -and $_.variant -eq 'candidate' }).Count -ne [int]$env:TRIPLETS) {
+              throw 'Missing trace or policy controls'
+            }
+            Write-Host "Diagnostic only: $mode, Windows Server, no Explorer comparison."
+            $report.summary | Format-Table variant,pairs,first_preview_pixels_median_ms,idle_cpu_median_ms,idle_ws_median_bytes,idle_private_median_bytes
+            $report.paired_deltas | Format-Table pair,test,reference,first_preview_pixels_ms,idle_cpu_ms,idle_ws_bytes,idle_private_bytes
+          }
+      - name: Upload measurements, controls and diagnostic captures even on failure
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: path-072-directlook-detail-first-evidence
+          retention-days: 7
+          if-no-files-found: warn
+          path: |
+            ${{ runner.temp }}/path-072-idle-recheck/preflight/*.json
+            ${{ runner.temp }}/path-072-idle-recheck/preflight/*.png
+            ${{ runner.temp }}/path-072-idle-recheck/full/**/*.json
+            ${{ runner.temp }}/path-072-idle-recheck/full/**/*.png
+            ${{ runner.temp }}/path-072-idle-recheck/helper/build.json

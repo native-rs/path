@@ -200,7 +200,11 @@ pub fn main() {
         })
         .detach();
         super::trace::stage("dispatch");
-        handle(first.clone(), cx);
+        // This experiment is initially opt-in, only on the process's launch command.
+        // A Wake (warm helper), comparison, or any message arriving over IPC takes the old path.
+        let try_detail_first = matches!(&first, Msg::Show(..) | Msg::Toggle(..))
+            && std::env::var_os("PATH_LOOK_DETAIL_FIRST").as_deref() == Some(std::ffi::OsStr::new("1"));
+        super::in_cold_image_trial(try_detail_first, || handle(first, cx));
         cx.spawn(async move |cx| {
             use futures::StreamExt;
             while let Some(m) = rx.next().await {
