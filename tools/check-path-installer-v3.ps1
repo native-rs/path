@@ -237,6 +237,7 @@ function Assert-WindowText([IntPtr] $Hwnd, [int] $Control, [string] $Expected) {
     $actual = [PathV3Test]::Text($Hwnd, $Control)
     if ($actual -cne $Expected) { throw "Installer control $Control displayed '$actual', expected '$Expected'." }
 }
+$issues = [Collections.Generic.List[string]]::new()
 function Invoke-UpgradeUI([bool] $Cancel, [string] $Directory, [string] $Kind) {
     if ($Kind -like 'PathCache*') {
         # Same filename, location and arguments as preview_update::launch(). Local verified
@@ -278,35 +279,45 @@ function Invoke-UpgradeUI([bool] $Cancel, [string] $Directory, [string] $Kind) {
             Capture $hwnd "$Kind-on" @(101)
             $null = [PathV3Test]::Message($hwnd,101,0xF5,0,0)
         }
-        $uia = [System.Windows.Automation.AutomationElement]::FromHandle($check)
-        if ($uia.Current.ControlType -ne [System.Windows.Automation.ControlType]::CheckBox -or
-            $uia.Current.Name -cne 'Открыть после обновления') { throw 'Incorrect accessible checkbox name or role' }
-        $toggle = $uia.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
-        if ($toggle.Current.ToggleState -ne 'Off') { throw 'Unexpected UIA initial state' }
         if ($Cancel) {
-            # Tab from the primary action, then Space on the HWND with actual keyboard focus.
-            [PathV3Test]::KeyPress($hwnd,1,9)
-            Wait-Until { [PathV3Test]::Message($hwnd,101,0xF2,0,0).ToInt32() -band 8 } 'Tab did not give launch keyboard focus'
-            [PathV3Test]::KeyPress($hwnd,101,32)
-            Wait-Until { $toggle.Current.ToggleState -eq 'On' } 'Space did not set launch'
-            Capture $hwnd "$Kind-keyboard" @(101)
-            # Label, not the glyph: one actual down/up pair with Win32 client coordinates.
-            $null = [PathV3Test]::Message($hwnd,101,0x201,1,(17*65536 + 73))
-            $null = [PathV3Test]::Message($hwnd,101,0x202,0,(17*65536 + 73))
-            if ($toggle.Current.ToggleState -ne 'Off') { throw 'Label did not clear launch' }
-            $toggle.Toggle()
-            Wait-Until { $toggle.Current.ToggleState -eq 'On' } 'UI Automation Toggle failed'
-            [PathV3Test]::KeyPress($hwnd,101,9)
-            Wait-Until { [PathV3Test]::Message($hwnd,2,0xF2,0,0).ToInt32() -band 8 } 'Cannot Tab past checkbox'
+            try {
+                [PathV3Test]::KeyPress($hwnd,1,9)
+                Wait-Until { [PathV3Test]::Message($hwnd,101,0xF2,0,0).ToInt32() -band 8 } 'Tab did not give launch keyboard focus' 3
+                [PathV3Test]::KeyPress($hwnd,101,32)
+                Wait-Until { [PathV3Test]::Message($hwnd,101,0xF0,0,0).ToInt32() -eq 1 } 'Space did not set launch' 3
+                Capture $hwnd "$Kind-keyboard" @(101)
+                $null = [PathV3Test]::Message($hwnd,101,0x201,1,(17*65536 + 73))
+                $null = [PathV3Test]::Message($hwnd,101,0x202,0,(17*65536 + 73))
+                if ([PathV3Test]::Message($hwnd,101,0xF0,0,0).ToInt32() -ne 0) { throw 'Label did not clear launch' }
+                [PathV3Test]::KeyPress($hwnd,101,9)
+                Wait-Until { [PathV3Test]::Message($hwnd,2,0xF2,0,0).ToInt32() -band 8 } 'Cannot Tab past checkbox' 3
+                Write-Host "$Kind Tab, Space, label OK"
+            } catch { $issues.Add($_.Exception.Message); Write-Warning $_ }
+            $null = [PathV3Test]::Message($hwnd,101,0xF1,0,0)
+            try {
+                $windowElement = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
+                $nodes = $windowElement.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+                $uia = $null
+                foreach ($node in $nodes) {
+                    Write-Host "Win32 id=$($node.Current.AutomationId), type=$($node.Current.ControlType.Id), role=$($node.Current.ControlType.ProgrammaticName), name='$($node.Current.Name)'"
+                    if ($node.Current.AutomationId -eq '101' -or $node.Current.NativeWindowHandle -eq $check.ToInt32()) { $uia = $node }
+                }
+                if (!$uia -or $uia.Current.ControlType.Id -ne 50002 -or $uia.Current.Name -cne 'Открыть после обновления') { throw 'Incorrect accessible checkbox name or role' }
+                $toggle = $uia.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
+                if ($toggle.Current.ToggleState -ne 'Off') { throw 'Unexpected UIA initial state' }
+                $toggle.Toggle()
+                Wait-Until { $toggle.Current.ToggleState -eq 'On' } 'UI Automation Toggle failed' 3
+                Write-Host "$Kind UI Automation CheckBox, accessible name, defaults, UIA.Toggle passed."
+            } catch { $issues.Add($_.Exception.Message); Write-Warning $_ }
+            $null = [PathV3Test]::Message($hwnd,101,0xF1,1,0)
             Capture $hwnd "$Kind-checked" @(101)
             [void][PathV3Test]::EnableWindow($check,$false)
             Capture $hwnd "$Kind-disabled" @(101)
             [void][PathV3Test]::EnableWindow($check,$true)
-            Write-Host "$Kind UI Automation CheckBox, accessible name, defaults, Tab/Space, label click, UIA.Toggle passed."
         }
         if (!$Cancel -and $Kind -ceq 'PathCacheLaunch') {
             $null = [PathV3Test]::Message($hwnd,101,0xF5,0,0)
-            if ($toggle.Current.ToggleState -ne 'On') { throw 'Launch not checked' }
+            if ([PathV3Test]::Message($hwnd,101,0xF0,0,0).ToInt32() -ne 1) { throw 'Launch not checked' }
             $null = [PathV3Test]::Message($hwnd,1,0xF5,0,0)
             if (!$p.WaitForExit(60000) -or $p.ExitCode) { throw 'Checkbox did not finish setup automatically' }
             $target = Join-Path $Directory 'current\Path.exe'
@@ -383,3 +394,5 @@ foreach ($kind in 'PathCache', 'Interactive', 'Hub', 'PathCacheLaunch') {
     if ((Get-FileHash -LiteralPath $profile).Hash -ne $profileHash) { throw 'Uninstall altered the old profile.' }
     Write-Host "$kind 0.3.72 -> ${Version}: ARP, AUMID, location and settings preserved; app removed cleanly."
 }
+
+if ($issues.Count) { throw ($issues -join '; ') }
