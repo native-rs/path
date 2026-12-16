@@ -30,7 +30,7 @@ function Assert-NativeFooter([string] $File) {
 }
 Assert-NativeFooter $Setup
 
-Add-Type -AssemblyName System.Drawing, System.Windows.Forms, UIAutomationTypes, UIAutomationClient
+Add-Type -AssemblyName System.Drawing, System.Windows.Forms
 Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
@@ -44,6 +44,7 @@ public static class PathV3Test {
         if(h==IntPtr.Zero || !PostMessageW(h,0x100,(IntPtr)key,(IntPtr)1) || !PostMessageW(h,0x101,(IntPtr)key,new IntPtr(0xC0000001L))) throw new Exception("Could not post key");
     }
     [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left, Top, Right, Bottom; }
+    [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hwnd, uint attr, out Rect bounds, uint size);
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out Rect rect);
@@ -196,6 +197,9 @@ function Capture([IntPtr] $Hwnd, [string] $Image, [int[]] $Painted = @()) {
     Start-Sleep -Milliseconds 250
     $rect = [PathV3Test+Rect]::new()
     if (![PathV3Test]::GetWindowRect($Hwnd, [ref] $rect)) { throw 'No installer bounds' }
+    # Omit invisible resize margins where an unrelated console would otherwise show.
+    $visible = [PathV3Test+Rect]::new()
+    if ([PathV3Test]::DwmGetWindowAttribute($Hwnd,9,[ref]$visible,16) -eq 0 -and $visible.Right -gt $visible.Left -and $visible.Bottom -gt $visible.Top) { $rect = $visible }
     $bitmap = [Drawing.Bitmap]::new(($rect.Right - $rect.Left), ($rect.Bottom - $rect.Top))
     $graphics = [Drawing.Graphics]::FromImage($bitmap)
     try {
@@ -286,27 +290,22 @@ function Invoke-UpgradeUI([bool] $Cancel, [string] $Directory, [string] $Kind) {
                 [PathV3Test]::KeyPress($hwnd,101,32)
                 Wait-Until { [PathV3Test]::Message($hwnd,101,0xF0,0,0).ToInt32() -eq 1 } 'Space did not set launch' 3
                 Capture $hwnd "$Kind-keyboard" @(101)
+                [PathV3Test]::KeyPress($hwnd,101,32)
+                Wait-Until { [PathV3Test]::Message($hwnd,101,0xF0,0,0).ToInt32() -eq 0 } 'Space did not clear launch' 3
+                [PathV3Test]::KeyPress($hwnd,101,32)
+                Wait-Until { [PathV3Test]::Message($hwnd,101,0xF0,0,0).ToInt32() -eq 1 } 'Second Space did not set launch' 3
                 $null = [PathV3Test]::Message($hwnd,101,0x201,1,(17*65536 + 73))
                 $null = [PathV3Test]::Message($hwnd,101,0x202,0,(17*65536 + 73))
                 if ([PathV3Test]::Message($hwnd,101,0xF0,0,0).ToInt32() -ne 0) { throw 'Label did not clear launch' }
                 [PathV3Test]::KeyPress($hwnd,101,9)
                 Wait-Until { [PathV3Test]::Message($hwnd,2,0xF2,0,0).ToInt32() -band 8 } 'Cannot Tab past checkbox' 3
-                Write-Host "$Kind Tab, Space, label OK"
+                Write-Host "$Kind Tab, Space off-on-off-on, label OK"
             } catch { $issues.Add($_.Exception.Message); Write-Warning $_ }
             $null = [PathV3Test]::Message($hwnd,101,0xF1,0,0)
             try {
-                $windowElement = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
-                $nodes = $windowElement.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
-                $uia = $null
-                foreach ($node in $nodes) {
-                    Write-Host "Win32 id=$($node.Current.AutomationId), type=$($node.Current.ControlType.Id), role=$($node.Current.ControlType.ProgrammaticName), name='$($node.Current.Name)'"
-                    if ($node.Current.AutomationId -eq '101' -or $node.Current.NativeWindowHandle -eq $check.ToInt32()) { $uia = $node }
-                }
-                if (!$uia -or $uia.Current.ControlType.Id -ne 50002 -or $uia.Current.Name -cne 'Открыть после обновления') { throw 'Incorrect accessible checkbox name or role' }
-                $toggle = $uia.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
-                if ($toggle.Current.ToggleState -ne 'Off') { throw 'Unexpected UIA initial state' }
-                $toggle.Toggle()
-                Wait-Until { $toggle.Current.ToggleState -eq 'On' } 'UI Automation Toggle failed' 3
+                & ./checkbox-uia.exe ($check.ToInt64())
+                if ($LASTEXITCODE) { throw "Windows UI Automation API exit code $LASTEXITCODE" }
+                if ([PathV3Test]::Message($hwnd,101,0xF0,0,0).ToInt32() -ne 1) { throw 'UIA toggle did not set Win32 state' }
                 Write-Host "$Kind UI Automation CheckBox, accessible name, defaults, UIA.Toggle passed."
             } catch { $issues.Add($_.Exception.Message); Write-Warning $_ }
             $null = [PathV3Test]::Message($hwnd,101,0xF1,1,0)

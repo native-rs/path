@@ -55,6 +55,12 @@ jobs:
           ./target/debug/native-setup.exe pack --manifest recipe.json --payload payload --out $file --level 1 | Out-Host
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           "$((Get-FileHash $file).Hash.ToLowerInvariant())  $file" | Set-Content "$file.sha256" -Encoding ascii
+      - name: Build native UIA probe using the Windows SDK (no managed proxies)
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSROOT=%%i"
+          call "%VSROOT%\VC\Auxiliary\Build\vcvars64.bat"
+          cl /nologo /EHsc /utf-8 tools\checkbox-uia.cpp /Fe:checkbox-uia.exe ole32.lib oleaut32.lib user32.lib
       - name: Exercise actual update, focus, Space, label, launch and silent modes
         run: |
           ./tools/check-path-installer-v3.ps1 -Setup sdk/Path-Rebuilt-Preview-Setup-0.3.73.exe -Version 0.3.73 -Screenshots "$env:RUNNER_TEMP/checkbox"
