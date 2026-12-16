@@ -2905,13 +2905,20 @@ impl FolderView {
                 .ok();
         } else {
         let spec = (self.filter.clone(), self.sort, self.group, self.sort_then);
-        let stream = !soft && matches!(self.location(), Location::Path(_))
+        let qa_target = !soft && trace_stream_fixture(Some(&path));
+        let qa_arm = qa_target && open_stream_qa_flag("PATH_OPEN_AB_PREFIX");
+        let qa_pace = qa_target && open_stream_qa_flag("PATH_OPEN_AB_PACE");
+        let stream = qa_arm && matches!(self.location(), Location::Path(_))
             && list_prefix::supported(self.sort, self.group, self.sort_then, self.props.sort_active());
         std::thread::Builder::new()
             .name("rf-list".into())
             .spawn(move || {
                 let tx2 = tx.clone();
                 let mut all: Vec<Entry> = Vec::new();
+                let stream = stream && !rf_win::localized::is_network(&path);
+                if qa_target {
+                    log::info!("OPEN_STREAM_MODE requested={} active={} paced={}", qa_arm, stream, qa_pace);
+                }
                 let r = match crate::archive_view::split(&path) {
                     // inside an archive: list its entries like a folder
                     // a protected archive asks for its password first (zip lists without one,
@@ -2930,12 +2937,15 @@ impl FolderView {
                                 None => format!("{e:#}"),
                             }),
                     },
-                    None if stream && !rf_win::localized::is_network(&path) => {
+                    None if stream => {
                         let mut publisher = list_prefix::Publisher::new(&spec.0, spec.1);
                         let stopped = || cancel.load(Ordering::Relaxed) || tx.is_closed();
                         let result = rf_win::list_dir(&path, list_prefix::BATCH, &stopped, &mut |batch| {
                             if !stopped() && let Some(packet) = publisher.push(batch, Instant::now) {
                                 let _ = tx.unbounded_send(Msg::Prefix(packet));
+                            }
+                            if qa_pace && !stopped() {
+                                std::thread::sleep(Duration::from_millis(12));
                             }
                         });
                         if !stopped() {
@@ -2946,6 +2956,9 @@ impl FolderView {
                     None => rf_win::list_dir(&path, 512, &|| cancel.load(Ordering::Relaxed), &mut |b| {
                         all.extend(b.iter().cloned());
                         let _ = tx2.unbounded_send(Msg::Batch(b));
+                        if qa_pace && !cancel.load(Ordering::Relaxed) {
+                            std::thread::sleep(Duration::from_millis(12));
+                        }
                     })
                     .map_err(|e| e.to_string()),
                 };
@@ -2989,6 +3002,11 @@ impl FolderView {
             self.apply_soft(msgs, cx);
             return;
         }
+        let stream_probe = if trace_stream_fixture(self.location().path()) && !self.is_search() {
+            Some(Instant::now())
+        } else {
+            None
+        };
         let entries_before = self.entries.len();
         let mut done = false;
         let mut view = None;
@@ -3087,11 +3105,15 @@ impl FolderView {
             }
         }
         // Small folders: keep fully sorted while streaming. Huge folders: append now, sort once at the end.
+        let apply_kind;
         if (done || stream) && self.try_install_view(view, stream) {
             // sorted on the listing thread
+            apply_kind = "worker";
         } else if done || self.entries.len() <= list_prefix::ORDER_LIMIT || self.group != GroupBy::None {
             self.rebuild_visible();
+            apply_kind = "ui";
         } else {
+            apply_kind = "append";
             // A filtered view can have fewer rows than entries already processed.
             self.visible.extend((entries_before..self.entries.len())
                 .filter(|&i| self.filter.accepts(&self.entries[i]))
@@ -3105,6 +3127,23 @@ impl FolderView {
             self.sortx_ensure(cx);
         }
         cx.notify();
+        if let Some(started) = stream_probe {
+            let apply_us = started.elapsed().as_micros();
+            log::info!(
+                "OPEN_STREAM_APPLY generation={} old={} count={} vis={} done={} error={} apply_us={} opening_us={} mode={} prefix={}",
+                generation, entries_before, self.entries.len(), self.visible.len(), done, self.error.is_some(),
+                apply_us, self.load_started.elapsed().as_micros(), apply_kind, stream
+            );
+            if done && self.error.is_none() && open_stream_qa_flag("PATH_OPEN_AB_VERIFY") {
+                use std::hash::{DefaultHasher, Hash, Hasher};
+                let mut h = DefaultHasher::new();
+                for &i in &self.visible {
+                    let e = &self.entries[i as usize];
+                    (&e.name, e.size, e.modified_ms, e.created_ms, e.attrs, e.is_dir()).hash(&mut h);
+                }
+                log::info!("OPEN_STREAM_DIGEST generation={} digest_kind=std_default order={:016x}", generation, h.finish());
+            }
+        }
     }
 
     fn apply_reselect(&mut self, cx: &mut Context<Self>) {
@@ -3558,7 +3597,14 @@ impl FolderView {
     /// Uses a view computed elsewhere if it still matches the current entries and settings.
     fn try_install_view(&mut self, view: Option<View>, stream: bool) -> bool {
         let Some(v) = view else { return false };
-        if !v.matches(self.entries.len(), &self.filter, self.sort, self.group, self.sort_then)
+        // QA arm A keeps .72's tuple/filter-clone comparison intact. Only the
+        // candidate validates its borrowed Filter snapshot via View::matches.
+        let matches = if stream {
+            v.matches(self.entries.len(), &self.filter, self.sort, self.group, self.sort_then)
+        } else {
+            v.len == self.entries.len() && v.spec == (self.filter.clone(), self.sort, self.group, self.sort_then)
+        };
+        if !matches
             || self.group.needs_extra()
             || (stream && !list_prefix::supported(self.sort, self.group, self.sort_then, self.props.sort_active()))
         {
@@ -7894,6 +7940,12 @@ impl FolderView {
         if !self.first_rows_traced && !self.visible.is_empty() && !range.is_empty() && trace_live() && matches!(self.location(), Location::Path(_)) {
             self.first_rows_traced = true;
             log::info!("live: first rows at {} ms since navigation, {} ms since process start", self.load_started.elapsed().as_millis(), rf_win::process_age_ms());
+            if trace_stream_fixture(self.location().path()) {
+                log::info!(
+                    "OPEN_STREAM_FIRST generation={} vis={} opening_us={}",
+                    self.generation, self.visible.len(), self.load_started.elapsed().as_micros()
+                );
+            }
         }
         let p = Palette::for_window(window);
         let column_order = col_order(&self.col_prefs(cx).order);
@@ -10571,6 +10623,18 @@ fn autoscroll_layer(anchor: Point<Pixels>, p: &Palette, cx: &mut Context<FolderV
         }))
         .child(mark)
         .into_any_element()
+}
+
+// QA overlay: only measure the exact synthetic directory supplied by the runner. No path,
+// filename, filter text or user data is emitted. Unset means no new trace records.
+fn open_stream_qa_flag(name: &str) -> bool {
+    std::env::var_os(name).as_deref() == Some(std::ffi::OsStr::new("1"))
+}
+
+fn trace_stream_fixture(path: Option<&Path>) -> bool {
+    static ROOT: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    ROOT.get_or_init(|| std::env::var_os("PATH_OPEN_QA_ROOT").map(PathBuf::from))
+        .as_deref().is_some_and(|root| path == Some(root))
 }
 
 /// `RUSTYFILES_TRACE_LIVE=1`: log listing and live-update timings (benchmarks).

@@ -1,0 +1,95 @@
+name: Isolated Path opening and index A/B
+
+# Review branch qa/path-open-index-ab never fires. Only put the reviewed exact
+# commit on this unique run ref once the owner of the QA decision approves.
+on:
+  push:
+    branches: [qa/path-open-index-ab-run]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: path-opening-index-ab-one-run
+  cancel-in-progress: false
+
+jobs:
+  path-opening:
+    runs-on: windows-2025
+    timeout-minutes: 80
+    env:
+      CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Confirm exact branch source
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF -ne 'refs/heads/qa/path-open-index-ab-run') { throw 'QA run ref only' }
+          if ((git rev-parse HEAD).Trim() -ne $env:GITHUB_SHA) { throw 'HEAD mismatch' }
+          New-Item -ItemType Directory -Force artifacts | Out-Null
+          git show --no-patch --format='source=%H tree=%T parent=%P' | Set-Content artifacts/commit.txt -Encoding utf8
+          rustup target add x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustc --version | Add-Content artifacts/commit.txt
+      - name: Compile Path and index example once
+        id: build
+        shell: pwsh
+        run: |
+          $bin = 'target/x86_64-pc-windows-msvc/fast'
+          cargo build --locked --keep-going --profile fast --target x86_64-pc-windows-msvc -p path-app -p rf-win --bin Path --example index_name_build_ab
+          $compile = $LASTEXITCODE
+          if (!(Test-Path -LiteralPath "$bin/Path.exe" -PathType Leaf)) { throw "Path did not build ($compile)" }
+          $paths = @("$bin/Path.exe")
+          if (Test-Path -LiteralPath "$bin/examples/index_name_build_ab.exe" -PathType Leaf) {
+            'index_ready=yes' >> $env:GITHUB_OUTPUT
+            $paths += "$bin/examples/index_name_build_ab.exe"
+          } else {
+            'index_ready=no' >> $env:GITHUB_OUTPUT
+            "index compile unavailable ($compile)" | Set-Content artifacts/index-gate.txt -Encoding utf8
+            Write-Warning 'Index build unavailable; continuing with measured Path UX.'
+          }
+          $paths | ForEach-Object { "$( (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash.ToLowerInvariant() )  $_" } | Set-Content artifacts/exe.sha256 -Encoding ascii
+      - name: Preserve exact unsigned QA binaries before running fixtures
+        if: steps.build.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: isolated-path-ab-test-binaries
+          path: |
+            target/x86_64-pc-windows-msvc/fast/Path.exe
+            target/x86_64-pc-windows-msvc/fast/examples/index_name_build_ab.exe
+            artifacts/exe.sha256
+            artifacts/commit.txt
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 2
+      - name: Observe actual Path Ctrl+L → Enter (A/A, A/B and regressions)
+        id: ux
+        shell: pwsh
+        run: |
+          $path = (Resolve-Path 'target/x86_64-pc-windows-msvc/fast/Path.exe').Path
+          $out = Join-Path (Get-Location) 'artifacts/opening'
+          & powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File tools/path-open-ab/measure-path-opening.ps1 -PathBin $path -Out $out
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/path-open-ab/evaluate.py "$out/opening.jsonl" | Set-Content artifacts/opening-result.json -Encoding utf8
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Observe isolated NTFS first index build (separate A/B)
+        if: steps.ux.outcome == 'success' && steps.build.outputs.index_ready == 'yes'
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $example = (Resolve-Path 'target/x86_64-pc-windows-msvc/fast/examples/index_name_build_ab.exe').Path
+          $out = Join-Path (Get-Location) 'artifacts/index/result.json'
+          & pwsh -NoLogo -NoProfile -File ./tools/path-open-ab/measure-index-ab.ps1 -IndexExe $example -Out $out
+          $status = $LASTEXITCODE
+          if ($status -eq 2) { Write-Warning 'Dedicated VHD unavailable; index A/B not run.' }
+          elseif ($status -ne 0) { exit $status }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: isolated-path-opening-index-ab-evidence
+          path: artifacts
+          if-no-files-found: warn
+          retention-days: 7

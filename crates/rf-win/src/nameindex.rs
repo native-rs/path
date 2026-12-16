@@ -305,18 +305,44 @@ struct Listing {
     ids: Vec<u64>,
 }
 
+/// Appends a UTF-16 name to this listing's UTF-8 pool without allocating a temporary String.
+fn append_listing_name(pool: &mut Vec<u8>, name: &[u16]) -> u16 {
+    let begin = pool.len();
+    if name.iter().all(|&unit| unit <= 0x7f) {
+        pool.extend(name.iter().map(|&unit| unit as u8));
+    } else {
+        let mut bytes = [0; 4];
+        for ch in char::decode_utf16(name.iter().copied()) {
+            let ch = ch.unwrap_or(char::REPLACEMENT_CHARACTER);
+            pool.extend_from_slice(ch.encode_utf8(&mut bytes).as_bytes());
+        }
+    }
+    (pool.len() - begin).min(u16::MAX as usize) as u16
+}
+
+static QA_APPEND_LISTING_NAMES: AtomicBool = AtomicBool::new(false);
+/// QA only: the default remains the unmodified stock folder-list conversion.
+#[doc(hidden)]
+pub fn bench_qa_append_names(on: bool) { QA_APPEND_LISTING_NAMES.store(on, Ordering::Relaxed); }
+
 /// Lists `dir`: every entry but `.` and `..`, with its file id (what the change journal knows a
 /// folder by). Read with `GetFileInformationByHandleEx` in 64 KB batches; where that isn't
 /// available (some network or FAT volumes), `FindFirstFileEx` without ids.
 fn list(dir: &Path) -> Listing {
     let mut out = Listing { names: Vec::new(), lens: Vec::new(), flags: Vec::new(), ids: Vec::new() };
+    let append_names = QA_APPEND_LISTING_NAMES.load(Ordering::Relaxed);
     let mut push = |name: &[u16], attrs: u32, tag: u32, id: u64| {
         if name == [b'.' as u16] || name == [b'.' as u16, b'.' as u16] {
             return;
         }
-        let s = String::from_utf16_lossy(name);
-        out.names.extend_from_slice(s.as_bytes());
-        out.lens.push(s.len().min(u16::MAX as usize) as u16);
+        let len = if append_names {
+            append_listing_name(&mut out.names, name)
+        } else {
+            let s = String::from_utf16_lossy(name);
+            out.names.extend_from_slice(s.as_bytes());
+            s.len().min(u16::MAX as usize) as u16
+        };
+        out.lens.push(len);
         out.flags.push(flags_of(attrs, tag));
         out.ids.push(id);
     };
@@ -824,6 +850,38 @@ impl Index {
             i = self.parent[i as usize];
         }
         inside && i == 0
+    }
+
+
+    /// QA only: stable digest by path rather than node id/order, which Rayon may change.
+    #[doc(hidden)]
+    pub fn bench_qa_listing_digest(&self) -> String {
+        fn path_bytes(hash: &mut blake3::Hasher, path: &Path) {
+            let lossy = path.to_string_lossy();
+            let bytes = lossy.as_bytes();
+            hash.update(&(bytes.len() as u64).to_le_bytes());
+            hash.update(bytes);
+        }
+        let mut rows: Vec<_> = (0..self.len() as u32)
+            .filter(|&i| self.flags[i as usize] & REMOVED == 0)
+            .map(|i| (self.path(i), self.flags[i as usize]))
+            .collect();
+        rows.sort_unstable();
+        let mut hash = blake3::Hasher::new();
+        hash.update(b"path-name-index-qa-v1\0");
+        hash.update(&(rows.len() as u64).to_le_bytes());
+        for (path, flags) in rows {
+            path_bytes(&mut hash, &path);
+            hash.update(&[flags]);
+        }
+        let mut ids: Vec<_> = self.frn.iter().map(|(&id, &node)| (id, self.path(node))).collect();
+        ids.sort_unstable();
+        hash.update(&(ids.len() as u64).to_le_bytes());
+        for (id, path) in ids {
+            hash.update(&id.to_le_bytes());
+            path_bytes(&mut hash, &path);
+        }
+        hash.finalize().to_hex().to_string()
     }
 
     /// The full path of node `i`.
