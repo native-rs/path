@@ -190,6 +190,7 @@ pub struct Workspace {
     addr_suggest: Vec<PathBuf>,
     addr_sel: Option<usize>,
     _addr_task: Option<Task<()>>,
+    renderer_badge_watch: Option<Task<()>>,
     search: Entity<InputState>,
     /// Files' "Filter by" strip under the command bar (name filter for this folder).
     filter_bar: bool,
@@ -1253,22 +1254,6 @@ impl Workspace {
             }
         }));
 
-        // Repaint the status-bar renderer badge when the hybrid renderer switches devices.
-        cx.spawn(async move |this, cx| {
-            let mut last = (gpui_windows::hybrid::switch_count(), gpui_windows::hybrid::mode());
-            loop {
-                cx.background_executor().timer(std::time::Duration::from_millis(800)).await;
-                let now = (gpui_windows::hybrid::switch_count(), gpui_windows::hybrid::mode());
-                if now != last {
-                    last = now;
-                    if this.update(cx, |_, cx| cx.notify()).is_err() {
-                        break;
-                    }
-                }
-            }
-        })
-        .detach();
-
         cx.observe_global::<crate::settings::Settings>(|this, cx| {
             // the language may have changed: the jump list follows
             update_jump_list(this.places.read(cx));
@@ -1286,6 +1271,9 @@ impl Workspace {
                 }
             }
             this.sidebar_open = s.sidebar_open;
+            if !s.show_perf_info || !s.show_statusbar {
+                this.renderer_badge_watch = None;
+            }
             cx.notify();
         })
         .detach();
@@ -1337,7 +1325,10 @@ impl Workspace {
         let ws = cx.entity().downgrade();
         window.on_window_should_close(cx, move |window, cx| {
             if let Some(ws) = ws.upgrade() {
-                ws.update(cx, |w, cx| w.save_session(window, cx));
+                ws.update(cx, |w, cx| {
+                    w.renderer_badge_watch = None;
+                    w.save_session(window, cx);
+                });
             }
             Self::release_preview_host(window);
             true
@@ -1387,6 +1378,7 @@ impl Workspace {
             addr_suggest: Vec::new(),
             addr_sel: None,
             _addr_task: None,
+            renderer_badge_watch: None,
             search,
             filter_bar: false,
             filter_arrow_used: false,
@@ -6774,6 +6766,29 @@ impl Workspace {
             .into_any_element()
     }
 
+    /// The renderer switches independently. Watch only while this window shows the badge.
+    fn watch_renderer_badge(&mut self, visible: bool, cx: &mut Context<Self>) {
+        if !visible {
+            self.renderer_badge_watch = None;
+        } else if self.renderer_badge_watch.is_none() {
+            use gpui_windows::hybrid;
+            let state = || (hybrid::switch_count(), hybrid::mode(), hybrid::current_backend());
+            let mut last = state();
+            self.renderer_badge_watch = Some(cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(std::time::Duration::from_millis(800)).await;
+                    let now = state();
+                    if now != last {
+                        last = now;
+                        if this.update(cx, |_, cx| cx.notify()).is_err() {
+                            break;
+                        }
+                    }
+                }
+            }));
+        }
+    }
+
     fn render_statusbar(&mut self, p: &Palette, strip_bar_w: Option<f32>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let in_folder = {
             let loc = self.active_tab().read(cx).location();
@@ -7978,6 +7993,8 @@ impl Render for Workspace {
         // black must not let anything through)
         let backdrop = theme::workspace_backdrop(backdrop, picker_matte, prefs.theme);
         let cleartype = backdrop == BackdropPref::Solid && prefs.solid_cleartype;
+        let renderer_badge_visible = show_statusbar && prefs.show_perf_info;
+        self.watch_renderer_badge(renderer_badge_visible, cx);
         let material_changed = self.applied_backdrop != Some((backdrop, cleartype));
         if material_changed {
             let was_glass = matches!(self.applied_backdrop, Some((BackdropPref::Glass, _)));
