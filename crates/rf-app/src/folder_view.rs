@@ -29,6 +29,7 @@ use crate::theme::{self, Palette};
 
 /// Details columns that are as wide as what they show.
 mod auto_cols;
+mod list_prefix;
 /// Columns for any Windows property (the "Diğer sütunlar…" columns).
 pub(crate) mod prop_cols;
 /// The Photos layout: justified rows of pictures under month headers.
@@ -585,6 +586,12 @@ struct View {
     len: usize,
 }
 
+impl View {
+    fn matches(&self, len: usize, filter: &Filter, sort: SortSpec, group: GroupBy, then: SortThen) -> bool {
+        self.len == len && self.spec.0 == *filter && self.spec.1 == sort && self.spec.2 == group && self.spec.3 == then
+    }
+}
+
 fn compute_view(entries: &[Entry], filter: &Filter, sort: SortSpec, then: SortThen, group: GroupBy, extra: Extra) -> View {
     compute_view_ranked(entries, filter, sort, then, group, extra, None)
 }
@@ -654,6 +661,8 @@ fn view_from_sorted(entries: &[Entry], sorted: Arc<Vec<u32>>, filter: &Filter, s
 
 enum Msg {
     Batch(Vec<Entry>),
+    /// A coalesced, append-only directory prefix, or its terminal packet.
+    Prefix(list_prefix::Delivery),
     /// Final sorted view computed on the listing thread (keeps big sorts off the UI thread).
     View(View),
     /// Search hits: entries plus their parent folders.
@@ -2896,6 +2905,8 @@ impl FolderView {
                 .ok();
         } else {
         let spec = (self.filter.clone(), self.sort, self.group, self.sort_then);
+        let stream = !soft && matches!(self.location(), Location::Path(_))
+            && list_prefix::supported(self.sort, self.group, self.sort_then, self.props.sort_active());
         std::thread::Builder::new()
             .name("rf-list".into())
             .spawn(move || {
@@ -2919,6 +2930,19 @@ impl FolderView {
                                 None => format!("{e:#}"),
                             }),
                     },
+                    None if stream && !rf_win::localized::is_network(&path) => {
+                        let mut publisher = list_prefix::Publisher::new(&spec.0, spec.1);
+                        let stopped = || cancel.load(Ordering::Relaxed) || tx.is_closed();
+                        let result = rf_win::list_dir(&path, list_prefix::BATCH, &stopped, &mut |batch| {
+                            if !stopped() && let Some(packet) = publisher.push(batch, Instant::now) {
+                                let _ = tx.unbounded_send(Msg::Prefix(packet));
+                            }
+                        });
+                        if !stopped() {
+                            let _ = tx.unbounded_send(Msg::Prefix(publisher.finish(result.map_err(|e| e.to_string()))));
+                        }
+                        return;
+                    }
                     None => rf_win::list_dir(&path, 512, &|| cancel.load(Ordering::Relaxed), &mut |b| {
                         all.extend(b.iter().cloned());
                         let _ = tx2.unbounded_send(Msg::Batch(b));
@@ -2950,9 +2974,16 @@ impl FolderView {
         cx.notify();
     }
 
-    fn apply(&mut self, generation: u64, msgs: Vec<Msg>, cx: &mut Context<Self>) {
+    fn apply(&mut self, generation: u64, mut msgs: Vec<Msg>, cx: &mut Context<Self>) {
         if generation != self.generation {
             return;
+        }
+        // The last delta, its view and completion travel together; draining the channel
+        // between a separate View and Done must not cause another full sort on the UI.
+        if let Some(Msg::Prefix(packet)) = msgs.last_mut()
+            && let Some(result) = packet.finished.take()
+        {
+            msgs.push(Msg::Done(result));
         }
         if self.soft_pending.is_some() {
             self.apply_soft(msgs, cx);
@@ -2961,9 +2992,18 @@ impl FolderView {
         let entries_before = self.entries.len();
         let mut done = false;
         let mut view = None;
+        let mut stream = false;
         for m in msgs {
             match m {
                 Msg::View(v) => view = Some(v),
+                Msg::Prefix(packet) => {
+                    stream = true;
+                    if !packet.delta.is_empty() {
+                        self.entries.extend(packet.delta);
+                        self.entries_gen += 1;
+                    }
+                    view = packet.order;
+                }
                 Msg::Batch(b) => {
                     self.entries.extend(b);
                     self.entries_gen += 1;
@@ -3047,9 +3087,9 @@ impl FolderView {
             }
         }
         // Small folders: keep fully sorted while streaming. Huge folders: append now, sort once at the end.
-        if done && self.try_install_view(view) {
+        if (done || stream) && self.try_install_view(view, stream) {
             // sorted on the listing thread
-        } else if done || self.entries.len() <= 20_000 || self.group != GroupBy::None {
+        } else if done || self.entries.len() <= list_prefix::ORDER_LIMIT || self.group != GroupBy::None {
             self.rebuild_visible();
         } else {
             // A filtered view can have fewer rows than entries already processed.
@@ -3190,7 +3230,7 @@ impl FolderView {
         for m in msgs {
             match m {
                 Msg::View(v) => view = Some(v),
-                Msg::Batch(b) => {
+                Msg::Batch(b) | Msg::Prefix(list_prefix::Delivery { delta: b, .. }) => {
                     if let Some(pending) = self.soft_pending.as_mut() {
                         pending.entries.extend(b);
                     }
@@ -3309,7 +3349,7 @@ impl FolderView {
         if let Some(s) = sorted {
             self.sorted_cache = Some((self.sort, self.entries_gen, Arc::new(s)));
         }
-        if !self.try_install_view(view) {
+        if !self.try_install_view(view, false) {
             self.rebuild_visible();
         }
         // measured folder sizes go back into the fresh entries (before the cursor is placed)
@@ -3411,7 +3451,7 @@ impl FolderView {
                 }
             }
         };
-        self.install_view(view);
+        self.install_view(view, false);
     }
 
     /// Path → (order, name) of the first tag of every tagged item (for grouping by tag).
@@ -3516,18 +3556,19 @@ impl FolderView {
     }
 
     /// Uses a view computed elsewhere if it still matches the current entries and settings.
-    fn try_install_view(&mut self, view: Option<View>) -> bool {
-        match view {
-            // (a grouping that needs the tag store or the parents was not computed off this thread)
-            Some(v) if v.len == self.entries.len() && v.spec == (self.filter.clone(), self.sort, self.group, self.sort_then) && !self.group.needs_extra() => {
-                self.install_view(v);
-                true
-            }
-            _ => false,
+    fn try_install_view(&mut self, view: Option<View>, stream: bool) -> bool {
+        let Some(v) = view else { return false };
+        if !v.matches(self.entries.len(), &self.filter, self.sort, self.group, self.sort_then)
+            || self.group.needs_extra()
+            || (stream && !list_prefix::supported(self.sort, self.group, self.sort_then, self.props.sort_active()))
+        {
+            return false;
         }
+        self.install_view(v, stream);
+        true
     }
 
-    fn install_view(&mut self, view: View) {
+    fn install_view(&mut self, view: View, stream: bool) {
         // (installed only when it matches the current entries: see try_install_view)
         let cursor_entry = self.cursor.and_then(|i| self.visible.get(i)).copied();
         let anchor_entry = self.anchor.and_then(|i| self.visible.get(i)).copied();
@@ -3557,7 +3598,11 @@ impl FolderView {
             (self.rows, self.row_of_vi, self.visible) = (rows, row_of_vi, visible);
         }
         // Never act on items the user can't see (filtered out / hidden).
-        if !self.selected.is_empty() {
+        if stream {
+            // Verified ungrouped prefixes show exactly the entries accepted by the
+            // current filter. Check the selection, not every item in the directory.
+            self.selected.retain(|&i| self.entries.get(i as usize).is_some_and(|e| self.filter.accepts(e)));
+        } else if !self.selected.is_empty() {
             let vis: HashSet<u32> = self.visible.iter().copied().collect();
             self.selected.retain(|e| vis.contains(e));
         }
