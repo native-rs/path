@@ -1,0 +1,68 @@
+name: Windows PowerShell 5.1 offline reporter fixture (no app / no Rust)
+on:
+  push:
+    branches: ['qa/path-opening-reporter-ps51']
+permissions:
+  contents: read
+jobs:
+  reporter:
+    if: github.repository == 'native-rs/path' && github.ref == 'refs/heads/qa/path-opening-reporter-ps51' && github.event_name == 'push' && !github.event.deleted
+    runs-on: windows-2025
+    timeout-minutes: 3
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Synthetic strings only, old WinPS 5.1 JSON vs scalar append
+        timeout-minutes: 2
+        run: |
+          $pin='f064d5938c849ceaf27b49f334094dd29b557ede'
+          if((git rev-parse HEAD^).Trim() -cne $pin){throw 'Wrong originating reporter replay'}
+          $want=@('tools/path-reporter-fixture/reporter-repro.ps1','tools/path-reporter-fixture/flat-reporter.ps1',
+            'tools/path-reporter-fixture/reporter-flat-test.ps1','.github/workflows/path-opening-reporter-ps51.yml')
+          $actual=@(git diff --name-only --no-renames $pin HEAD)
+          if($LASTEXITCODE -ne 0 -or $null -ne (Compare-Object $actual $want -CaseSensitive)){throw 'Only reporter fixture files allowed'}
+          $out=Join-Path $env:RUNNER_TEMP 'path-reporter-ps51-evidence'
+          $work=Join-Path $env:RUNNER_TEMP 'path-reporter-only-fixture'
+          $null=New-Item -ItemType Directory -Force $out,$work
+          foreach($name in 'reporter-repro.ps1','flat-reporter.ps1','reporter-flat-test.ps1'){
+            $source=(Resolve-Path ('tools/path-reporter-fixture/'+$name)).Path
+            [IO.File]::WriteAllText((Join-Path $work $name),[IO.File]::ReadAllText($source),[Text.UTF8Encoding]::new($true))
+          }
+          function Test-Offline([string]$Label,[string]$File,[string]$Argument,[int]$Limit) {
+            $inputRoot=Join-Path $work ('synthetic-'+$Label)
+            $stdout=Join-Path $out ($Label+'.out.txt')
+            $stderr=Join-Path $out ($Label+'.err.txt')
+            $script=Join-Path $work $File
+            $child=Start-Process powershell.exe -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr -ArgumentList "-NoLogo -NoProfile -File ""$script"" -Root ""$inputRoot"" $Argument"
+            $timedOut=!$child.WaitForExit($Limit)
+            if($timedOut){$child.Kill();$null=$child.WaitForExit(2000)}
+            $child.Refresh()
+            $exitCode=if($child.HasExited){$child.ExitCode}else{-999}
+            $size=0
+            $json=Join-Path $inputRoot ($Label+'.json')
+            if(Test-Path -LiteralPath $json){$size=(Get-Item -LiteralPath $json).Length}
+            $row="$Label timedout=$timedOut exit=$exitCode bytes=$size"
+            $row|Tee-Object -FilePath (Join-Path $out 'status.txt') -Append
+            Get-Content -LiteralPath $stdout
+            Get-Content -LiteralPath $stderr
+            if ($Label -in 'initial','new') {
+              if($timedOut -or $exitCode -ne 0){throw "Required reporter control failed $row"}
+            }
+          }
+          Test-Offline initial 'reporter-repro.ps1' '-Mode initial' 10000
+          Test-Offline actual 'reporter-repro.ps1' '-Mode actual' 6000
+          Test-Offline flat 'reporter-repro.ps1' '-Mode flat' 6000
+          Test-Offline new 'reporter-flat-test.ps1' '' 15000
+      - name: Keep short logs only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: path-reporter-ps51-evidence
+          retention-days: 7
+          if-no-files-found: warn
+          path: ${{ runner.temp }}/path-reporter-ps51-evidence/*
