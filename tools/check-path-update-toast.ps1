@@ -33,6 +33,26 @@ function Capture-Window([string] $Out, $Rect) {
     } catch { $bmp.Dispose(); throw }
     finally { $g.Dispose() }
 }
+
+function Probe-Failure([string] $Scenario, [string] $Profile, [string] $Reason) {
+    $out = Join-Path $Screenshots ("failure-" + $Scenario)
+    @{ case=$Scenario; reason=$Reason; pid=$script:RF.Id; window=$script:RF.MainWindowTitle; source=$env:GITHUB_SHA } |
+        ConvertTo-Json | Set-Content -LiteralPath "$out.json" -Encoding utf8NoBOM
+    if (Test-Path -LiteralPath (Join-Path $Profile 'Path.log')) {
+        Copy-Item -LiteralPath (Join-Path $Profile 'Path.log') -Destination "$out.log"
+    }
+    if ($script:RF.HasExited -or $script:RF.MainWindowHandle -eq [IntPtr]::Zero) { return }
+    try { Shot-Screen "$out.png" } catch { Write-Warning $_ }
+    try {
+        $root = [System.Windows.Automation.AutomationElement]::FromHandle($script:RF.MainWindowHandle)
+        $els = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+        @($els | Select-Object -First 240 | ForEach-Object {
+            @{ name=$_.Current.Name; id=$_.Current.AutomationId; type=$_.Current.ControlType.ProgrammaticName;
+               bounds=$_.Current.BoundingRectangle.ToString(); offscreen=$_.Current.IsOffscreen }
+        }) | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath "$out-uia.json" -Encoding utf8NoBOM
+    } catch { Write-Warning $_ }
+}
+
 function Count-DominantColor($Img,$W,$R,[string] $Hex) {
     $wanted = [Drawing.ColorTranslator]::FromHtml($Hex)
     $x1=[Math]::Max(0,[int]$R.Left-$W.L+1); $x2=[Math]::Min($Img.Width-1,[int]$R.Right-$W.L-1)
@@ -53,6 +73,8 @@ function Count-DominantColor($Img,$W,$R,[string] $Hex) {
 $report = @{
     binary_sha256 = (Get-FileHash -LiteralPath $Binary -Algorithm SHA256).Hash.ToLowerInvariant()
     source = $env:GITHUB_SHA
+    product_patch = 'a9270bac674a821cebc7514817c52e21ace70a8f'
+    test_exe_variant = 'Same product source; transient QA-only startup seam for existing fake updater'
     product_type = (Get-CimInstance Win32_OperatingSystem).ProductType
     os = (Get-CimInstance Win32_OperatingSystem).Caption
     entry_point = 'Path.exe main folder, built-in RUSTYFILES_FAKE_UPDATE=1, no install or real update'
@@ -86,8 +108,11 @@ restore_session = false
         RUSTYFILES_NO_INDEX = '1'
         RUSTYFILES_NO_DOCK = '1'
         RUSTYFILES_FAKE_UPDATE = '1'
+        PATH_QA_UPDATE_TOAST = '1'
     } -PassThru
     try {
+        @{ case=$case.name; binary_sha256=$report.binary_sha256; pid=$script:RF.Id } | ConvertTo-Json |
+            Set-Content -LiteralPath (Join-Path $Screenshots ("launch-" + $case.name + ".json")) -Encoding utf8NoBOM
         for ($i=0; $i -lt 180; $i++) {
             $script:RF.Refresh()
             if ($script:RF.HasExited) { throw 'Path exited early' }
@@ -104,7 +129,7 @@ restore_session = false
             if ($title) { break }
             Start-Sleep -Milliseconds 100
         }
-        if (!$title) { throw 'Fake updater did not reach the Path ready notification' }
+        if (!$title) { throw 'Visible Ready text not found; inspect fake-ready log marker and UIA tree' }
         $apply = Find-ToastText 'Restart'
         $later = Find-ToastText 'Later'
         if (!$apply -or !$later) { throw 'Missing toast actions' }
@@ -124,6 +149,10 @@ restore_session = false
         if (Find-ToastText 'New version ready: Path 9.9.9') { throw 'Later did not dismiss that version' }
         $report.cases += @{theme=$case.theme; accent=$case.accent; background=$case.bg; background_pixel_fraction=$fill; accent_pixel_fraction=$cta; later_dismissed=$true}
         if (!$script:RF.CloseMainWindow() -or !$script:RF.WaitForExit(7000)) { throw 'Path did not close normally' }
+    } catch {
+        $why = $_
+        try { Probe-Failure $case.name $view $why.Exception.Message } catch { Write-Warning $_ }
+        throw $why
     } finally {
         if (!$script:RF.HasExited) { Stop-RF }
         $script:RF.Dispose()
