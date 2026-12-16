@@ -1,0 +1,74 @@
+name: Public Path 0.3.72 and Arke 0.13.2 Windows navigation pilot (no installs)
+on:
+  push:
+    branches: ['qa/path-arke-public-baseline']
+permissions:
+  contents: read
+concurrency:
+  group: path-arke-public-baseline
+  cancel-in-progress: false
+jobs:
+  public-binary-pilot:
+    if: github.repository == 'native-rs/path' && github.ref == 'refs/heads/qa/path-arke-public-baseline' && github.event_name == 'push' && !github.event.deleted
+    runs-on: windows-2025
+    timeout-minutes: 8
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Pin official release bytes and unpack only selected Path files
+        timeout-minutes: 2
+        run: |
+          $pin='febe01016df67d199645cbe674d52f638dec6899'
+          if((git rev-parse HEAD^).Trim() -cne $pin){throw 'Wrong evidence-only parent'}
+          $want=@('tools/path-public-ab/extract_path.py','tools/path-public-ab/pilot.ps1','tools/path-public-ab/PathAB-pilot.cs','.github/workflows/path-arke-public-baseline.yml')
+          $actual=@(git diff --name-only --no-renames $pin HEAD)
+          if($LASTEXITCODE -ne 0 -or $null -ne (Compare-Object $actual $want -CaseSensitive)){throw 'Only pilot harness changes allowed'}
+          $base=@($env:RUNNER_TEMP,(Join-Path $env:LOCALAPPDATA 'Temp'))|
+            Where-Object { (Test-Path -LiteralPath $_ -PathType Container) -and
+             ([IO.DriveInfo]::new([IO.Path]::GetPathRoot($_))).DriveFormat -eq 'NTFS' }|Select-Object -First 1
+          if(!$base){throw 'Fixture requires an existing isolated NTFS scratch root'}
+          $env:NATIVE_PILOT_NTFS_TEMP=[IO.Path]::GetFullPath($base)
+          "NATIVE_PILOT_NTFS_TEMP=$($env:NATIVE_PILOT_NTFS_TEMP)"|Out-File -Encoding utf8 -FilePath $env:GITHUB_ENV -Append
+          $r=Join-Path $env:NATIVE_PILOT_NTFS_TEMP 'native-path-arke-pilot'
+          if(Test-Path -LiteralPath $r){throw 'New hosted scratch must be empty'}
+          $null=New-Item -ItemType Directory $r
+          $setup=Join-Path $r 'path-setup.bytes'
+          $arke=Join-Path $r 'arke.exe'
+          Invoke-WebRequest 'https://github.com/native-rs/path/releases/download/v0.3.72/Path-Rebuilt-Preview-Setup-0.3.72.exe' -OutFile $setup -TimeoutSec 60
+          Invoke-WebRequest 'https://github.com/Koimsurai/Arke/releases/download/v0.13.2/arke-0.13.2.exe' -OutFile $arke -TimeoutSec 60
+          if((Get-FileHash $arke).Hash -cne 'B502EAC7CDC6E5BA76C9E73735E1626CF428C5A70B63474F16B0E678D7A21A98'){throw 'Unexpected portable Arke bytes'}
+          python -B tools/path-public-ab/extract_path.py $setup (Join-Path $r 'pathpkg')
+          if($LASTEXITCODE){exit $LASTEXITCODE}
+          $out=Join-Path $env:RUNNER_TEMP 'path-arke-public-baseline-evidence'
+          $null=New-Item -ItemType Directory -Force $out
+          foreach($image in $arke,(Join-Path $r 'pathpkg/current/Path.exe')){
+            $s=Get-AuthenticodeSignature -FilePath $image
+            "$([IO.Path]::GetFileName($image)) SHA256 $((Get-FileHash $image).Hash) Authenticode $($s.Status)" |
+              Out-File -FilePath (Join-Path $out 'binary-receipt.txt') -Encoding utf8 -Append
+          }
+      - name: Sequential owned windows, one shared 100k-file NTFS directory
+        timeout-minutes: 5
+        run: |
+          $r=Join-Path $env:NATIVE_PILOT_NTFS_TEMP 'native-path-arke-pilot'
+          $out=Join-Path $env:RUNNER_TEMP 'path-arke-public-baseline-evidence'
+          $h=Join-Path $r 'scripts'
+          $null=New-Item -ItemType Directory -Force $h
+          foreach($name in 'pilot.ps1','PathAB-pilot.cs'){
+            [IO.File]::WriteAllText((Join-Path $h $name),[IO.File]::ReadAllText((Resolve-Path ('tools/path-public-ab/'+$name)).Path),[Text.UTF8Encoding]::new($true))
+          }
+          Copy-Item tools/path-open-qa/flat-reporter.ps1 $h
+          powershell.exe -STA -NoLogo -NoProfile -File (Join-Path $h 'pilot.ps1') -Root $r -Harness $h -Out $out
+          if($LASTEXITCODE){exit $LASTEXITCODE}
+      - name: Keep scalar observations, exact binary receipt and only owned client images
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: path-arke-public-baseline-evidence
+          retention-days: 7
+          if-no-files-found: warn
+          path: ${{ runner.temp }}/path-arke-public-baseline-evidence/*
