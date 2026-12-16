@@ -1,0 +1,77 @@
+name: Path Alt+Space exact retained PE, focused Mouse Settings proof (no build)
+on:
+  push:
+    branches: ['qa/path-settings-refresh-focus-replay']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  retained-focus:
+    if: github.repository == 'native-rs/path' && github.ref == 'refs/heads/qa/path-settings-refresh-focus-replay' && github.event_name == 'push' && !github.event.deleted
+    runs-on: windows-2025
+    timeout-minutes: 8
+    env:
+      PIN: 3162ac99fc7693855a828a04c2db5d5e589e4cd7
+      QA_PATH_HASH: 80dd2a3e362b0ccb9968f483a09c72b70da61a12c318d95d873ce17bfb09f46a
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify original untouched test and prepare owned fixture
+        run: |
+          if((git rev-parse HEAD^).Trim() -cne $env:PIN){throw 'Original QA source parent mismatch'}
+          if((git rev-parse 'HEAD^1^{tree}').Trim() -cne 'f6af9d07ff54675561eab97895160399501db4ee'){throw 'Original QA tree mismatch'}
+          $allow=@('.github/workflows/path-settings-refresh-focus-replay.yml','tools/path-settings-refresh/focus-replay.ps1')
+          if($null -ne (Compare-Object @(git diff --name-only --no-renames $env:PIN HEAD) $allow -CaseSensitive)){throw 'No preserved runtime, binary or app source may change'}
+          $base=@($env:RUNNER_TEMP,(Join-Path $env:LOCALAPPDATA 'Temp'))|
+            Where-Object { (Test-Path -LiteralPath $_ -PathType Container) -and
+              ([IO.DriveInfo]::new([IO.Path]::GetPathRoot($_))).DriveFormat -eq 'NTFS' }|Select-Object -First 1
+          if(!$base){throw 'Fixture requires an existing isolated NTFS scratch root'}
+          $env:NATIVE_PILOT_NTFS_TEMP=[IO.Path]::GetFullPath($base)
+          "NATIVE_PILOT_NTFS_TEMP=$($env:NATIVE_PILOT_NTFS_TEMP)"|Out-File -Encoding utf8 -FilePath $env:GITHUB_ENV -Append
+          $r=Join-Path $env:NATIVE_PILOT_NTFS_TEMP 'native-path-arke-pilot'
+          if(Test-Path -LiteralPath $r){throw 'New hosted scratch must be empty'}
+          $null=New-Item -ItemType Directory $r
+          $setup=Join-Path $r 'path-setup.bytes'
+          Invoke-WebRequest 'https://github.com/native-rs/path/releases/download/v0.3.72/Path-Rebuilt-Preview-Setup-0.3.72.exe' -OutFile $setup -TimeoutSec 60
+          python -B tools/path-settings-refresh/extract_path.py $setup (Join-Path $r 'pathpkg')
+          if($LASTEXITCODE){exit $LASTEXITCODE}
+      - name: Retrieve exactly the retained instrumented Path.exe (no Rust)
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: '17035891798'
+          run-id: '49870789199'
+          github-token: ${{ github.token }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/retained-focus-pe
+      - name: Exact focus case and only the named generated catalogue record
+        timeout-minutes: 3
+        run: |
+          $r=Join-Path $env:NATIVE_PILOT_NTFS_TEMP 'native-path-arke-pilot'
+          $bundle=Join-Path $r 'qa-build'
+          $out=Join-Path $env:RUNNER_TEMP 'path-settings-focus-replay-evidence'
+          $h=Join-Path $r 'scripts'
+          $null=New-Item -ItemType Directory -Force $bundle,$out,$h
+          $unpacked=Join-Path $env:RUNNER_TEMP 'retained-focus-pe/Path.exe'
+          if((Get-FileHash $unpacked).Hash.ToLowerInvariant() -cne $env:QA_PATH_HASH){throw 'Retained PE SHA-256 does not match'}
+          Copy-Item $unpacked $bundle
+          Copy-Item (Join-Path $r 'pathpkg/current/directlook.exe') $bundle
+          "Path.exe sha256=$env:QA_PATH_HASH original=$env:PIN original-run=49870789199 original-artifact=17035891798; no Rust build or installation" |
+            Out-File -FilePath (Join-Path $out 'binary-receipt.txt') -Encoding utf8
+          foreach($name in 'quick-sources.ps1','QuickSourceDriver.cs','flat-reporter.ps1','focus-replay.ps1'){
+            [IO.File]::WriteAllText((Join-Path $h $name),[IO.File]::ReadAllText((Resolve-Path ('tools/path-settings-refresh/'+$name)).Path),[Text.UTF8Encoding]::new($true))
+          }
+          powershell.exe -STA -NoLogo -NoProfile -File (Join-Path $h 'focus-replay.ps1') -Root $r -Harness $h -Out $out
+          if($LASTEXITCODE){exit $LASTEXITCODE}
+      - name: Preserve focused fixtures, raw gate verdict and one static named row
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: path-settings-focus-replay-evidence
+          retention-days: 7
+          if-no-files-found: warn
+          path: ${{ runner.temp }}/path-settings-focus-replay-evidence/*
