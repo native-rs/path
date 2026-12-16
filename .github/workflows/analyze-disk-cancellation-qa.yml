@@ -1,0 +1,70 @@
+name: Analyze Disk scanner cancellation QA (no release)
+
+on:
+  push:
+    branches: ['qa/analyze-disk-cancellation']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: analyze-disk-cancellation-qa
+  cancel-in-progress: false
+
+jobs:
+  scan:
+    if: github.repository == 'native-rs/path' && github.ref == 'refs/heads/qa/analyze-disk-cancellation' && github.event_name == 'push' && !github.event.deleted
+    runs-on: windows-2025
+    timeout-minutes: 25
+    env:
+      PIN: 06adeaf67eafd74067c10e2618a6c7a31d00fd47
+      CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 4
+          persist-credentials: false
+      - name: Pin unchanged production parent and small scanner-only candidate
+        run: |
+          if((git rev-parse HEAD~3).Trim() -cne $env:PIN){throw 'Wrong immutable production source'}
+          $want=@('crates/rf-win/src/search.rs','crates/rf-win/src/diskusage.rs','crates/rf-app/src/disk_usage.rs',
+            'crates/rf-win/examples/diskusage_scan_qa.rs','tools/disk-scan-qa/measure.ps1','.github/workflows/analyze-disk-cancellation-qa.yml')
+          $actual=@(git diff --name-only --no-renames $env:PIN HEAD)
+          if($LASTEXITCODE -ne 0 -or $null -ne (Compare-Object $actual $want -CaseSensitive)){throw 'Only scanner, timing and QA files allowed'}
+      - name: Build scanner example B and matched A, never the Path GUI
+        timeout-minutes: 16
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          if($LASTEXITCODE){exit $LASTEXITCODE}
+          $env:CARGO_TARGET_DIR=Join-Path $env:RUNNER_TEMP 'native-disk-qa-target'
+          $candidate=Join-Path $env:RUNNER_TEMP 'disk-scan-B.exe'
+          $base=Join-Path $env:RUNNER_TEMP 'disk-scan-A.exe'
+          $built=Join-Path $env:CARGO_TARGET_DIR 'fast/examples/diskusage_scan_qa.exe'
+          cargo +1.100.1 build --locked --profile fast -p rf-win --example diskusage_scan_qa
+          if($LASTEXITCODE){exit $LASTEXITCODE}
+          Copy-Item $built $candidate
+          # Exactly the instrumentation-only parent of the cancellation commit.
+          git restore --source=HEAD~2 --worktree -- crates/rf-win/src/search.rs crates/rf-win/src/diskusage.rs
+          if($LASTEXITCODE){exit $LASTEXITCODE}
+          cargo +1.100.1 build --locked --profile fast -p rf-win --example diskusage_scan_qa
+          if($LASTEXITCODE){exit $LASTEXITCODE}
+          Copy-Item $built $base
+          if ((Get-FileHash $base).Hash -ceq (Get-FileHash $candidate).Hash){throw 'A/B binary parity unexpected'}
+      - name: Walk matching NTFS tree and cancel inside flat folder
+        timeout-minutes: 7
+        run: |
+          $base=Join-Path $env:RUNNER_TEMP 'disk-scan-A.exe'
+          $candidate=Join-Path $env:RUNNER_TEMP 'disk-scan-B.exe'
+          $evidence=Join-Path $env:RUNNER_TEMP 'native-disk-cancel-evidence'
+          ./tools/disk-scan-qa/measure.ps1 -Base $base -Candidate $candidate -Out $evidence
+      - name: Retain timings, exact-count evidence and failure diagnostics
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-disk-cancel-evidence
+          retention-days: 7
+          if-no-files-found: warn
+          path: ${{ runner.temp }}/native-disk-cancel-evidence/*
