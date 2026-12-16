@@ -18,6 +18,7 @@
 //! rights, so the table comes from the helper behind the administrator switch (`rf_elevate`); [`DiskScan::start_with`] takes
 //! that as a first try and falls back to the walk whenever it gives nothing.
 
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -26,7 +27,7 @@ use parking_lot::Mutex;
 use rf_core::attrs;
 
 use crate::mft::Table;
-use crate::search::for_each_raw;
+use crate::search::for_each_raw_until;
 use crate::wide::from_wide;
 
 const DIR: u8 = 1;
@@ -98,14 +99,17 @@ fn walk<'s>(sc: &rayon::Scope<'s>, b: &'s Build<'s>, dir: PathBuf, id: u32) {
     }
     let (mut names, mut lens, mut sizes, mut flags, mut subs) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let (mut bytes, mut entries) = (0u64, 0u64);
-    let r = for_each_raw(&dir, |d| {
+    let r = for_each_raw_until(&dir, |d| {
+        if b.cancel.load(Ordering::Relaxed) {
+            return ControlFlow::Break(());
+        }
         let n = &d.cFileName;
         if n[0] == b'.' as u16 && (n[1] == 0 || (n[1] == b'.' as u16 && n[2] == 0)) {
-            return;
+            return ControlFlow::Continue(());
         }
         let a = d.dwFileAttributes;
         if a & attrs::REPARSE_POINT != 0 {
-            return;
+            return ControlFlow::Continue(());
         }
         let name = from_wide(n);
         let is_dir = a & attrs::DIRECTORY != 0;
@@ -119,6 +123,7 @@ fn walk<'s>(sc: &rayon::Scope<'s>, b: &'s Build<'s>, dir: PathBuf, id: u32) {
         flags.push(if is_dir { DIR } else { 0 });
         bytes += size;
         entries += 1;
+        ControlFlow::Continue(())
     });
     if r.is_err() {
         b.skipped.fetch_add(1, Ordering::Relaxed);
@@ -130,6 +135,9 @@ fn walk<'s>(sc: &rayon::Scope<'s>, b: &'s Build<'s>, dir: PathBuf, id: u32) {
     b.progress.bytes.fetch_add(bytes, Ordering::Relaxed);
     let base = b.next.fetch_add(lens.len() as u32, Ordering::Relaxed);
     for (k, name) in subs {
+        if b.cancel.load(Ordering::Relaxed) {
+            break;
+        }
         let sub = dir.join(name);
         let child = base + k;
         sc.spawn(move |sc| walk(sc, b, sub, child));
