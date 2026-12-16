@@ -41,7 +41,7 @@ public static class PathV3Test {
     [DllImport("user32.dll")] public static extern bool EnableWindow(IntPtr hwnd, bool enabled);
     public static void KeyPress(IntPtr parent, int id, int key) {
         IntPtr h=GetDlgItem(parent,id);
-        if(h==IntPtr.Zero || !PostMessageW(h,0x100,(IntPtr)key,(IntPtr)1) || !PostMessageW(h,0x101,(IntPtr)key,(IntPtr)0xC0000001L)) throw new Exception("Could not post key");
+        if(h==IntPtr.Zero || !PostMessageW(h,0x100,(IntPtr)key,(IntPtr)1) || !PostMessageW(h,0x101,(IntPtr)key,new IntPtr(0xC0000001L))) throw new Exception("Could not post key");
     }
     [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left, Top, Right, Bottom; }
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
@@ -273,6 +273,11 @@ function Invoke-UpgradeUI([bool] $Cancel, [string] $Directory, [string] $Kind) {
         }
         Assert-WindowText $hwnd 101 'Открыть после обновления'
         $check = [PathV3Test]::GetDlgItem($hwnd,101)
+        if ($Cancel) {
+            $null = [PathV3Test]::Message($hwnd,101,0xF5,0,0)
+            Capture $hwnd "$Kind-on" @(101)
+            $null = [PathV3Test]::Message($hwnd,101,0xF5,0,0)
+        }
         $uia = [System.Windows.Automation.AutomationElement]::FromHandle($check)
         if ($uia.Current.ControlType -ne [System.Windows.Automation.ControlType]::CheckBox -or
             $uia.Current.Name -cne 'Открыть после обновления') { throw 'Incorrect accessible checkbox name or role' }
