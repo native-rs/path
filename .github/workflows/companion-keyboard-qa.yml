@@ -1,0 +1,60 @@
+name: Find and Disk keyboard and pointer QA (no release)
+
+on:
+  push:
+    branches: ['qa/companion-find-disk-keyboard-v1']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: companion-find-disk-keyboard-v1
+  cancel-in-progress: false
+
+jobs:
+  companions:
+    if: github.repository == 'native-rs/path' && github.ref == 'refs/heads/qa/companion-find-disk-keyboard-v1' && github.event_name == 'push' && !github.event.deleted
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      PIN: 06adeaf67eafd74067c10e2618a6c7a31d00fd47
+      CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Pin production parent and companion-only changes
+        run: |
+          $p=(git show -s --format=%P HEAD).Trim()
+          if($LASTEXITCODE -ne 0 -or $p -cne $env:PIN){throw 'Wrong parent'}
+          $want=@('preview/crates/path-app/src/tools/mod.rs','preview/crates/path-app/src/tools/keyboard.rs',
+            'tools/companion-qa/measure.ps1','.github/workflows/companion-keyboard-qa.yml')
+          $actual=@(git diff --name-only --no-renames $p HEAD)
+          if($LASTEXITCODE -ne 0 -or $null -ne (Compare-Object $actual $want -CaseSensitive)){throw 'Only companion source and QA files allowed'}
+      - name: Build standalone Find and Disk only
+        timeout-minutes: 30
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          if($LASTEXITCODE){exit $LASTEXITCODE}
+          $env:CARGO_TARGET_DIR=Join-Path $env:RUNNER_TEMP 'native-companion-target'
+          cargo +1.100.1 build --locked --profile fast --manifest-path preview/Cargo.toml -p path-app --bin Find --bin Disk
+          if($LASTEXITCODE){exit $LASTEXITCODE}
+      - name: Exercise real keys, scoped clipboard, list selection and mouse in each companion
+        timeout-minutes: 5
+        run: |
+          $target=Join-Path $env:RUNNER_TEMP 'native-companion-target/fast'
+          $evidence=Join-Path $env:RUNNER_TEMP 'companion-keyboard-evidence'
+          powershell.exe -STA -NoLogo -NoProfile -File tools/companion-qa/measure.ps1 -BinDir $target -Out $evidence
+          if($LASTEXITCODE){exit $LASTEXITCODE}
+      - name: Retain evidence if the build reached the UI
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: companion-keyboard-evidence
+          retention-days: 7
+          if-no-files-found: warn
+          path: ${{ runner.temp }}/companion-keyboard-evidence/*
