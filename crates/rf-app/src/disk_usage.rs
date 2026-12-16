@@ -729,7 +729,8 @@ impl DiskUsageView {
     /// Provisional logical bytes only. No selection, path actions or unknown-total percentages.
     fn render_live(&mut self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let live = self.live.as_ref().expect("a provisional snapshot exists");
-        let mut map = div().relative().size_full().overflow_hidden();
+        let mut map = div().id("du-live-map").role(Role::Group).aria_label(t!("Kısmi görünüm: yalnızca taranan veriler"))
+            .relative().size_full().overflow_hidden();
         if let Some(area) = self.live_area {
             let (w, h) = (f32::from(area.width), f32::from(area.height));
             let key = (live.revision, w as i32, h as i32);
@@ -745,7 +746,7 @@ impl DiskUsageView {
             }
         }
         if let Some((_, cells)) = &self.live_cells {
-            for (tile, rect) in live.tiles.iter().zip(cells) {
+            for (tile_idx, (tile, rect)) in live.tiles.iter().zip(cells).enumerate() {
                 if rect.w <= MIN_RECT || rect.h <= MIN_RECT {
                     continue;
                 }
@@ -757,7 +758,8 @@ impl DiskUsageView {
                     LiveLabel::Other => t!("Taranan diğer öğeler"),
                 };
                 map = map.child(
-                    div().absolute().left(px(rect.x)).top(px(rect.y)).w(px(rect.w)).h(px(rect.h))
+                    div().id(("du-live-tile", tile_idx)).role(Role::Group).aria_label(label.to_owned())
+                        .absolute().left(px(rect.x)).top(px(rect.y)).w(px(rect.w)).h(px(rect.h))
                         .rounded(theme::RADIUS_SM).border_1().border_color(p.border).bg(p.hover)
                         .overflow_hidden().p_1p5()
                         .when(readable, |d| d.child(
