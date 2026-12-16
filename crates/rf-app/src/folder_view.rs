@@ -575,6 +575,11 @@ pub static QUICK_LOOK_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::A
 
 mod open_name_order;
 
+fn open_order_qa(path: &std::path::Path) -> bool {
+    option_env!("PATH_OPEN_ORDER_QA").is_some()
+        && std::env::var_os("PATH_OPEN_QA_ROOT").is_some_and(|p| std::path::Path::new(&p) == path)
+}
+
 /// Filter + sort + grouping result, computable on any thread.
 struct View {
     visible: Vec<u32>,
@@ -2903,6 +2908,9 @@ impl FolderView {
             .spawn(move || {
                 let tx2 = tx.clone();
                 let mut all: Vec<Entry> = Vec::new();
+                let qa = open_order_qa(&path);
+                let qa_pace = qa && std::env::var_os("PATH_OPEN_QA_PACE").is_some();
+                let qa_enum = std::time::Instant::now();
                 let r = match crate::archive_view::split(&path) {
                     // inside an archive: list its entries like a folder
                     // a protected archive asks for its password first (zip lists without one,
@@ -2924,13 +2932,30 @@ impl FolderView {
                     None => rf_win::list_dir(&path, 512, &|| cancel.load(Ordering::Relaxed), &mut |b| {
                         all.extend(b.iter().cloned());
                         let _ = tx2.unbounded_send(Msg::Batch(b));
+                        if qa_pace && all.len() < 22_000 {
+                            // Proof lane only. Both arms are paced identically; not a latency test.
+                            std::thread::sleep(Duration::from_millis(6));
+                        }
                     })
                     .map_err(|e| e.to_string()),
                 };
                 // (a sort by tag or path is made from ranks the view makes after the listing: a by-name view
                 // made here would be thrown away)
                 if r.is_ok() && !cancel.load(Ordering::Relaxed) && !spec.1.key.needs_ranks() {
-                    let _ = tx.unbounded_send(Msg::View(compute_view(&all, &spec.0, spec.1, spec.3, spec.2, None)));
+                    let qa_worker = std::time::Instant::now();
+                    let view = compute_view(&all, &spec.0, spec.1, spec.3, spec.2, None);
+                    if qa {
+                        use std::hash::{DefaultHasher, Hash, Hasher};
+                        let enum_us = (qa_worker - qa_enum).as_micros();
+                        let sort_us = qa_worker.elapsed().as_micros();
+                        let mut h = DefaultHasher::new();
+                        for &i in view.sorted.iter() {
+                            let e = &all[i as usize];
+                            (&e.name, e.size, e.modified_ms, e.created_ms, e.attrs, e.is_dir()).hash(&mut h);
+                        }
+                        log::info!("OPEN_QA_WORKER rows={} digest={:016x} enum_us={enum_us} sort_us={sort_us}", all.len(), h.finish());
+                    }
+                    let _ = tx.unbounded_send(Msg::View(view));
                 }
                 let _ = tx.unbounded_send(Msg::Done(r.map_err(|e| e.to_string())));
             })
@@ -2961,6 +2986,8 @@ impl FolderView {
             return;
         }
         let entries_before = self.entries.len();
+        let qa = matches!(self.location(), Location::Path(path) if open_order_qa(path));
+        let base = qa && std::env::var_os("PATH_OPEN_QA_BASE").is_some();
         let entries_gen_before = self.entries_gen;
         let append_only = msgs.iter().all(|m| matches!(m, Msg::Batch(_)));
         let mut done = false;
@@ -3051,10 +3078,15 @@ impl FolderView {
             }
         }
         // Small folders: keep fully sorted while streaming. Huge folders: append now, sort once at the end.
+        let delivery = std::time::Instant::now();
+        let mut mode = "sorted";
         if done && self.try_install_view(view) {
             // sorted on the listing thread
+            mode = "worker";
         } else if done || self.entries.len() <= 20_000 || self.group != GroupBy::None {
-            if !append_only || done || !self.extend_opening_order(entries_before, entries_gen_before, cx) {
+            if !base && append_only && !done && self.extend_opening_order(entries_before, entries_gen_before, cx) {
+                mode = "merged";
+            } else {
                 self.rebuild_visible();
             }
         } else {
@@ -3062,6 +3094,11 @@ impl FolderView {
             self.visible.extend((entries_before..self.entries.len())
                 .filter(|&i| self.filter.accepts(&self.entries[i]))
                 .map(|i| i as u32));
+            mode = "stream";
+        }
+        if qa && (self.entries.len() > entries_before || done) {
+            log::info!("OPEN_QA_APPLY old={} count={} vis={} mode={mode} done={done} apply_us={}",
+                entries_before, self.entries.len(), self.visible.len(), delivery.elapsed().as_micros());
         }
         if done {
             self.resort_for_sizes(cx);

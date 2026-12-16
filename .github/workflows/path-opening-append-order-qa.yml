@@ -1,0 +1,91 @@
+name: Path opening order exact A/A and A/B, plus scoped index (QA only)
+on:
+  push:
+    branches: ['qa/path-opening-append-order-win32']
+concurrency:
+  group: path-opening-append-order-win32
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  compare:
+    if: github.repository == 'native-rs/path' && github.ref == 'refs/heads/qa/path-opening-append-order-win32' && github.event_name == 'push' && !github.event.deleted
+    runs-on: windows-2025
+    timeout-minutes: 55
+    env:
+      PIN: 142d3e4316b9ed633a749f7a735070c836c58668
+      CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Pin the exact production-shaped candidate and QA-only difference
+        run: |
+          if((git rev-parse HEAD^).Trim() -cne $env:PIN){throw 'Wrong immutable candidate parent'}
+          $want=@('crates/rf-app/src/folder_view.rs','crates/rf-win/examples/index_build.rs',
+            'tools/path-open-qa/PathAB.cs','tools/path-open-qa/measure.ps1','.github/workflows/path-opening-append-order-qa.yml')
+          $actual=@(git diff --name-only --no-renames $env:PIN HEAD)
+          if($LASTEXITCODE -ne 0 -or $null -ne (Compare-Object $actual $want -CaseSensitive)){throw 'Only scoped QA files allowed'}
+      - name: Build Path and the existing index example in one build, no Setup
+        timeout-minutes: 43
+        id: build
+        env:
+          PATH_OPEN_ORDER_QA: '1'
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --target x86_64-pc-windows-msvc
+          if($LASTEXITCODE){exit $LASTEXITCODE}
+          cargo +1.100.1 build --locked --profile fast --target x86_64-pc-windows-msvc -p path-app -p rf-win --bin Path --example index_build
+          if($LASTEXITCODE){exit $LASTEXITCODE}
+      - name: Real Ctrl+L Enter navigation, first usable rows, final metadata, UI slice depth
+        timeout-minutes: 7
+        run: |
+          $bin=(Resolve-Path 'target/x86_64-pc-windows-msvc/fast/Path.exe').Path
+          $out=Join-Path $env:RUNNER_TEMP 'path-opening-order-evidence'
+          $testDir=Join-Path $env:RUNNER_TEMP 'path-opening-order-harness'
+          $null=New-Item -ItemType Directory -Force $testDir
+          $test=Join-Path $testDir 'measure-winps51.ps1'
+          $src=(Resolve-Path 'tools/path-open-qa/measure.ps1').Path
+          [IO.File]::WriteAllText($test,[IO.File]::ReadAllText($src),[Text.UTF8Encoding]::new($true))
+          Copy-Item 'tools/path-open-qa/PathAB.cs' $testDir
+          powershell.exe -STA -NoLogo -NoProfile -File $test -PathBin $bin -Seed installer/preview-settings.toml -Out $out
+          if($LASTEXITCODE){exit $LASTEXITCODE}
+      - name: First in-process Path index and saved query on a synthetic subfolder only
+        if: always() && steps.build.outcome == 'success'
+        timeout-minutes: 3
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or [int](Get-CimInstance Win32_OperatingSystem).ProductType -eq 1){throw 'Scoped Windows Server runner only'}
+          $work=Join-Path $env:RUNNER_TEMP ('path-index-scope-'+[guid]::NewGuid().ToString('N'))
+          if ([System.IO.DriveInfo]::new([System.IO.Path]::GetPathRoot($work)).DriveFormat -cne 'NTFS'){throw 'Index scope must be NTFS'}
+          $root=Join-Path $work 'index-fixture'
+          $out=Join-Path $env:RUNNER_TEMP 'path-opening-order-evidence'
+          $null=New-Item -ItemType Directory -Force $root,$out
+          $bytes=[byte[]]::new(4)
+          foreach($b in 0..63){
+            $d=(New-Item -ItemType Directory -Force (Join-Path $root ('group-{0:D3}' -f $b))).FullName
+            foreach($i in 0..255){[System.IO.File]::WriteAllBytes((Join-Path $d ('file-{0:D3}.tmp' -f $i)), $bytes)}
+          }
+          [System.IO.File]::WriteAllBytes((Join-Path $root 'group-000/marker-original.qatest'),$bytes)
+          $exe=(Resolve-Path 'target/x86_64-pc-windows-msvc/fast/examples/index_build.exe').Path
+          & $exe $work $root | Tee-Object -FilePath (Join-Path $out 'scoped-index.txt')
+          if($LASTEXITCODE){exit $LASTEXITCODE}
+      - name: Retain diagnostics even if matching fails
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: path-opening-order-evidence
+          retention-days: 7
+          if-no-files-found: warn
+          path: ${{ runner.temp }}/path-opening-order-evidence/*
+      - name: Preserve exact test binaries for non-build debugging
+        if: always() && steps.build.outcome == 'success'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: path-opening-order-qa-only-exes
+          retention-days: 2
+          path: |
+            target/x86_64-pc-windows-msvc/fast/Path.exe
+            target/x86_64-pc-windows-msvc/fast/examples/index_build.exe

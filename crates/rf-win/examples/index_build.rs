@@ -1,42 +1,51 @@
-//! How long the name index takes to build from nothing on a real folder or drive (the first start of HyperSearch), how big it is,
-//! and how fast it searches then. Only lists folders; it reads and changes no file.
-//! `cargo run --release -p rf-win --example index_build -- C:\ [pattern]`
-
-use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
-use std::time::Instant;
-
+//! Contained index timing, using the existing Index APIs, never a whole volume.
 use rf_win::nameindex::Index;
-
-fn private_mb() -> f64 {
-    rf_win::bench::process_memory(std::process::id()).map_or(0.0, |m| m.1 as f64 / 1048576.0)
-}
+use std::{path::PathBuf, sync::atomic::AtomicBool, time::Instant};
 
 fn main() {
-    let mut a = std::env::args().skip(1);
-    let root = PathBuf::from(a.next().expect("folder or drive"));
-    let pattern = a.next().unwrap_or_else(|| "notepad".into());
-    let before = private_mb();
+    let a: Vec<_> = std::env::args_os().skip(1).map(PathBuf::from).collect();
+    assert_eq!(a.len(), 2);
+    let work = a[0].canonicalize().unwrap();
+    let root = a[1].canonicalize().unwrap();
+    assert!(root.starts_with(&work) && root.parent() == Some(work.as_path()));
+    assert_eq!(root.file_name().unwrap(), "index-fixture");
+    let single = root.join("group-000/marker-original.qatest");
+    let renamed = root.join("group-000/marker-renamed.qatest");
+    assert!(single.is_file() && !renamed.exists());
+    let saved = work.join("index-fixture.bin");
+    assert!(!saved.exists());
+    let no = AtomicBool::new(false);
     let t = Instant::now();
-    let ix = Index::build(&root, &AtomicBool::new(false));
-    let built = t.elapsed();
-    println!(
-        "{}: {} entries, {} different names, built in {:.1} s ({:.0} entries/s); index {} MB, process +{:.0} MB",
-        root.display(),
-        ix.live(),
-        ix.distinct_names(),
-        built.as_secs_f64(),
-        ix.live() as f64 / built.as_secs_f64().max(0.001),
-        ix.memory() >> 20,
-        private_mb() - before
-    );
-    for p in [pattern.as_str(), "*.dll", "config"] {
-        let t = Instant::now();
-        let hits = ix.search(p, None, false, 10_000).unwrap_or_default();
-        println!(
-            "search {p:?}: {} hits in {:.1} ms",
-            hits.len(),
-            t.elapsed().as_secs_f64() * 1000.0
-        );
-    }
+    let ix = Index::build(&root, &no);
+    let build_us = t.elapsed().as_micros();
+    let entries = ix.live();
+    let names = ix.distinct_names();
+    let index_bytes = ix.memory();
+    let t = Instant::now();
+    let hits = ix.search("marker-original.qatest", None, false, 8).unwrap();
+    let query_us = t.elapsed().as_micros();
+    assert_eq!(hits,[single.clone()]);
+    let t = Instant::now();
+    ix.save(&saved).unwrap();
+    let save_us = t.elapsed().as_micros();
+    let saved_bytes = std::fs::metadata(&saved).unwrap().len();
+    drop(ix);
+    let t = Instant::now();
+    let mut ix = Index::load(&saved).unwrap();
+    let warm_load_us = t.elapsed().as_micros();
+    assert_eq!((ix.live(),ix.distinct_names()),(entries,names));
+    let t = Instant::now();
+    let hits = ix.search("marker-original.qatest", None, false, 8).unwrap();
+    let warm_query_us = t.elapsed().as_micros();
+    assert_eq!(hits,[single.clone()]);
+    std::fs::rename(&single,&renamed).unwrap();
+    let t = Instant::now();
+    ix.refresh_dirs(&[renamed.parent().unwrap().to_path_buf()], &no);
+    let refresh_us = t.elapsed().as_micros();
+    let t = Instant::now();
+    assert!(ix.search("marker-original.qatest",None,false,8).unwrap().is_empty());
+    assert_eq!(ix.search("marker-renamed.qatest",None,false,8).unwrap(),[renamed.clone()]);
+    let verify_rename_query_us = t.elapsed().as_micros();
+    std::fs::rename(&renamed,&single).unwrap();
+    println!("entries={entries} names={names} build_us={build_us} query_us={query_us} save_us={save_us} warm_load_us={warm_load_us} warm_query_us={warm_query_us} refresh_us={refresh_us} verify_rename_query_us={verify_rename_query_us} index_bytes={index_bytes} saved_bytes={saved_bytes}");
 }
