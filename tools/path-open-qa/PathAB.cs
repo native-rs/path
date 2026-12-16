@@ -366,6 +366,57 @@ public static class PathAB {
     public static void PageDown(IntPtr hwnd) { Send(hwnd,new[]{Key(0x22,0,1),Key(0x22,0,3)}); }
     public static void Home(IntPtr hwnd) { Send(hwnd,new[]{Key(0x24,0,1),Key(0x24,0,3)}); }
 
+
+    public sealed class BoundedObservation {
+        // Only Done crosses threads before the caller reads the other fields.
+        public volatile bool Done;
+        public PT? Point;
+        public bool Selected;
+        public double AtMs;
+        public string Error;
+    }
+    public static BoundedObservation ProbeRow(IntPtr hwnd,int pid,string title,string a,string b,
+                                               System.Diagnostics.Stopwatch since,int maxMs,bool selected) {
+        var r=new BoundedObservation();
+        var th=new System.Threading.Thread(()=>{
+            var end=System.Diagnostics.Stopwatch.StartNew();
+            try {
+                while(end.ElapsedMilliseconds<maxMs) {
+                    if(Owner(hwnd)!=pid) break;
+                    if(Caption(hwnd).Contains(title)) {
+                        if(selected) {
+                            if(ExactRowSelected(hwnd,a,b)) {
+                                r.Selected=true;
+                                r.AtMs=since.Elapsed.TotalMilliseconds;
+                                return;
+                            }
+                        } else {
+                            var p=VisibleRowExact(hwnd,a,b);
+                            if(p.HasValue) {
+                                r.Point=p;
+                                r.AtMs=since.Elapsed.TotalMilliseconds;
+                                return;
+                            }
+                        }
+                    }
+                    System.Threading.Thread.Sleep(24);
+                }
+            } catch(Exception e) { r.Error=e.GetType().Name; }
+            finally { r.Done=true; }
+        });
+        // A provider can block COM even beyond the poll budget. This worker sends no input,
+        // never controls termination, and does not keep the QA host alive.
+        th.IsBackground=true;
+        th.SetApartmentState(System.Threading.ApartmentState.STA);
+        th.Start();
+        return r;
+    }
+    public static void MoveBenchCursor(IntPtr hwnd,int pid,int x,int y) {
+        var p=new PT{X=x,Y=y};
+        if(Owner(hwnd)!=pid||GetForegroundWindow()!=hwnd||GetAncestor(WindowFromPoint(p),2)!=hwnd)
+            throw new InvalidOperationException("Cursor destination is not in owned Path");
+        if(!SetCursorPos(x,y)) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+    }
     [StructLayout(LayoutKind.Sequential)] struct STARTUPINFO {
         public int cb; public IntPtr reserved,desktop,title; public int x,y,cx,cy,cols,rows,fill,flags;
         public short show,reserved2; public IntPtr reserved3,inHandle,outHandle,errHandle;
