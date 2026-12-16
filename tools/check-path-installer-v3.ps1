@@ -6,7 +6,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 if (!$IsWindows -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
-    $env:GITHUB_REPOSITORY -cne 'native-rs/path' -or $env:GITHUB_REF_NAME -cne 'path/installer-v3-pilot') {
+    $env:GITHUB_REPOSITORY -cne 'native-rs/path' -or $env:GITHUB_REF_NAME -cne 'qa/path-v3-exact-handoff') {
     throw 'This pilot may only run on the disposable native-rs/path Windows pilot branch.'
 }
 $Setup = (Resolve-Path -LiteralPath $Setup).Path
@@ -231,9 +231,21 @@ function Assert-WindowText([IntPtr] $Hwnd, [int] $Control, [string] $Expected) {
     $actual = [PathV3Test]::Text($Hwnd, $Control)
     if ($actual -cne $Expected) { throw "Installer control $Control displayed '$actual', expected '$Expected'." }
 }
-function Invoke-UpgradeUI([bool] $Cancel) {
-    # No /DIR here: the installer must find the custom location from the actual old ARP entry.
-    $p = Start-Process -FilePath $Setup -PassThru
+function Invoke-UpgradeUI([bool] $Cancel, [string] $Directory, [string] $Kind) {
+    if ($Kind -ceq 'PathCache') {
+        # Same filename, location and arguments as preview_update::launch(). Local verified
+        # fixture only: never replace the production feed or run the updater on a live account.
+        $cache = Join-Path $Directory 'data/rebuilt-update'
+        $null = New-Item -ItemType Directory -Force -Path $cache
+        $staged = Join-Path $cache 'Path-Rebuilt-Preview-Setup.exe'
+        Copy-Item -LiteralPath $Setup -Destination $staged -Force
+        if ((Get-FileHash -LiteralPath $staged).Hash.ToLowerInvariant() -cne $digest) { throw 'Cached fixture bytes changed.' }
+        $arg = '"/DIR=' + $Directory + '"'
+        $p = Start-Process -FilePath $staged -ArgumentList @($arg, '/NORESTART') -PassThru
+    } elseif ($Kind -ceq 'Interactive') {
+        # No /DIR: the wizard must discover the prior custom directory via the real ARP entry.
+        $p = Start-Process -FilePath $Setup -PassThru
+    } else { throw 'Unknown interactive package entry point.' }
     try {
         $null = $p.Handle
         Wait-Until {
@@ -242,7 +254,7 @@ function Invoke-UpgradeUI([bool] $Cancel) {
             $p.MainWindowHandle -ne [IntPtr]::Zero
         } 'Native Path setup did not open a window.'
         $hwnd = $p.MainWindowHandle
-        Capture $hwnd '01-path-0.3.72-upgrade' @(111, 121)
+        Capture $hwnd "$Kind-01-path-0.3.72-upgrade" @(111, 121)
         if ($p.MainWindowTitle -notlike 'native. / *Path') { throw "Unexpected title $($p.MainWindowTitle)" }
         Assert-WindowText $hwnd 1 'Обновить'
         Assert-WindowText $hwnd 111 'Обновить Path?'
@@ -260,7 +272,7 @@ function Invoke-UpgradeUI([bool] $Cancel) {
                 if ($state -like 'Не удалось*') { throw "Upgrade failed: $([PathV3Test]::Text($hwnd, 112))" }
                 $state -ceq 'Готово'
             } 'Native upgrade did not finish.' 180
-            Capture $hwnd '02-path-0.3.73-upgrade-complete' @(111)
+            Capture $hwnd "$Kind-02-path-0.3.73-upgrade-complete" @(111)
         }
         $null = [PathV3Test]::Message($hwnd, 2, 0x00F5, 0, 0)
         if (!$p.WaitForExit(10000) -or $p.ExitCode) { throw 'The wizard did not close normally.' }
@@ -284,7 +296,7 @@ Assert-Install $clean $Version
 Remove-Installation $clean '/S'
 Write-Host 'Fresh V3 and alias removal: same installed ID, no routing side effects.'
 
-foreach ($kind in 'Interactive', 'Hub') {
+foreach ($kind in 'Interactive', 'PathCache', 'Hub') {
     $dir = Join-Path $work.FullName "$kind legacy Path"
     $dirArg = '"/DIR=' + $dir + '"'
     $profile = Join-Path $dir 'data\settings.toml'
@@ -292,11 +304,11 @@ foreach ($kind in 'Interactive', 'Hub') {
     Assert-Install $dir '0.3.72'
     Add-Content -LiteralPath $profile -Value '# V3 pilot: keep existing 0.3.72 profile exactly'
     $profileHash = (Get-FileHash -LiteralPath $profile).Hash
-    if ($kind -eq 'Interactive') {
-        Invoke-UpgradeUI $true
+    if ($kind -ne 'Hub') {
+        Invoke-UpgradeUI $true $dir $kind
         Assert-Install $dir '0.3.72'
         if ((Get-FileHash -LiteralPath $profile).Hash -ne $profileHash) { throw 'Cancel altered the old profile.' }
-        Invoke-UpgradeUI $false
+        Invoke-UpgradeUI $false $dir $kind
     } else {
         # Same exact arguments as Hub's batch installer; no forced install location.
         Invoke-Setup $Setup $hubQuiet

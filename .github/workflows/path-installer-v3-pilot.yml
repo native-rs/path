@@ -1,9 +1,9 @@
-name: Path installer V3 pilot
+name: Path V3 production handoff QA
 
 # Deliberately isolated from regular releases; this branch never publishes.
 on:
   push:
-    branches: [path/installer-v3-pilot]
+    branches: [qa/path-v3-exact-handoff]
 
 permissions:
   contents: read
@@ -11,17 +11,17 @@ permissions:
 env:
   # Replace the rejected prototype below with the exact reviewed, Windows-green SDK
   # commit. Never use a branch/tag or allow arbitrary workflow inputs to choose it.
-  NATIVE_SETUP_V3_REV: 6ea46237316e0280f25d5ad70cd5cfb167760852
+  NATIVE_SETUP_V3_REV: 464e45acd02f2d439414db23b2709c9f49af5260
   CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
   PATH_PILOT_VERSION: 0.3.73
 
 jobs:
   path-v3-setup:
-    if: github.repository == 'native-rs/path'
+    if: github.repository == 'native-rs/path' && github.ref == 'refs/heads/qa/path-v3-exact-handoff'
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
       - name: Require a reviewed V3 pin and version the disposable test build
@@ -77,15 +77,15 @@ jobs:
               -Screenshots "$env:RUNNER_TEMP/path-v3-pilot"
       - name: Capture the disposable wizard, even if a check fails
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: path-v3-pilot-windows-ui
+          name: path-v3-exact-handoff-windows-ui
           path: ${{ runner.temp }}/path-v3-pilot
           if-no-files-found: ignore
       - name: Keep the successfully tested installer for pilot review only
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: path-v3-pilot-DO-NOT-PUBLISH
+          name: path-v3-exact-handoff-DO-NOT-PUBLISH
           path: |
             dist/Path-Rebuilt-Preview-Setup-*.exe
             dist/Path-Rebuilt-Preview-Setup-*.exe.sha256
