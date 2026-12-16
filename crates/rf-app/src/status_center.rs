@@ -2984,6 +2984,8 @@ fn update_row(p: &Palette) -> Option<AnyElement> {
     )
 }
 
+mod update_style;
+
 /// The version whose "update ready" toast was closed (it doesn't come back for that version).
 static TOAST_CLOSED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
@@ -2996,9 +2998,12 @@ pub fn update_toast(p: &Palette, picker: bool) -> Option<AnyElement> {
         return None;
     }
     let ver = v.clone();
-    // an important fix (see `installer::IMPORTANT_MARK`): said so, in the danger colour, with a warning sign
+    // The card is neutral; reserve the current Path accent for its primary action.
     let important = crate::installer::is_important(&v);
-    let (edge, sign) = if important { (p.danger, L::TriangleAlert) } else { (p.accent, L::RefreshCw) };
+    let theme = theme::path_theme(p.dark);
+    let c = theme.colors;
+    let (glyph, sign) = if important { (c.danger, L::TriangleAlert) } else { (c.muted, L::RefreshCw) };
+    let hover = update_style::primary_hover(theme);
     let (title, line) = if important {
         (t!("Önemli güncelleme: rustyfiles {v}").replace("{v}", &v), t!("Önemli düzeltmeler içeriyor. Şimdi yeniden başlatın.").to_string())
     } else {
@@ -3021,19 +3026,19 @@ pub fn update_toast(p: &Palette, picker: bool) -> Option<AnyElement> {
                     .py_2()
                     .items_center()
                     .rounded(theme::RADIUS)
-                    .bg(p.card_bg)
+                    .bg(rgb(c.raised.hex()))
                     .border_1()
-                    .border_color(edge)
-                    .when(important, |d| d.border_2())
+                    .border_color(rgb(c.edge.hex()))
+                    .text_color(rgb(c.ink.hex()))
                     .shadow_lg()
                     // the pointer on the card is not on the row under it: no hover, no hover details from the list behind (user, 2026-12-04)
                     .occlude()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(Icon::new(sign).size(px(16.)).text_color(edge))
+                    .child(Icon::new(sign).size(px(16.)).text_color(rgb(glyph.hex())))
                     .child(
                         v_flex()
                             .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(title))
-                            .child(div().text_xs().text_color(p.text_secondary).child(line)),
+                            .child(div().text_xs().text_color(rgb(c.muted.hex())).child(line)),
                     )
                     .child(
                         div()
@@ -3042,12 +3047,13 @@ pub fn update_toast(p: &Palette, picker: bool) -> Option<AnyElement> {
                             .px_3()
                             .py_1p5()
                             .rounded(theme::RADIUS_SM)
-                            .bg(p.accent)
-                            .text_color(p.accent_text)
+                            .bg(rgb(c.action.hex()))
+                            .text_color(rgb(c.action_text.hex()))
                             .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
                             .cursor_pointer()
-                            .hover(|s| s.opacity(0.9))
+                            .hover(move |s| s.bg(rgb(hover.hex())))
+                            .active(move |s| s.bg(rgb(c.action_pressed.hex())))
                             .child(crate::installer::apply_label())
                             .on_click(|_, _, _| {
                                 std::thread::spawn(crate::installer::restart_to_update);
@@ -3060,9 +3066,9 @@ pub fn update_toast(p: &Palette, picker: bool) -> Option<AnyElement> {
                             .py_1p5()
                             .rounded(theme::RADIUS_SM)
                             .text_sm()
-                            .text_color(p.text_secondary)
+                            .text_color(rgb(c.ink.hex()))
                             .cursor_pointer()
-                            .hover(|s| s.bg(p.hover))
+                            .hover(move |s| s.bg(crate::path_controls::fill(theme.wash())))
                             .child(t!("Sonra"))
                             .on_click(move |_, window, _| {
                                 *TOAST_CLOSED.lock().unwrap() = Some(ver.clone());

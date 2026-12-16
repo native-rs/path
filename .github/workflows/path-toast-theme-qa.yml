@@ -1,0 +1,52 @@
+name: Path update-toast theme QA (no release)
+on:
+  push:
+    branches: ['qa/path-update-toast-theme-v1']
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    if: github.repository == 'native-rs/path' && github.ref == 'refs/heads/qa/path-update-toast-theme-v1' && github.event_name == 'push' && !github.event.deleted
+    runs-on: windows-2025
+    timeout-minutes: 65
+    env:
+      CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Pin reviewed app change and test inputs
+        run: |
+          if ((git rev-parse HEAD^).Trim() -ne '06adeaf67eafd74067c10e2618a6c7a31d00fd47') { throw 'Unexpected base' }
+          $paths = @{
+            'crates/rf-app/src/status_center.rs' = 'bf4acb467292d43c91a119ea8d3bb823ff58a3cf'
+            'crates/rf-app/src/status_center/update_style.rs' = '5aefb05cdec62d400a2504828b35e9ca12a3df58'
+            'tools/check-path-update-toast.ps1' = '3a7fc55a5d0639c311ee3fedb2f633596c8826e0'
+          }
+          $expected = @($paths.Keys) + '.github/workflows/path-toast-theme-qa.yml'
+          if (Compare-Object $expected @(git diff --name-only HEAD^ HEAD)) { throw 'Unexpected scope' }
+          foreach ($file in $paths.Keys) {
+            if ((git rev-parse "HEAD:$file").Trim() -cne $paths[$file]) { throw "Unexpected source: $file" }
+          }
+      - name: Build Path only (no setup or deployment)
+        run: |
+          rustup target add x86_64-pc-windows-msvc
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo build --locked --profile fast --target x86_64-pc-windows-msvc -p path-app --bin Path
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Check real toast accents in light and dark
+        run: |
+          $bin = (Resolve-Path -LiteralPath 'target/x86_64-pc-windows-msvc/fast/Path.exe').Path
+          ./tools/check-path-update-toast.ps1 -Binary $bin -Screenshots "$env:RUNNER_TEMP/path-toast"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: path-update-toast-theme-evidence
+          path: ${{ runner.temp }}/path-toast/*
+          if-no-files-found: warn
+          retention-days: 7
