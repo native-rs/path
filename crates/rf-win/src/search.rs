@@ -5,6 +5,7 @@
 //! streamed in batches to the calling thread (which owns `on_batch` and `cancelled`).
 //! Blocking: call off the UI thread.
 
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
@@ -139,6 +140,18 @@ fn glob_match(p: &[char], n: &[char]) -> bool {
 
 /// Enumerates `dir`, calling `f` per raw find record (including "." and ".."). Err = Win32 error code.
 pub(crate) fn for_each_raw(dir: &Path, mut f: impl FnMut(&WIN32_FIND_DATAW)) -> Result<(), u32> {
+    for_each_raw_until(dir, |data| {
+        f(data);
+        ControlFlow::Continue(())
+    }).map(|_| ())
+}
+
+/// Stops before requesting another record when the visitor breaks. The inner flow
+/// distinguishes a caller stop from EOF; Err still denotes a Win32 error.
+pub(crate) fn for_each_raw_until(
+    dir: &Path,
+    mut f: impl FnMut(&WIN32_FIND_DATAW) -> ControlFlow<()>,
+) -> Result<ControlFlow<()>, u32> {
     let mut pattern = long_path(dir);
     pattern.pop();
     if pattern.last() != Some(&(b'\\' as u16)) {
@@ -159,13 +172,15 @@ pub(crate) fn for_each_raw(dir: &Path, mut f: impl FnMut(&WIN32_FIND_DATAW)) -> 
     };
     let Ok(handle) = handle else {
         let e = unsafe { GetLastError() };
-        return if e == ERROR_FILE_NOT_FOUND { Ok(()) } else { Err(e.0) };
+        return if e == ERROR_FILE_NOT_FOUND { Ok(ControlFlow::Continue(())) } else { Err(e.0) };
     };
     let res = loop {
-        f(&data);
+        if let ControlFlow::Break(()) = f(&data) {
+            break Ok(ControlFlow::Break(()));
+        }
         if unsafe { FindNextFileW(handle, &mut data) }.is_err() {
             let e = unsafe { GetLastError() };
-            break if e == ERROR_NO_MORE_FILES { Ok(()) } else { Err(e.0) };
+            break if e == ERROR_NO_MORE_FILES { Ok(ControlFlow::Continue(())) } else { Err(e.0) };
         }
     };
     unsafe {
