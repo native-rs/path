@@ -82,6 +82,7 @@ pub struct DiskUsageView {
     area: Size<Pixels>,
     cells: Option<((u32, Metric, i32, i32), Vec<Cell>)>,
     started: std::time::Instant,
+    first_map_layout_logged: bool,
     /// The folders the mouse's Back button came up from, the last one first: its Forward button goes down them again (issue 1495).
     ahead: Vec<u32>,
     _poll: Option<Task<()>>,
@@ -89,6 +90,7 @@ pub struct DiskUsageView {
 
 impl DiskUsageView {
     pub fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
+        let started = std::time::Instant::now();
         let mut this = Self {
             // on a spinning NTFS disk with the administrator switch on, the file table comes first (#1155); the walk is the fallback
             scan: Some(DiskScan::start_with(root.clone(), crate::admin_helper::fast_tree)),
@@ -105,7 +107,8 @@ impl DiskUsageView {
             hover: None,
             area: size(px(600.), px(400.)),
             cells: None,
-            started: std::time::Instant::now(),
+            started,
+            first_map_layout_logged: false,
             ahead: Vec::new(),
             _poll: None,
         };
@@ -128,15 +131,25 @@ impl DiskUsageView {
                     let Some(scan) = &v.scan else { return true };
                     let progress = scan.progress();
                     if let Some(t) = scan.take() {
+                        let measure = log::log_enabled!(target: "rf_disk_usage_timing", log::Level::Debug);
+                        let taken = measure.then(std::time::Instant::now);
                         v.tree = Some(Arc::new(t));
                         v.scan = None;
                         v.cur = 0;
                         v.refresh_kids();
+                        if let Some(taken) = taken {
+                            log::debug!(target: "rf_disk_usage_timing", "ui_handoff_us={} root_sort_us={} root_count={}",
+                                (taken - v.started).as_micros(), taken.elapsed().as_micros(), v.kids.len());
+                        }
                         cx.notify();
                         return true;
                     }
                     let second = v.started.elapsed().as_secs();
                     if progress != v.progress || second != last_second {
+                        if (v.progress.0 == 0 && progress.0 > 0) || (second > last_second && second % 10 == 0) {
+                            log::debug!(target: "rf_disk_usage_timing", "ui_progress_us={} entries={} bytes={}",
+                                v.started.elapsed().as_micros(), progress.0, progress.1);
+                        }
                         v.progress = progress;
                         last_second = second;
                         cx.notify();
@@ -299,6 +312,11 @@ impl DiskUsageView {
         let key = (self.cur, self.metric, w as i32, h as i32);
         if self.cells.as_ref().is_none_or(|(k, _)| *k != key) {
             let cells = self.tree.as_ref().map(|t| build_cells(t, self.metric, &self.kids, w, h)).unwrap_or_default();
+            if !self.first_map_layout_logged && !cells.is_empty() {
+                self.first_map_layout_logged = true;
+                log::debug!(target: "rf_disk_usage_timing", "first_nonempty_layout_us={} cells={} width={} height={}",
+                    self.started.elapsed().as_micros(), cells.len(), w, h);
+            }
             self.cells = Some((key, cells));
         }
         self.cells.as_ref().map(|(_, c)| c.as_slice()).unwrap_or(&[])

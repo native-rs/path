@@ -157,9 +157,18 @@ impl DiskTree {
         let chunks = Mutex::new(Vec::new());
         let skipped = AtomicU32::new(0);
         let b = Build { next: &next, chunks: &chunks, cancel, progress, skipped: &skipped };
+        let measure = log::log_enabled!(target: "rf_disk_usage_timing", log::Level::Debug);
+        let enum_start = measure.then(std::time::Instant::now);
         pool().scope(|sc| walk(sc, &b, root.to_path_buf(), 0));
+        let assemble_start = measure.then(std::time::Instant::now);
         let total = next.load(Ordering::Relaxed) as usize;
-        DiskTree::assemble(root, total, chunks.into_inner(), skipped.load(Ordering::Relaxed), cancel.load(Ordering::Relaxed))
+        let tree = DiskTree::assemble(root, total, chunks.into_inner(), skipped.load(Ordering::Relaxed), cancel.load(Ordering::Relaxed));
+        if let (Some(a), Some(b)) = (enum_start, assemble_start) {
+            log::debug!(target: "rf_disk_usage_timing",
+                "walk enum_us={} assemble_us={} entries={} bytes={} skipped={} cancelled={}",
+                (b - a).as_micros(), b.elapsed().as_micros(), total - 1, tree.size(0), tree.skipped(), tree.cancelled());
+        }
+        tree
     }
 
     /// Lays the listed directories out as the arrays, whichever way they were found (the walk, the file table). `total` is the
@@ -489,10 +498,15 @@ impl DiskScan {
         let scan = DiskScan { cancel: Arc::default(), progress: Arc::default(), result: Arc::default() };
         let (cancel, progress, result) = (scan.cancel.clone(), scan.progress.clone(), scan.result.clone());
         let _ = std::thread::Builder::new().name("rf-diskusage".into()).spawn(move || {
+            let measure = log::log_enabled!(target: "rf_disk_usage_timing", log::Level::Debug);
+            let fast_start = measure.then(std::time::Instant::now);
             let quick = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fast(&root, &cancel, &progress))).unwrap_or_else(|_| {
                 log::warn!("disk usage: the file table path panicked, walking instead");
                 None
             });
+            if let Some(start) = fast_start {
+                log::debug!(target: "rf_disk_usage_timing", "fast_attempt_us={} tree={}", start.elapsed().as_micros(), quick.is_some());
+            }
             let t = match quick {
                 Some(t) => t,
                 None => {
