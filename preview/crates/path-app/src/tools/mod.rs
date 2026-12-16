@@ -3,9 +3,11 @@
 mod input;
 #[path = "../preview.rs"]
 mod preview;
+mod keyboard;
 mod scan;
 use gpui::{prelude::*, *};
 use input::{InputEvent, InputState};
+use keyboard::{Step, Stop};
 use native_contracts::{
     Action, AppId,
     manifest::Intent,
@@ -135,6 +137,27 @@ fn button(t: NativeTheme, key: &'static str, label: &'static str) -> Stateful<Di
         .hover(move |s| s.bg(gpui_rgb(t.tokens.colors.hover)))
         .active(move |s| s.bg(gpui_rgb(t.tokens.colors.pressed)))
 }
+struct ResultControls {
+    choose: FocusHandle,
+    parent: FocusHandle,
+    run: FocusHandle,
+    list: FocusHandle,
+    scroll: UniformListScrollHandle,
+    selected: Option<usize>,
+}
+impl ResultControls {
+    fn new(cx: &App) -> Self {
+        Self {
+            choose: cx.focus_handle(),
+            parent: cx.focus_handle(),
+            run: cx.focus_handle(),
+            list: cx.focus_handle(),
+            scroll: UniformListScrollHandle::new(),
+            selected: None,
+        }
+    }
+}
+
 struct Panel {
     tool: Tool,
     root: Option<PathBuf>,
@@ -145,6 +168,7 @@ struct Panel {
     status: String,
     preview: Option<preview::Preview>,
     report: scan::Report,
+    result_controls: Option<ResultControls>,
     _subscriptions: Vec<Subscription>,
 }
 impl Drop for Panel {
@@ -182,6 +206,7 @@ impl Panel {
             status: String::new(),
             preview: None,
             report: Default::default(),
+            result_controls: (tool != Tool::Peek).then(|| ResultControls::new(cx)),
             _subscriptions: subscriptions,
         };
         if tool == Tool::Find {
@@ -227,6 +252,10 @@ impl Panel {
         self.cancel();
         self.preview = None;
         self.report = Default::default();
+        if let Some(controls) = &mut self.result_controls {
+            controls.selected = None;
+            controls.scroll = UniformListScrollHandle::new();
+        }
         cx.notify();
         let Some(root) = self.root.clone() else {
             self.status = if self.tool == Tool::Peek {
@@ -368,10 +397,176 @@ impl Panel {
         })
         .detach()
     }
+    fn has_parent(&self) -> bool {
+        self.tool == Tool::Disk && self.root.as_deref().and_then(Path::parent).is_some()
+    }
+
+    fn go_parent(&mut self, cx: &mut Context<Self>) {
+        if let Some(parent) = self.root.as_deref().and_then(Path::parent) {
+            self.root = Some(parent.to_owned());
+            self.load(cx)
+        }
+    }
+
+    fn run_or_cancel(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            self.cancel();
+            self.status = "Остановлено".into();
+            cx.notify()
+        } else {
+            self.load(cx)
+        }
+    }
+
+    fn pick_result(&mut self, index: usize, reveal: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if index >= self.report.rows.len() {
+            return;
+        }
+        let Some(controls) = &mut self.result_controls else { return };
+        controls.selected = Some(index);
+        if reveal {
+            controls.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
+        }
+        w.focus(&controls.list, cx);
+        cx.notify();
+    }
+
+    fn copy_result_path(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(row) = self.report.rows.get(index) else { return };
+        cx.write_to_clipboard(ClipboardItem::new_string(row.path.to_string_lossy().into_owned()));
+        self.status = "Путь скопирован".into();
+        cx.notify();
+    }
+
+    fn focus_controls(&self, cx: &App) -> Vec<(Stop, FocusHandle)> {
+        let Some(controls) = &self.result_controls else { return Vec::new() };
+        keyboard::stops(self.tool == Tool::Find, !self.report.rows.is_empty())
+            .into_iter()
+            .map(|stop| {
+                let handle = match stop {
+                    Stop::Commands => controls.choose.clone(),
+                    Stop::Query => self.query.read(cx).focus_handle(cx),
+                    Stop::Results => controls.list.clone(),
+                };
+                (stop, handle)
+            }).collect()
+    }
+
+    fn result_key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(controls) = &self.result_controls else { return false };
+        let key = event.keystroke.key.as_str();
+        let m = event.keystroke.modifiers;
+        if m.alt || m.platform || m.function {
+            return false;
+        }
+        let commands = controls.choose.is_focused(w) || controls.parent.is_focused(w) || controls.run.is_focused(w);
+        if matches!(key, "tab" | "f6") && !m.control {
+            let focus = self.focus_controls(cx);
+            let order: Vec<_> = focus.iter().map(|(stop, _)| *stop).collect();
+            let current = if commands {
+                Some(Stop::Commands)
+            } else {
+                focus.iter().find(|(_, f)| f.is_focused(w)).map(|(stop, _)| *stop)
+            };
+            let next = keyboard::next_stop(&order, current, m.shift);
+            if next == Stop::Results {
+                let index = controls.selected.filter(|&index| index < self.report.rows.len()).unwrap_or(0);
+                self.pick_result(index, true, w, cx);
+            } else if let Some((_, f)) = focus.iter().find(|(stop, _)| *stop == next) {
+                w.focus(f, cx);
+                cx.notify();
+            }
+            return true;
+        }
+
+        if commands && !m.control && !m.shift {
+            let step = match key {
+                "left" => Some(Step::Up),
+                "right" => Some(Step::Down),
+                "home" => Some(Step::First),
+                "end" => Some(Step::Last),
+                _ => None,
+            };
+            if let Some(step) = step {
+                let mut buttons = vec![&controls.choose];
+                if self.has_parent() {
+                    buttons.push(&controls.parent);
+                }
+                buttons.push(&controls.run);
+                let current = buttons.iter().position(|f| f.is_focused(w));
+                if let Some(index) = keyboard::moved(current, buttons.len(), step) {
+                    w.focus(buttons[index], cx);
+                    cx.notify();
+                }
+                return true;
+            }
+        }
+
+        if controls.list.is_focused(w) {
+            let selected = controls.selected.filter(|&index| index < self.report.rows.len());
+            if key == "c" && m.control && m.shift {
+                if let Some(i) = selected.filter(|_| !event.is_held) {
+                    self.copy_result_path(i, cx);
+                }
+                return true;
+            }
+            if !m.control && !m.shift {
+                match key {
+                    "escape" if selected.is_some() && !self.busy => {
+                        self.result_controls.as_mut().unwrap().selected = None;
+                        cx.notify();
+                        return true;
+                    }
+                    "enter" => {
+                        if let Some(i) = selected.filter(|_| !event.is_held) {
+                            self.visit(i, cx);
+                        }
+                        return true;
+                    }
+                    "space" if selected.is_none() => {
+                        self.pick_result(0, true, w, cx);
+                        return true;
+                    }
+                    _ => {}
+                }
+                let step = match key {
+                    "up" => Some(Step::Up),
+                    "down" => Some(Step::Down),
+                    "home" => Some(Step::First),
+                    "end" => Some(Step::Last),
+                    _ => None,
+                };
+                if let Some(step) = step {
+                    if let Some(index) = keyboard::moved(selected, self.report.rows.len(), step) {
+                        self.pick_result(index, true, w, cx);
+                    }
+                    return true;
+                }
+            }
+        }
+
+        if !m.control && !m.shift && !event.is_held && matches!(key, "enter" | "space") {
+            if controls.choose.is_focused(w) {
+                self.choose(cx);
+                return true;
+            }
+            if self.has_parent() && controls.parent.is_focused(w) {
+                self.go_parent(cx);
+                return true;
+            }
+            if controls.run.is_focused(w) {
+                self.run_or_cancel(cx);
+                return true;
+            }
+        }
+        false
+    }
+
     fn rows(
         &self,
         range: std::ops::Range<usize>,
         t: NativeTheme,
+        w: &Window,
         cx: &mut Context<Self>,
     ) -> Vec<Stateful<Div>> {
         let c = t.tokens.colors;
@@ -390,17 +585,21 @@ impl Panel {
                         .to_string_lossy()
                         .into_owned()
                 };
-                let mut line = div()
+                let selected = self.result_controls.as_ref().is_some_and(|controls| controls.selected == Some(i));
+                let keyboard_focus = selected && self.result_controls.as_ref()
+                    .is_some_and(|controls| controls.list.is_focused(w)) && w.last_input_was_keyboard();
+                let mut line = t.list_row(Interaction { selected, keyboard_focus, ..Default::default() })
                     .id(("row", i))
+                    .role(Role::ListItem)
+                    .aria_label(title.clone())
+                    .aria_selected(selected)
                     .w_full()
-                    .h(px(42.))
-                    .flex()
-                    .items_center()
                     .gap_3()
                     .px_3()
-                    .border_b_1()
-                    .border_color(gpui_rgb(c.rule))
-                    .hover(move |s| s.bg(gpui_rgb(c.hover)))
+                    // Reserve the focus border in both states: text must not shift on Tab.
+                    .border_2()
+                    .border_color(if keyboard_focus { gpui_rgb(c.focus) } else { rgba(0) })
+                    .when(!selected, |row| row.hover(move |s| s.bg(gpui_rgb(c.hover))))
                     .child(
                         div()
                             .w(px(52.))
@@ -408,29 +607,28 @@ impl Panel {
                             .child(if row.folder { "Папка" } else { "Файл" }),
                     )
                     .child(
-                        div()
-                            .id(("open", i))
-                            .cursor_pointer()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .child(title)
-                            .on_click(cx.listener(move |this, _, _, cx| this.visit(i, cx))),
-                    );
+                        div().flex_1().min_w_0().truncate().child(title),
+                    )
+                    .on_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
+                        this.pick_result(i, false, w, cx);
+                        if event.click_count() == 2 && !event.modifiers().modified() {
+                            this.visit(i, cx);
+                        }
+                    }));
                 if self.tool == Tool::Disk {
                     let ratio = row.bytes as f32 / self.report.total.max(1) as f32;
                     line = line.child(
                         div()
                             .w(px(108.))
-                            .h(px(5.))
+                            .h(px(f32::from(t.tokens.metrics.progress_height)))
                             .rounded_sm()
-                            .bg(gpui_rgb(c.rule))
+                            .bg(gpui_rgb(c.pressed))
                             .child(
                                 div()
                                     .h_full()
                                     .w(relative(ratio))
                                     .rounded_sm()
-                                    .bg(gpui_rgb(c.ink)),
+                                    .bg(gpui_rgb(c.action)),
                             ),
                     )
                 }
@@ -441,35 +639,51 @@ impl Panel {
                         size_label(row.bytes)
                     },
                 ))
-                .child(button(t, "copy", "Копировать путь").on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(
-                            path.to_string_lossy().into_owned(),
-                        ));
-                        this.status = "Путь скопирован".into();
-                        cx.notify()
-                    },
-                )))
+                .child(button(t, "copy", "Копировать путь")
+                    .role(Role::Button)
+                    .aria_label("Копировать путь")
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        cx.stop_propagation();
+                        this.pick_result(i, false, w, cx);
+                        this.copy_result_path(i, cx);
+                    })))
             })
             .collect()
     }
 }
 impl Render for Panel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *cx.global::<NativeTheme>();
         let c = t.tokens.colors;
         let peek = self.tool == Tool::Peek;
+        let toolbar_button = |key, label, focus: Option<&FocusHandle>| {
+            if let Some(focus) = focus {
+                let keyboard_focus = focus.is_focused(w) && w.last_input_was_keyboard();
+                t.button(Button::Toolbar, Interaction { keyboard_focus, ..Default::default() }, label)
+                    .id(key).role(Role::Button).aria_label(label)
+                    .border_2().border_color(if keyboard_focus { gpui_rgb(c.focus) } else { rgba(0) })
+                    .track_focus(focus).cursor_pointer()
+                    .hover(move |s| s.bg(gpui_rgb(c.hover)))
+                    .active(move |s| s.bg(gpui_rgb(c.pressed)))
+            } else {
+                button(t, key, label)
+            }
+        };
+        let toolbar_focus = self.result_controls.as_ref();
         let mut bar = t.toolbar().flex_shrink_0().child(
-            button(
-                t,
+            toolbar_button(
                 "choose",
                 if peek {
                     "Выбрать файл"
                 } else {
                     "Выбрать папку"
                 },
+                toolbar_focus.map(|c| &c.choose),
             )
-            .on_click(cx.listener(|this, _, _, cx| this.choose(cx))),
+            .on_click(cx.listener(|this, _, w, cx| {
+                if let Some(c) = &this.result_controls { w.focus(&c.choose, cx); }
+                this.choose(cx)
+            })),
         );
         if self.tool == Tool::Find {
             bar = bar.child(
@@ -484,14 +698,16 @@ impl Render for Panel {
             );
         }
         if self.tool == Tool::Disk {
-            bar = bar.child(
-                button(t, "up", "Вверх").on_click(cx.listener(|this, _, _, cx| {
-                    if let Some(parent) = this.root.as_deref().and_then(Path::parent) {
-                        this.root = Some(parent.to_owned());
-                        this.load(cx)
-                    }
-                })),
-            );
+            let up_focus = toolbar_focus.map(|c| &c.parent);
+            bar = bar.child(if self.has_parent() {
+                toolbar_button("up", "Вверх", up_focus).on_click(cx.listener(|this, _, w, cx| {
+                    if let Some(c) = &this.result_controls { w.focus(&c.parent, cx); }
+                    this.go_parent(cx)
+                }))
+            } else {
+                t.button(Button::Toolbar, Interaction { disabled: true, ..Default::default() }, "Вверх")
+                    .id("up").aria_label("Вверх").aria_description("Нет родительской папки")
+            });
         }
         let run = if self.busy {
             "Остановить"
@@ -501,15 +717,11 @@ impl Render for Panel {
             "Обновить"
         };
         bar = bar.child(
-            button(t, "start", run).on_click(cx.listener(|this, _, _, cx| {
-                if this.busy {
-                    this.cancel();
-                    this.status = "Остановлено".into();
-                    cx.notify()
-                } else {
-                    this.load(cx)
-                }
-            })),
+            toolbar_button("start", run, toolbar_focus.map(|c| &c.run))
+                .on_click(cx.listener(|this, _, w, cx| {
+                    if let Some(c) = &this.result_controls { w.focus(&c.run, cx); }
+                    this.run_or_cancel(cx)
+                })),
         );
         let mut content = div()
             .flex()
@@ -531,16 +743,24 @@ impl Render for Panel {
                     content.child(img(image).size_full().object_fit(ObjectFit::Contain))
                 }
             }
-        } else if !self.report.rows.is_empty() {
-            content = content.child(
-                uniform_list(
-                    "matches",
-                    self.report.rows.len(),
-                    cx.processor(move |this, range, _, cx| this.rows(range, t, cx)),
-                )
-                .w_full()
-                .flex_1(),
-            )
+        } else if let Some(controls) = &self.result_controls {
+            // Keep the focus node through an asynchronous refresh or a Disk drill-down.
+            let mut list = div().id("results").role(Role::List).aria_label("Результаты")
+                .aria_keyshortcuts("Up Down Home End Enter Ctrl+Shift+C")
+                .track_focus(&controls.list).flex().flex_col().size_full().min_h_0();
+            if self.report.rows.is_empty() {
+                list = list.items_center().justify_center().text_color(gpui_rgb(c.muted))
+                    .child(self.status.clone());
+            } else {
+                list = list.child(
+                    uniform_list(
+                        "matches",
+                        self.report.rows.len(),
+                        cx.processor(move |this, range, w, cx| this.rows(range, t, w, cx)),
+                    ).track_scroll(&controls.scroll).w_full().flex_1()
+                );
+            }
+            content = content.child(list);
         } else {
             content = content
                 .justify_center()
@@ -561,16 +781,22 @@ impl Render for Panel {
         t.window_surface()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(
-                |this, e: &KeyDownEvent, w, cx| match e.keystroke.key.as_str() {
-                    "escape" if this.busy => {
-                        this.cancel();
-                        this.status = "Остановлено".into();
-                        cx.notify()
+                |this, e: &KeyDownEvent, w, cx| {
+                    if this.result_key(e, w, cx) {
+                        cx.stop_propagation();
+                        return;
                     }
-                    "escape" => w.remove_window(),
-                    "o" if e.keystroke.modifiers.control => this.choose(cx),
-                    "f5" => this.load(cx),
-                    _ => {}
+                    match e.keystroke.key.as_str() {
+                        "escape" if this.busy => {
+                            this.cancel();
+                            this.status = "Остановлено".into();
+                            cx.notify()
+                        }
+                        "escape" => w.remove_window(),
+                        "o" if e.keystroke.modifiers.control => this.choose(cx),
+                        "f5" => this.load(cx),
+                        _ => {}
+                    }
                 },
             ))
             .child(bar)
@@ -581,7 +807,7 @@ impl Render for Panel {
                 if peek {
                     "Esc · закрыть"
                 } else {
-                    "Ctrl O · открыть"
+                    "↑↓ · выбор    Enter · открыть    Ctrl+Shift+C · путь"
                 },
             ))
     }
