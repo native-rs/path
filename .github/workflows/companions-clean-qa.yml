@@ -1,0 +1,61 @@
+name: Companions clean-install QA
+on:
+  push:
+    branches: ['qa/companions-clean-e1243e1']
+    paths: ['.github/workflows/companions-clean-qa.yml','qa/companion-packaging/Check-Clean.ps1']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: companions-clean-e1243e1
+  cancel-in-progress: false
+
+jobs:
+  clean-install-only:
+    runs-on: windows-2025
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          repository: native-rs/path
+          run-id: 50257239034
+          name: companions-sdk1-sealed-qa-only
+          path: packages
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          repository: native-rs/path
+          run-id: 50257239034
+          name: companions-actual-v010-baseline
+          path: observations
+      - name: Summarize read-only evidence of legacy ownership (no legacy executable)
+        shell: pwsh
+        run: |
+          $legacy = Get-Content observations/legacy-baseline.json -Raw | ConvertFrom-Json
+          foreach ($a in $legacy.results) {
+            $un = @($a.installed_files | Where-Object name -CEQ 'Uninstall.exe')
+            $ex = @($a.installed_files | Where-Object name -CEQ (($a.app -creplace '^native\.','') + '.exe'))
+            if ($un.Count -ne 1 -or $ex.Count -ne 1) { throw 'Baseline ambiguity' }
+            Write-Host "LEGACY: $($a.app) exe=$($ex[0].sha256) uninstall=$($un[0].sha256) quiet=$([bool]$a.quiet_uninstall)"
+          }
+      - name: New installation only, no upgrade, launch on synthetic input, verify removal
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') { throw 'Hosted disposable VM only' }
+          $hashes = @{Peek='ba4d855e06ad3e97d3b3f18de14e86fcaa25f742f1f2cdaf49a0c88a61e44347'; Find='886fe3227894510876e064c66d986229fd991adf96b5d9b3d14f0663442a412b'; Disk='c0f2a9208b03cf35f5f5668977f30392ed736db964d47fb4ede3cc74126e76a2'}
+          foreach ($app in 'Peek','Find','Disk') {
+            if ((Get-FileHash "packages/$app-QA-Setup-0.1.1-x64.exe").Hash -ine $hashes[$app]) { throw "Unproved package: $app" }
+          }
+          ./qa/companion-packaging/Check-Clean.ps1 -CandidatePackages (Resolve-Path packages) -ExpectedSourceCommit e1243e1959f80043512ed09bdd7d9415aacc56fb -EvidenceDir "$env:RUNNER_TEMP/clean-proof" -DisposableVm
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: companions-clean-install-only-results
+          path: ${{ runner.temp }}/clean-proof/results.json
+          if-no-files-found: ignore
+          retention-days: 10
