@@ -1,0 +1,113 @@
+name: Path exact .72 viewport-overlay candidate | one build
+on:
+  push:
+    branches: ['qa/path-overlay-v3-exact-win-20261218']
+permissions:
+  contents: read
+concurrency:
+  group: path-overlay-v3-exact-win
+  cancel-in-progress: false
+
+jobs:
+  build-test:
+    if: github.repository == 'native-rs/path' && github.ref == 'refs/heads/qa/path-overlay-v3-exact-win-20261218' && github.event_name == 'push' && !github.event.deleted
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify exact v0.3.72 parent, patch and QA-only additions
+        run: |
+          $pin='06adeaf67eafd74067c10e2618a6c7a31d00fd47'
+          if((git rev-parse HEAD^).Trim() -cne $pin){throw 'Wrong base'}
+          $want=@('crates/rf-app/src/folder_view.rs','crates/rf-win/src/overlays.rs','crates/rf-win/src/watch.rs','crates/rf-app/src/folder_view/overlay_demand.rs','.github/workflows/path-overlay-v3-exact-win.yml','tools/path-public-ab/PathOverlayV3AB.ps1','tools/path-public-ab/QuietNames.cs','tools/path-public-ab/PathAB-pilot.cs','tools/path-public-ab/extract_path.py','tools/path-open-qa/flat-reporter.ps1')
+          $actual=@(git diff --name-only --no-renames $pin HEAD)
+          if($LASTEXITCODE -ne 0 -or $null -ne (Compare-Object $actual $want -CaseSensitive)){throw 'Only reviewed code and private run scaffolding allowed'}
+          if((git hash-object 'crates/rf-app/src/folder_view.rs').Trim() -cne 'd62909b47bb38d5a60d883e716aeafe23cff6438'){throw 'Unexpected crates/rf-app/src/folder_view.rs'}
+          if((git hash-object 'crates/rf-win/src/overlays.rs').Trim() -cne '57782eaa144bbe21435825da0c8adf8b6c78b1f4'){throw 'Unexpected crates/rf-win/src/overlays.rs'}
+          if((git hash-object 'crates/rf-win/src/watch.rs').Trim() -cne '6a13fa6c5fe5562e538d95f9791d09f45de77085'){throw 'Unexpected crates/rf-win/src/watch.rs'}
+          if((git hash-object 'crates/rf-app/src/folder_view/overlay_demand.rs').Trim() -cne 'b1aef188e9fbe747e4dd15273b04b759157b61a8'){throw 'Unexpected crates/rf-app/src/folder_view/overlay_demand.rs'}
+          if($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or [int](Get-CimInstance Win32_OperatingSystem).ProductType -eq 1){throw 'Expected disposable hosted Windows Server'}
+      - name: Run exact viewport demand tests; build Path once
+        timeout-minutes: 34
+        run: |
+          $tmp=Join-Path $env:RUNNER_TEMP 'path-overlay-exact-result'
+          if(Test-Path -LiteralPath $tmp){throw 'Fresh hosted scratch required'}
+          $null=New-Item -ItemType Directory $tmp
+          $path=(Resolve-Path 'crates/rf-app/src/folder_view/overlay_demand.rs').Path.Replace('\','/')
+          "#[path=`"$path`"] mod overlay_demand;" | rustc --edition 2024 -D warnings --test - -o (Join-Path $tmp 'demand-tests.exe')
+          if($LASTEXITCODE){exit $LASTEXITCODE}
+          & (Join-Path $tmp 'demand-tests.exe')
+          if($LASTEXITCODE){exit $LASTEXITCODE}
+          rustup target add x86_64-pc-windows-msvc
+          if($LASTEXITCODE){exit $LASTEXITCODE}
+          cargo build --locked --profile fast --target x86_64-pc-windows-msvc -p path-app --bin Path
+          if($LASTEXITCODE){exit $LASTEXITCODE}
+          $receipt=Join-Path $tmp 'exact'
+          $null=New-Item -ItemType Directory $receipt
+          Copy-Item 'target/x86_64-pc-windows-msvc/fast/Path.exe' (Join-Path $receipt 'Path.exe')
+          $exe=Join-Path $receipt 'Path.exe'
+          $sha=(Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
+          "sha256=$sha`nsource=$env:GITHUB_SHA`nparent=06adeaf67eafd74067c10e2618a6c7a31d00fd47`nprofile=fast`ntarget=x86_64-pc-windows-msvc`npatch_sha256=2b5c9a812161e30ca225dc89fd97eea67f11807d3fc82922dfce442db41adc0d" |
+            Out-File (Join-Path $receipt 'binary-receipt.txt') -Encoding utf8
+          "OVERLAY_CANDIDATE_SHA=$sha" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Retain the exact candidate before any launch or UI measurements
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: path-overlay-v3-exact-path64-qa
+          path: ${{ runner.temp }}/path-overlay-exact-result/exact/*
+          retention-days: 7
+          if-no-files-found: error
+      - name: Prepare official release and same DirectLook companion for candidate
+        timeout-minutes: 2
+        run: |
+          $base=@($env:RUNNER_TEMP,(Join-Path $env:LOCALAPPDATA 'Temp'))|
+            Where-Object { (Test-Path -LiteralPath $_ -PathType Container) -and
+             ([IO.DriveInfo]::new([IO.Path]::GetPathRoot($_))).DriveFormat -eq 'NTFS' }|Select-Object -First 1
+          if(!$base){throw 'Existing NTFS scratch root required'}
+          $env:NATIVE_PILOT_NTFS_TEMP=[IO.Path]::GetFullPath($base)
+          "NATIVE_PILOT_NTFS_TEMP=$($env:NATIVE_PILOT_NTFS_TEMP)" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
+          $r=Join-Path $env:NATIVE_PILOT_NTFS_TEMP 'native-path-arke-pilot'
+          if(Test-Path -LiteralPath $r){throw 'Fresh hosted scratch required'}
+          $null=New-Item -ItemType Directory $r
+          $out=Join-Path $env:RUNNER_TEMP 'path-overlay-v3-run-evidence'
+          $null=New-Item -ItemType Directory $out
+          $setup=Join-Path $r 'path-setup.bytes'
+          Invoke-WebRequest 'https://github.com/native-rs/path/releases/download/v0.3.72/Path-Rebuilt-Preview-Setup-0.3.72.exe' -OutFile $setup -TimeoutSec 60
+          python -B tools/path-public-ab/extract_path.py $setup (Join-Path $r 'pathpkg')
+          if($LASTEXITCODE){exit $LASTEXITCODE}
+          $candidate=Join-Path $r 'candidate/current'
+          $null=New-Item -ItemType Directory $candidate
+          Copy-Item (Join-Path $env:RUNNER_TEMP 'path-overlay-exact-result/exact/Path.exe') $candidate
+          Copy-Item (Join-Path $r 'pathpkg/current/directlook.exe') $candidate
+          foreach($image in (Join-Path $r 'pathpkg/current/Path.exe'),(Join-Path $candidate 'Path.exe'),(Join-Path $candidate 'directlook.exe')){
+            "$image SHA256 $((Get-FileHash -LiteralPath $image).Hash)" | Out-File -FilePath (Join-Path $out 'binary-receipt.txt') -Encoding utf8 -Append
+          }
+      - name: Matched quiet 100k-file A/B; then inspect far viewport
+        timeout-minutes: 9
+        run: |
+          $r=Join-Path $env:NATIVE_PILOT_NTFS_TEMP 'native-path-arke-pilot'
+          $out=Join-Path $env:RUNNER_TEMP 'path-overlay-v3-run-evidence'
+          $h=Join-Path $r 'scripts'
+          $null=New-Item -ItemType Directory $h
+          foreach($name in 'PathOverlayV3AB.ps1','QuietNames.cs','PathAB-pilot.cs'){
+            [IO.File]::WriteAllText((Join-Path $h $name),[IO.File]::ReadAllText((Resolve-Path ('tools/path-public-ab/'+$name)).Path),[Text.UTF8Encoding]::new($true))
+          }
+          Copy-Item tools/path-open-qa/flat-reporter.ps1 $h
+          powershell.exe -STA -NoLogo -NoProfile -File (Join-Path $h 'PathOverlayV3AB.ps1') -Root $r -Harness $h -Out $out -CandidateSha $env:OVERLAY_CANDIDATE_SHA
+          if($LASTEXITCODE){exit $LASTEXITCODE}
+      - name: Retain owned fixture evidence only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: path-overlay-v3-windows-quiet-evidence
+          retention-days: 7
+          if-no-files-found: ignore
+          path: ${{ runner.temp }}/path-overlay-v3-run-evidence/*

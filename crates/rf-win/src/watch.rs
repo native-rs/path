@@ -16,6 +16,8 @@ pub struct DirWatch {
 pub struct Changes {
     /// Names (directly in the folder) that were added, removed, renamed from or to, or changed.
     pub names: Vec<String>,
+    /// Names that were created, removed, or renamed, not merely modified in place.
+    pub replaced: Vec<String>,
     /// The names can't be told (the system dropped events, too many changed, the folder itself
     /// changed): list the folder again.
     pub rescan: bool,
@@ -34,14 +36,17 @@ pub fn watch_dir(dir: &Path, debounce: Duration, on_change: impl Fn() + Send + S
 /// [`watch_dir`] telling what changed: the names, or that the folder must be listed again.
 pub fn watch_dir_changes(dir: &Path, debounce: Duration, on_change: impl Fn(Changes) + Send + Sync + 'static) -> anyhow::Result<DirWatch> {
     enum Ev {
-        Paths(Vec<std::path::PathBuf>),
+        Paths(Vec<std::path::PathBuf>, bool),
         Rescan,
     }
     let (tx, rx) = crossbeam_channel::unbounded::<Ev>();
     let mut w = notify::recommended_watcher(move |res: notify::Result<notify::Event>| match res {
         Ok(ev) => {
             if !matches!(ev.kind, notify::EventKind::Access(_)) {
-                let _ = tx.send(if ev.need_rescan() || ev.paths.is_empty() { Ev::Rescan } else { Ev::Paths(ev.paths) });
+                use notify::EventKind::{Create, Modify, Remove};
+                use notify::event::ModifyKind;
+                let replaced = matches!(ev.kind, Create(_) | Remove(_) | Modify(ModifyKind::Name(_)));
+                let _ = tx.send(if ev.need_rescan() || ev.paths.is_empty() { Ev::Rescan } else { Ev::Paths(ev.paths, replaced) });
             }
         }
         Err(_) => {
@@ -74,20 +79,23 @@ pub fn watch_dir_changes(dir: &Path, debounce: Duration, on_change: impl Fn(Chan
         while let Ok(first) = rx.recv() {
             let mut ch = Changes::default();
             let mut seen = std::collections::HashSet::new();
+            let mut structural = std::collections::HashSet::new();
             let mut take = |ev: Ev, ch: &mut Changes| match ev {
                 Ev::Rescan => ch.rescan = true,
-                Ev::Paths(ps) => {
+                Ev::Paths(ps, replaced) => {
                     for p in ps {
                         match name_of(&p) {
-                            Some(n) if !ch.rescan => {
-                                if seen.insert(n.clone()) {
-                                    ch.names.push(n);
+                            Some(n) => {
+                                if replaced && structural.len() < MAX_NAMES && structural.insert(n.clone()) {
+                                    ch.replaced.push(n.clone());
                                 }
-                                if ch.names.len() > MAX_NAMES {
-                                    ch.rescan = true;
+                                if !ch.rescan && seen.insert(n.clone()) {
+                                    ch.names.push(n);
+                                    if ch.names.len() > MAX_NAMES {
+                                        ch.rescan = true;
+                                    }
                                 }
                             }
-                            Some(_) => {}
                             None => ch.rescan = true,
                         }
                     }

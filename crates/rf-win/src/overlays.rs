@@ -91,33 +91,48 @@ fn overlay_folder(dir: &Path) -> Option<(IShellFolder, IShellIconOverlay)> {
     Some((folder, overlay))
 }
 
-/// The overlays of the items `names` of `dir`: (name, picture index) for each item that has one. Stops early when `cancel` is set.
-/// Blocking: call off the UI thread.
-pub fn indexes(dir: &Path, names: Vec<String>, cancel: Arc<AtomicBool>) -> Vec<(String, i32)> {
+/// One result per requested name, in order (a cancellation may truncate the list).
+/// Ok(None) is a real no-icon reply; an invalid PIDL/item lookup/failed provider is
+/// Err and cannot enter the negative cache. None outside the list means the batch
+/// could not bind or its worker failed. Blocking: never call on the UI thread.
+pub fn probe(dir: &Path, names: Vec<String>, cancel: Arc<AtomicBool>) -> Option<Vec<Result<Option<i32>, ()>>> {
+    if cancel.load(Ordering::Relaxed) {
+        return None;
+    }
     let dir = dir.to_path_buf();
     on_worker(move || {
-        let Some((folder, overlay)) = overlay_folder(&dir) else { return Vec::new() };
-        let mut out = Vec::new();
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        let (folder, overlay) = overlay_folder(&dir)?;
+        let mut out = Vec::with_capacity(names.len());
         for name in names {
             if cancel.load(Ordering::Relaxed) {
                 break;
             }
             let mut w = wide(std::ffi::OsStr::new(&name));
             let mut child: *mut ITEMIDLIST = std::ptr::null_mut();
-            // SAFETY: `w` is NUL-terminated and writable as the call wants; the child list is owned by `Pidl` from here.
-            if unsafe { folder.ParseDisplayName(windows::Win32::Foundation::HWND::default(), None, windows::core::PWSTR(w.as_mut_ptr()), None, &mut child, std::ptr::null_mut()) }.is_err() {
+            // SAFETY: name is NUL-terminated, writable and alive until the call returns.
+            let parsed = unsafe { folder.ParseDisplayName(windows::Win32::Foundation::HWND::default(), None, windows::core::PWSTR(w.as_mut_ptr()), None, &mut child, std::ptr::null_mut()) };
+            let child = Pidl(child);
+            if parsed.is_err() || child.0.is_null() {
+                out.push(Err(()));
                 continue;
             }
-            let child = Pidl(child);
             let mut index = OI_DEFAULT as i32;
-            // SAFETY: `child` is a list relative to `folder`; `index` is a valid in/out pointer.
-            if unsafe { overlay.GetOverlayIconIndex(child.0, &mut index) }.is_ok() && index > 0 {
-                out.push((name, index));
-            }
+            // SAFETY: child list is relative to folder and index is writable.
+            // Windows presents S_FALSE as Ok(()) and leaves the default no-icon index.
+            let result = unsafe { overlay.GetOverlayIconIndex(child.0, &mut index) };
+            out.push(result.map(|()| (index > 0).then_some(index)).map_err(|_| ()));
         }
-        out
-    })
-    .unwrap_or_default()
+        Some(out)
+    }).flatten()
+}
+
+/// Compatibility: return only positively identified overlays.
+pub fn indexes(dir: &Path, names: Vec<String>, cancel: Arc<AtomicBool>) -> Vec<(String, i32)> {
+    let found = probe(dir, names.clone(), cancel).unwrap_or_default();
+    names.into_iter().zip(found).filter_map(|(name, icon)| icon.ok().flatten().map(|index| (name, index))).collect()
 }
 
 /// The overlay picture `index` (from [`indexes`]) at about `px` pixels: the system image list's size at or above it.

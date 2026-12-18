@@ -29,6 +29,7 @@ use crate::theme::{self, Palette};
 
 /// Details columns that are as wide as what they show.
 mod auto_cols;
+mod overlay_demand;
 /// Columns for any Windows property (the "Diğer sütunlar…" columns).
 pub(crate) mod prop_cols;
 /// The Photos layout: justified rows of pictures under month headers.
@@ -380,6 +381,33 @@ fn grid_units(rows: &[Row], cols: usize, slices: usize) -> (Vec<GridUnit>, Vec<u
         flush(&mut units, &mut first_of_vi, a, b);
     }
     (units, first_of_vi)
+}
+
+/// Use the actual UniformList prepaint range. The row builder is also called for a
+/// measurement-only row (usually row zero), even when scrolled far below it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OverlayView { Details, Columns, Grid, Photos, Horizontal(usize) }
+
+#[derive(PartialEq, Eq)]
+struct OverlayPlan {
+    kind: OverlayView,
+    range: std::ops::Range<usize>,
+    entries: u64,
+    view: u64,
+    stride: (usize, usize),
+    photo_key: Option<PhotoKey>,
+}
+
+struct OverlayViewport<F>(F);
+
+impl<F: Fn(std::ops::Range<usize>, &mut Window, &mut App)> UniformListDecoration for OverlayViewport<F> {
+    fn compute(
+        &self, range: std::ops::Range<usize>, _: Bounds<Pixels>, _: Point<Pixels>,
+        _: Pixels, _: usize, window: &mut Window, cx: &mut App,
+    ) -> AnyElement {
+        (self.0)(range, window, cx);
+        div().absolute().size(px(0.)).into_any_element()
+    }
 }
 
 /// A line of the details list when grouping is on.
@@ -1126,12 +1154,10 @@ pub struct FolderView {
     col_scrolls: std::collections::HashMap<PathBuf, UniformListScrollHandle>,
     col_scrolled: HashSet<(PathBuf, String)>,
     _git_task: Option<Task<()>>,
-    /// The overlays other programs put on the current folder's icons (Google Drive, TortoiseGit, ...; `rf_win::overlays`): item name →
-    /// picture index. Settings > "show_overlays".
-    overlays: Option<Arc<std::collections::HashMap<Arc<str>, i32>>>,
-    /// Set to stop the questions of a folder left (a slow handler's folder must not hold up the next one).
-    overlay_cancel: Arc<AtomicBool>,
-    _overlay_task: Option<Task<()>>,
+    /// Shell overlay badges: only current on-screen names and overscan.
+    overlays: overlay_demand::Demand,
+    overlay_appearance: Option<(bool, bool, Hsla, Hsla, Hsla, f32)>,
+    overlay_plan: Option<OverlayPlan>,
     overlay_soon: Option<Task<()>>,
     /// When git status was last asked for, and a later ask waiting (changes coming in fast).
     git_last: Option<Instant>,
@@ -1404,9 +1430,9 @@ impl FolderView {
             col_scrolls: Default::default(),
             col_scrolled: HashSet::new(),
             _git_task: None,
-            overlays: None,
-            overlay_cancel: Arc::new(AtomicBool::new(false)),
-            _overlay_task: None,
+            overlays: Default::default(),
+            overlay_appearance: None,
+            overlay_plan: None,
             overlay_soon: None,
             git_last: None,
             git_path: prefs.git_path.clone(),
@@ -1927,6 +1953,7 @@ impl FolderView {
                 .relative()
                 .child(
                     uniform_list("col-cur", count, cx.processor(|this, range, window, cx| this.render_col_rows(range, window, cx)))
+                        .with_decoration(self.overlay_viewport(OverlayView::Columns, cx))
                         .track_scroll(&self.scroll)
                         .size_full()
                         .p_1(),
@@ -2109,47 +2136,134 @@ impl FolderView {
         }));
     }
 
-    /// Asks for the overlays of the current folder's items in the background (`rf_win::overlays`), after a listing. Only plain folders
-    /// on a disk or a share; links are left out (rustyfiles draws their arrow itself), and a huge folder's first items only.
-    fn refresh_overlays(&mut self, cx: &mut Context<Self>) {
-        const MOST: usize = 5_000;
-        self.overlay_cancel.store(true, Ordering::Relaxed);
-        self.overlay_cancel = Arc::new(AtomicBool::new(false));
-        let dir = self.location().path().map(|p| p.to_path_buf()).filter(|d| {
-            let s = d.to_string_lossy();
-            let plain = (s.len() >= 2 && s.as_bytes()[1] == b':') || (s.starts_with(r"\\") && !s.starts_with(r"\\?\"));
-            plain && !self.is_search() && !crate::nav_touch::may_hold_archive(d)
-        });
-        let Some(dir) = dir.filter(|_| cx.global::<crate::settings::Settings>().show_overlays) else {
-            self.overlays = None;
-            return;
+    /// Same filesystem scope as before: no archive, search, or virtual Shell folder.
+    fn overlay_folder(&self) -> Option<&Path> {
+        if self.loading || self.overlay_appearance.is_none() {
+            return None;
+        }
+        let Location::Path(dir) = self.location() else { return None };
+        let s = dir.to_string_lossy();
+        let plain = (s.len() >= 2 && s.as_bytes()[1] == b':') || (s.starts_with(r"\\") && !s.starts_with(r"\\?\"));
+        (plain && !crate::nav_touch::may_hold_archive(dir)).then_some(dir)
+    }
+
+    fn overlay_viewport(&self, kind: OverlayView, cx: &Context<Self>) -> impl UniformListDecoration + 'static {
+        OverlayViewport(cx.processor(move |this, range, _, cx| this.visible_overlays(kind, range, cx)))
+    }
+
+    fn overlay_names(&self, positions: impl Iterator<Item = usize>) -> Vec<Arc<str>> {
+        let mut seen = HashSet::new();
+        positions.filter_map(|vi| {
+            let ei = *self.visible.get(vi)?;
+            let e = self.entries.get(ei as usize)?;
+            // Links' arrows are Path's own; side columns have never had Shell badges.
+            (!e.link && self.parent_of(ei)? == self.location().path()? && seen.insert(&e.name)).then(|| e.name.clone())
+        }).collect()
+    }
+
+    fn visible_overlays(&mut self, kind: OverlayView, range: std::ops::Range<usize>, cx: &mut Context<Self>) {
+        use overlay_demand::around;
+        let photo_key = self.photo_layout.as_ref().map(|(key, _)| *key);
+        let stride = match kind {
+            OverlayView::Grid => (self.grid_cols, self.grid_slices().0),
+            OverlayView::Horizontal(rows) => (rows, self.list_cols.len()),
+            _ => (0, 0),
         };
-        let names: Vec<String> = self.entries.iter().filter(|e| !e.link).take(MOST).map(|e| e.name.to_string()).collect();
-        let cancel = self.overlay_cancel.clone();
-        let work = cx.background_spawn(async move { rf_win::overlays::indexes(&dir, names, cancel) });
-        self._overlay_task = Some(cx.spawn(async move |this, cx| {
-            let got = work.await;
+        let plan = OverlayPlan { kind, range: range.clone(), entries: self.entries_gen, view: self.view_gen, stride, photo_key };
+        if self.overlay_plan.as_ref() == Some(&plan) {
+            self.kick_overlays(cx);
+            return;
+        }
+        if self.overlay_folder().is_none() {
+            return;
+        }
+        self.overlay_plan = Some(plan);
+        let count = self.visible.len();
+        let names = match kind {
+            OverlayView::Details if self.grouped() => {
+                self.overlay_names(around(range, 12, self.rows.len()).filter_map(|row| match self.rows.get(row)? {
+                    Row::Item(vi) => Some(*vi),
+                    Row::Header(..) => None,
+                }))
+            }
+            OverlayView::Details | OverlayView::Columns => self.overlay_names(around(range, 12, count)),
+            OverlayView::Grid if self.grid_grouped() => {
+                let units = self.grid_units_now();
+                let pad = self.grid_slices().0.saturating_mul(2);
+                self.overlay_names(around(range, pad, units.0.len()).flat_map(|row| match &units.0[row] {
+                    GridUnit::Tiles { start, len, .. } => *start..*start + *len,
+                    GridUnit::Header(..) => 0..0,
+                }))
+            }
+            OverlayView::Grid => {
+                let cols = self.grid_cols.max(1);
+                self.overlay_names(around(range, 2, count.div_ceil(cols)).flat_map(|row| row * cols..((row + 1) * cols).min(count)))
+            }
+            OverlayView::Horizontal(rows) => {
+                self.overlay_names(around(range, 1, self.list_cols.len())
+                    .flat_map(|c| c * rows..((c + 1) * rows).min(count)))
+            }
+            OverlayView::Photos => {
+                let Some((_, layout)) = self.photo_layout.as_ref() else { return };
+                let end = range.end.min(layout.total);
+                if range.start >= end {
+                    Vec::new()
+                } else {
+                    let lines = layout.line_at(range.start)..layout.line_at(end - 1) + 1;
+                    self.overlay_names(around(lines, 2, layout.lines.len()).flat_map(|row| {
+                        // Photo cells themselves never draw a Shell badge; only the ordinary tiles do.
+                        let others = match &layout.lines[row].kind {
+                            photos::LineKind::Others { items } => items.as_slice(),
+                            _ => &[],
+                        };
+                        others.iter().map(|&(vi, _)| vi)
+                    }))
+                }
+            }
+        };
+        self.overlays.set(names);
+        self.kick_overlays(cx);
+    }
+
+    fn kick_overlays(&mut self, cx: &mut Context<Self>) {
+        // Only called after a validated plan; no ancestry scan or allocation on stationary paints.
+        if self.loading || self.overlay_appearance.is_none() { return }
+        let Location::Path(dir) = self.history.current() else { return };
+        let Some(batch) = self.overlays.start() else { return };
+        let dir = dir.to_path_buf();
+        let work_names = batch.names.clone();
+        let cancel = batch.cancel.clone();
+        cx.spawn(async move |this, cx| {
+            // Coalesce rapid wheel commits before handing work to the single Shell worker.
+            cx.background_executor().timer(Duration::from_millis(24)).await;
+            let found = if cancel.load(Ordering::Relaxed) {
+                Vec::new()
+            } else {
+                cx.background_spawn(async move {
+                    let names = work_names.iter().map(|name| name.to_string()).collect();
+                    rf_win::overlays::probe(&dir, names, cancel).unwrap_or_default()
+                }).await
+            };
             let _ = this.update(cx, |v, cx| {
-                let map: std::collections::HashMap<Arc<str>, i32> = got.into_iter().map(|(n, i)| (Arc::from(n), i)).collect();
-                if v.overlays.as_ref().is_none_or(|o| **o != map) {
-                    v.overlays = Some(Arc::new(map));
+                if v.overlays.finish(batch, found) {
                     cx.notify();
                 }
             });
-        }));
+        }).detach();
     }
 
-    /// [`Self::refresh_overlays`] for changes on the disk: once things calm down for a moment (a sync program changes a file's mark
-    /// after writing it).
-    fn refresh_overlays_soon(&mut self, cx: &mut Context<Self>) {
-        if self.overlay_soon.is_some() {
-            return;
-        }
+    /// Refresh changed visible names at a fixed deadline without starving already
+    /// active batches or withdrawing good badges from unchanged file identities.
+    fn watch_overlays(&mut self, changed: Option<&HashSet<String>>, replaced: &HashSet<String>, cx: &mut Context<Self>) {
+        if self.overlay_appearance.is_none() { return; }
+        if self.overlays.watched(changed, replaced) { cx.notify(); }
+        if self.overlay_soon.is_some() || !self.overlays.refresh_pending() { return; }
         self.overlay_soon = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(std::time::Duration::from_millis(1500)).await;
+            cx.background_executor().timer(Duration::from_millis(1500)).await;
             let _ = this.update(cx, |v, cx| {
                 v.overlay_soon = None;
-                v.refresh_overlays(cx);
+                v.overlays.ready_refresh();
+                cx.notify();
             });
         }));
     }
@@ -2160,12 +2274,11 @@ impl FolderView {
             return None;
         }
         let index = {
-            let ov = self.overlays.as_ref()?;
             // (the columns view also shows other folders' items)
             if self.parent_of(ei)? != self.location().path()? {
                 return None;
             }
-            *ov.get(&*self.entries.get(ei as usize)?.name)?
+            self.overlays.index(&self.entries.get(ei as usize)?.name)?
         };
         let device = ((f32::from(overlay_box(size)) * 2.0) as u32).max(32);
         self.images.update(cx, |c, cx| c.overlay(index, device, cx))
@@ -2190,9 +2303,8 @@ impl FolderView {
         self.git = None;
         self.git_commits = None;
         self.refresh_git(cx);
-        self.overlay_cancel.store(true, Ordering::Relaxed);
-        self.overlays = None;
-        self._overlay_task = None;
+        self.overlays.clear();
+        self.overlay_plan = None;
         self.overlay_soon = None;
         self.renaming = None;
         self._rename_sub = None;
@@ -2230,6 +2342,7 @@ impl FolderView {
         if self.git.is_some() {
             self.refresh_git_soon(cx);
         }
+        self.watch_overlays(None, &HashSet::new(), cx);
         self.load_inner(LoadMode::Watch, cx);
     }
 
@@ -2383,7 +2496,7 @@ impl FolderView {
         if rf_win::ftp::is_ftp(&path) {
             return; // no change notifications over FTP; F5 refreshes
         }
-        let (tx, mut rx) = mpsc::unbounded::<Option<Vec<(String, Option<Entry>)>>>();
+        let (tx, mut rx) = mpsc::unbounded::<(Option<Vec<(String, Option<Entry>)>>, Vec<String>)>();
         // a plain folder is patched with what changed; inside an archive it is listed again
         // (read from the names alone: asking the disk here, on the UI thread, held the window for the seconds a WSL distribution
         // needs to start; a folder that is merely named like an archive is just listed again on a change)
@@ -2399,7 +2512,7 @@ impl FolderView {
                     // that operation reads the panes again itself when it is over)
                     if changed && !crate::archive_view::is_writing(&archive) {
                         crate::archive_view::forget(&archive);
-                        let _ = tx.unbounded_send(None);
+                        let _ = tx.unbounded_send((None, Vec::new()));
                     }
                 });
                 return watched.map_err(|e| watch_failed(&dir, &e)).ok();
@@ -2411,7 +2524,7 @@ impl FolderView {
                 let patch = (patchable && !ch.rescan && !ch.names.is_empty())
                     .then(|| ch.names.into_iter().map(|n| rf_win::stat_entry(&dir, &n).map(|e| (n, e))).collect::<Result<Vec<_>, _>>().ok())
                     .flatten();
-                let _ = tx.unbounded_send(patch);
+                let _ = tx.unbounded_send((patch, ch.replaced));
             })
             .map_err(|e| watch_failed(&path, &e))
             .ok()
@@ -2433,10 +2546,27 @@ impl FolderView {
             if !keep {
                 return;
             }
-            while let Some(patch) = rx.next().await {
-                let r = this.update(cx, |v, cx| match patch {
-                    Some(p) if !v.loading && v.soft_pending.is_none() && !v.is_search() => v.apply_patch(p, cx),
-                    _ => v.soft_reload(cx),
+            while let Some((patch, replaced)) = rx.next().await {
+                let r = this.update(cx, |v, cx| {
+                    if v.watch_gen != generation { return; }
+                    use overlay_demand::fold;
+                    let mut replaced: HashSet<_> = replaced.iter().map(|name| fold(name).into_owned()).collect();
+                    if let Some(p) = &patch {
+                        // A file that no longer stats counts as a replacement even if the notification was generic.
+                        replaced.extend(p.iter().filter(|(_, now)| now.is_none()).map(|(name, _)| fold(name).into_owned()));
+                    }
+                    match patch {
+                        Some(p) if !v.loading && v.soft_pending.is_none() && !v.is_search() => {
+                            let mut changed: HashSet<_> = p.iter().map(|(name, _)| fold(name).into_owned()).collect();
+                            changed.extend(p.iter().filter_map(|(_, e)| e.as_ref()).map(|e| fold(&e.name).into_owned()));
+                            v.watch_overlays(Some(&changed), &replaced, cx);
+                            v.apply_patch(p, cx);
+                        }
+                        _ => {
+                            v.watch_overlays(None, &replaced, cx);
+                            v.soft_reload(cx);
+                        }
+                    }
                 });
                 if r.is_err() {
                     break;
@@ -3059,7 +3189,6 @@ impl FolderView {
         }
         if done {
             self.resort_for_sizes(cx);
-            self.refresh_overlays(cx);
             self.apply_reselect(cx);
             // a sort by tag or path makes its ranks now that the listing is complete
             self.sortx_ensure(cx);
@@ -3305,7 +3434,6 @@ impl FolderView {
         }
         self.entries = new_entries;
         self.entries_gen += 1;
-        self.refresh_overlays_soon(cx);
         if let Some(s) = sorted {
             self.sorted_cache = Some((self.sort, self.entries_gen, Arc::new(s)));
         }
@@ -4494,6 +4622,7 @@ impl FolderView {
         let width = if view.size.width > px(1.) { f32::from(view.size.width) } else { f32::from(self.content_width) };
         let first = self.list_cols.partition_point(|&(x, w)| x + w < off);
         let last = self.list_cols.partition_point(|&(x, _)| x <= off + width);
+        self.visible_overlays(OverlayView::Horizontal(rows), first..last, cx);
         let mut g = GridCellCtx {
             hover_select: cx.global::<crate::settings::Settings>().select_on_hover,
             keyboard_focus: self.focus.is_focused(window) && window.last_input_was_keyboard(),
@@ -4695,6 +4824,8 @@ impl FolderView {
         let style = if m == ViewMode::Grid { style } else { self.grid_style };
         if self.view_mode != m || self.grid_style != style {
             let was_photos = self.photos();
+            self.overlays.pause();
+            self.overlay_plan = None;
             self.view_mode = m;
             self.grid_style = style;
             // Photos groups by month (the headers are its months); what it put on it takes off again on leaving, one the user chose stays
@@ -8335,6 +8466,9 @@ impl FolderView {
     fn render_details(&mut self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let count = self.visible.len();
         let list_rows_before = std::mem::take(&mut self.list_rows);
+        if (count == 0 || self.error.is_some()) && self.overlay_plan.take().is_some() {
+            self.overlays.clear();
+        }
         // (every group folded leaves no item but the groups' headers: that is not an empty folder)
         let shown = count.max(self.rows.len());
         let mut side_bar = false;
@@ -8368,6 +8502,7 @@ impl FolderView {
             if self.photos() {
                 let total = self.photo_layout_now().total;
                 uniform_list("photos", total, cx.processor(|this, range, window, cx| this.render_photo_units(range, window, cx)))
+                    .with_decoration(self.overlay_viewport(OverlayView::Photos, cx))
                     .track_scroll(&self.scroll)
                     .flex_1()
                     .py_2()
@@ -8376,6 +8511,7 @@ impl FolderView {
             } else {
                 let rows = if self.grid_grouped() { self.grid_units_now().0.len() } else { count.div_ceil(cols) };
                 uniform_list("grid", rows, cx.processor(|this, range, window, cx| this.render_grid_rows(range, window, cx)))
+                    .with_decoration(self.overlay_viewport(OverlayView::Grid, cx))
                     .track_scroll(&self.scroll)
                     .flex_1()
                     .py_2()
@@ -8386,6 +8522,7 @@ impl FolderView {
             let n_rows = if self.grouped() { self.rows.len() } else { count };
             list_body = true;
             uniform_list("rows", n_rows, cx.processor(|this, range, window, cx| this.render_rows(range, window, cx)))
+                .with_decoration(self.overlay_viewport(OverlayView::Details, cx))
                 .track_scroll(&self.scroll)
                 .flex_1()
                 .py_1()
@@ -10161,6 +10298,14 @@ impl Render for FolderView {
             });
         }
         let p = Palette::for_window(window);
+        let appearance = cx.global::<crate::settings::Settings>().show_overlays
+            .then(|| (p.dark, p.liquid, p.content_bg, p.text, p.accent, window.scale_factor()));
+        if self.overlay_appearance != appearance {
+            self.overlays.clear();
+            self.overlay_plan = None;
+            self.overlay_soon = None;
+            self.overlay_appearance = appearance;
+        }
         if self.view_mode == ViewMode::Details {
             self.refresh_auto_cols(window, cx);
         }
