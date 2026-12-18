@@ -364,6 +364,25 @@ public static class PathAB {
     }
     public static void Enter(IntPtr hwnd) { Send(hwnd,new[]{Key(0x0d,0,0),Key(0x0d,0,2)}); }
     public static void PageDown(IntPtr hwnd) { Send(hwnd,new[]{Key(0x22,0,1),Key(0x22,0,3)}); }
+    [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)] struct INFO_OVERLAY {
+        public IntPtr hIcon;
+        public int index;
+        public uint attrs;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst=260)] public string name;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst=80)] public string kind;
+    }
+    [DllImport("shell32.dll",CharSet=CharSet.Unicode)] static extern IntPtr SHGetFileInfo(string path,uint attrs,ref INFO_OVERLAY info,uint size,uint flags);
+    [DllImport("user32.dll")] static extern bool DestroyIcon(IntPtr icon);
+    public static int ShellBadge(string path) {
+        var info=new INFO_OVERLAY();
+        const uint flags=0x100u|0x20u|0x40u|1u; // ICON | ADDOVERLAYS | OVERLAYINDEX | SMALLICON
+        var ret=SHGetFileInfo(path,0,ref info,(uint)Marshal.SizeOf(typeof(INFO_OVERLAY)),flags);
+        if(info.hIcon!=IntPtr.Zero) DestroyIcon(info.hIcon);
+        return ret==IntPtr.Zero ? -1 : (info.index>>24)&255;
+    }
+    public static void Layout(IntPtr hwnd,ushort digit) {
+        Send(hwnd,new[]{Key(0x11,0,0),Key(0x10,0,0),Key(digit,0,0),Key(digit,0,2),Key(0x10,0,2),Key(0x11,0,2)});
+    }
     public static void End(IntPtr hwnd) { Send(hwnd,new[]{Key(0x23,0,1),Key(0x23,0,3)}); }
     public static void Home(IntPtr hwnd) { Send(hwnd,new[]{Key(0x24,0,1),Key(0x24,0,3)}); }
 
@@ -439,18 +458,24 @@ public static class PathAB {
     [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
 
     public sealed class PathJob : IDisposable {
-        IntPtr handle;
+        IntPtr handle, originalProcess;
         bool verifiedEmpty;
         public int Id { get; private set; }
 
         public static PathJob Start(string exe, string folder, string[] variables, string arkeArgs) {
-            // Only the two official release images, checked in PowerShell before starting this disposable fixture.
-            var baseName=System.IO.Path.GetFileName(exe).ToLowerInvariant();
-            var root=System.IO.Path.Combine(Environment.GetEnvironmentVariable("NATIVE_PILOT_NTFS_TEMP"),"native-path-arke-pilot")+System.IO.Path.DirectorySeparatorChar;
-            if((baseName!="path.exe"&&baseName!="arke.exe") || !System.IO.Path.GetFullPath(exe).StartsWith(root,StringComparison.OrdinalIgnoreCase) ||
-               !System.IO.Path.GetFullPath(folder).Equals(root+"gate-source",StringComparison.OrdinalIgnoreCase) ||
-               (!String.IsNullOrEmpty(arkeArgs)&&(baseName!="arke.exe"||arkeArgs!="--no-resident")))
-                throw new InvalidOperationException("Invalid Path/Arke disposable fixture launch");
+            // Only the exact Path candidate and .72 release, hash-checked by PowerShell.
+            var temp=Environment.GetEnvironmentVariable("NATIVE_PILOT_NTFS_TEMP");
+            if(Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT")!="github-hosted" || String.IsNullOrEmpty(temp))
+                throw new InvalidOperationException("Only hosted disposable QA");
+            var root=System.IO.Path.Combine(temp,"native-path-overlay-functional");
+            var fullExe=System.IO.Path.GetFullPath(exe);
+            var stock=System.IO.Path.Combine(root,"pathpkg","current","Path.exe");
+            var cand=System.IO.Path.Combine(root,"candidate","current","Path.exe");
+            var allowedFolder=System.IO.Path.Combine(root,"owned-a");
+            if((!fullExe.Equals(stock,StringComparison.OrdinalIgnoreCase) && !fullExe.Equals(cand,StringComparison.OrdinalIgnoreCase))
+               || !System.IO.Path.GetFullPath(folder).Equals(allowedFolder,StringComparison.OrdinalIgnoreCase)
+               || !String.IsNullOrEmpty(arkeArgs))
+                throw new InvalidOperationException("Invalid exact functional Path fixture launch");
             var env=new SortedDictionary<string,string>(StringComparer.OrdinalIgnoreCase);
             // Do not hand Actions or tool credentials to either executable.
             foreach(string key in new[]{"SystemRoot","windir","SystemDrive","ComSpec","PATH","APPDATA","LOCALAPPDATA",
@@ -471,7 +496,7 @@ public static class PathAB {
                     throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
                 if(!AssignProcessToJobObject(job,p.process)||ResumeThread(p.thread)==0xffffffff)
                     throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
-                var result=new PathJob{handle=job,Id=p.id}; job=IntPtr.Zero;
+                var result=new PathJob{handle=job,originalProcess=p.process,Id=p.id}; job=IntPtr.Zero; p.process=IntPtr.Zero;
                 return result;
             } finally {
                 if(job!=IntPtr.Zero) {
@@ -484,6 +509,13 @@ public static class PathAB {
             }
         }
 
+        [DllImport("kernel32.dll",SetLastError=true)] static extern bool GetExitCodeProcess(IntPtr process,out uint code);
+        public uint OriginalExitCode() {
+            uint code;
+            if(originalProcess==IntPtr.Zero||!GetExitCodeProcess(originalProcess,out code))
+                throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+            return code;
+        }
         public double CpuMilliseconds() {
             int n=Marshal.SizeOf(typeof(JobTimes)); IntPtr mem=Marshal.AllocHGlobal(n);
             try {
@@ -533,6 +565,8 @@ public static class PathAB {
             if(handle==IntPtr.Zero) return;
             if(!verifiedEmpty) TerminateJobObject(handle,0); // Fallback still touches only our anonymous job.
             CloseHandle(handle); handle=IntPtr.Zero;
+            if(originalProcess!=IntPtr.Zero) CloseHandle(originalProcess);
+            originalProcess=IntPtr.Zero;
         }
     }
 
@@ -546,6 +580,7 @@ public static class PathAB {
     public sealed class PilotState {
         public volatile bool Done;
         public volatile int X,Y,Progress;
+        public int Left,Top,Right,Bottom;
         public int Iterations,Headers;
         public double FirstRow=-1,SelectedRow=-1,FullCount=-1;
         public string Error;
@@ -600,7 +635,7 @@ public static class PathAB {
                            GetAncestor(WindowFromPoint(new PT{X=x,Y=y}),2)!=h) continue;
                         ready=true;
                         if(s.FirstRow<0){
-                            s.X=x;s.Y=y;s.FirstRow=since.Elapsed.TotalMilliseconds;
+                            s.X=x;s.Y=y;s.Left=(int)r.Left;s.Top=(int)r.Top;s.Right=(int)r.Right;s.Bottom=(int)r.Bottom;s.FirstRow=since.Elapsed.TotalMilliseconds;
                             System.Threading.Thread.MemoryBarrier();s.Progress=1;
                         }
                         object p;
