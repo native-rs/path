@@ -1,0 +1,105 @@
+name: Companions packaging evidence
+on:
+  push:
+    branches: ['qa/companions-packaging-e1243e1']
+    paths: ['.github/workflows/companions-packaging-qa.yml','qa/companion-packaging/**']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: companions-packaging-e1243e1
+  cancel-in-progress: false
+
+jobs:
+  legacy-baseline:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Record actual 0.1.0 installations on fresh runner (no candidate)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') { throw 'Hosted disposable VM only' }
+          $dir = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/legacy-packages"
+          $cfg = Get-Content qa/companion-packaging/qa-contract.json -Raw | ConvertFrom-Json
+          foreach ($a in $cfg.apps) {
+            $name = "$($a.recipe.name)-Preview-Setup-0.1.0-x64.exe"
+            $file = Join-Path $dir $name
+            Invoke-WebRequest "https://github.com/native-rs/path/releases/download/v0.3.5/$name" -OutFile $file
+            if ((Get-FileHash -LiteralPath $file).Hash -ine $a.previous_sha256) { throw "Legacy digest mismatch: $name" }
+          }
+          ./qa/companion-packaging/Capture-LegacyBaseline.ps1 -OldPackages $dir.FullName -EvidenceDir "$env:RUNNER_TEMP/legacy-proof" -DisposableVm
+          $proof = Get-Content "$env:RUNNER_TEMP/legacy-proof/legacy-baseline.json" -Raw | ConvertFrom-Json
+          if (@($proof.results).Count -ne 3) { throw "Incomplete baseline" }
+          foreach ($a in $cfg.apps) {
+            $r = @($proof.results | Where-Object app -CEQ $a.recipe.id)
+            if ($r.Count -ne 1 -or $r[0].version -ne '0.1.0' -or $r[0].manifest.id -cne $a.recipe.id) { throw 'Identity/version mismatch' }
+            $exe = Join-Path $r[0].install_location $a.recipe.exe
+            if ($r[0].shortcut_target -ine $exe -or $r[0].uninstall.Trim('"') -ine (Join-Path $r[0].install_location 'Uninstall.exe')) { throw 'Unexpected owner target for legacy shortcut or uninstall' }
+            Write-Host "Baseline: $($r[0].app) :: $($r[0].version) :: $($r[0].arp_key) :: $($r[0].shortcut) :: $(@($r[0].installed_files).Count) files"
+          }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: companions-actual-v010-baseline
+          path: ${{ runner.temp }}/legacy-proof/*.json
+          if-no-files-found: ignore
+          retention-days: 10
+
+  sealed-qa-packages:
+    runs-on: windows-2025
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: e1243e1959f80043512ed09bdd7d9415aacc56fb
+          path: verified-source
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: native-rs/sdk
+          ref: 464e45acd02f2d439414db23b2709c9f49af5260
+          path: verified-sdk
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          repository: native-rs/path
+          run-id: 50241916701
+          name: sdk1-portable-7a365d5-binaries
+          path: tested-bins
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - name: Check proven PEs, build pinned packer, seal and reopen all packages
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') { throw 'Hosted disposable VM only' }
+          if ((git -C verified-source rev-parse HEAD:preview) -cne '2e9256a4437347482499d4ad2996ea7f12d020b4') { throw 'Wrong preview tree' }
+          $pins = Get-Content qa/companion-packaging/tested-PE.json -Raw | ConvertFrom-Json -AsHashtable
+          foreach ($app in 'Peek','Find','Disk') {
+            if ((Get-FileHash "tested-bins/$app.exe").Hash -ine $pins[$app]) { throw "PE differs from reviewed UI build: $app" }
+          }
+          cargo build --manifest-path ./verified-sdk/Cargo.toml --locked --release -p native-setup --bin native-setup
+          if ($LASTEXITCODE -ne 0) { throw 'SDK build failed' }
+          $tool = (Get-Item './verified-sdk/target/release/native-setup.exe').FullName
+          $out = "$env:RUNNER_TEMP/companions-qa"
+          ./qa/companion-packaging/New-QAPackages.ps1 -SourceRoot (Resolve-Path verified-source) -BinDir (Resolve-Path tested-bins) -NativeSetup $tool -SdkSourceRoot (Resolve-Path verified-sdk) -NativeSetupSha256 (Get-FileHash $tool).Hash -OutputDir $out -SourceCommit e1243e1959f80043512ed09bdd7d9415aacc56fb
+          python qa/companion-packaging/verify-packages.py $out qa/companion-packaging/qa-contract.json qa/companion-packaging/tested-PE.json
+          if ($LASTEXITCODE -ne 0) { throw 'Post-packing integrity or manifest mismatch' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: companions-sdk1-sealed-qa-only
+          path: |
+            ${{ runner.temp }}/companions-qa/*.exe
+            ${{ runner.temp }}/companions-qa/*.sha256
+            ${{ runner.temp }}/companions-qa/proof.json
+          if-no-files-found: error
+          retention-days: 7

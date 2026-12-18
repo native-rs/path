@@ -1,0 +1,73 @@
+{
+  "schema": 1,
+  "source": {
+    "sdk": "464e45acd02f2d439414db23b2709c9f49af5260",
+    "design": "2ad196d9a4d106831f4df29f02643071a7b9f803",
+    "previous_release": "https://github.com/native-rs/path/releases/tag/v0.3.5"
+  },
+  "apps": [
+    {
+      "slug": "peek",
+      "intent": "file.preview",
+      "previous_sha256": "0c5257314b6b1232ab668d181dc83adf105684cf66aafce03feae0e72fb1b15c",
+      "recipe": {
+        "id": "native.peek",
+        "name": "Peek",
+        "version": "0.1.1",
+        "summary": "Предпросмотр файлов",
+        "exe": "peek.exe",
+        "dir": "native/apps/peek",
+        "arp": "native.Peek.Preview_is1",
+        "display": "Peek Preview",
+        "register": [],
+        "unregister": [],
+        "commands": [],
+        "registry": [],
+        "keys": [],
+        "obsolete": []
+      }
+    },
+    {
+      "slug": "find",
+      "intent": "folder.search",
+      "previous_sha256": "ca747ada18f1465f2e7bc3e8b9a20cfdf85ef0487f4f9c52ef7a22df8d2e6901",
+      "recipe": {
+        "id": "native.find",
+        "name": "Find",
+        "version": "0.1.1",
+        "summary": "Поиск файлов",
+        "exe": "find.exe",
+        "dir": "native/apps/find",
+        "arp": "native.Find.Preview_is1",
+        "display": "Find Preview",
+        "register": [],
+        "unregister": [],
+        "commands": [],
+        "registry": [],
+        "keys": [],
+        "obsolete": []
+      }
+    },
+    {
+      "slug": "disk",
+      "intent": "folder.analyze",
+      "previous_sha256": "0f75375efa308827229b2e7a589d9663d9f3e73c0776822e3cc021c535b4de07",
+      "recipe": {
+        "id": "native.disk",
+        "name": "Disk",
+        "version": "0.1.1",
+        "summary": "Анализ дисков",
+        "exe": "disk.exe",
+        "dir": "native/apps/disk",
+        "arp": "native.Disk.Preview_is1",
+        "display": "Disk Preview",
+        "register": [],
+        "unregister": [],
+        "commands": [],
+        "registry": [],
+        "keys": [],
+        "obsolete": []
+      }
+    }
+  ]
+}
