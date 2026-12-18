@@ -1,6 +1,8 @@
 name: Build and verify standalone companions (no publish)
 on:
-  workflow_dispatch:
+  push:
+    branches: ['qa/companions-independent-packaging-20261218']
+    paths: ['.github/workflows/standalone-companions-qa.yml']
 permissions:
   contents: read
 jobs:
