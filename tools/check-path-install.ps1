@@ -167,6 +167,10 @@ if ((Get-FileHash -LiteralPath $baseline).Hash -ne $known[$BaselineVersion]) {
 # Install the candidate before ever running an older installer or opting into any integration.
 # Check immediately: restoring routes before observing them would mask a regression.
 try {
+    if ($BaselineVersion -eq '0.3.72') {
+        & "$PSScriptRoot/check-path-setup-window.ps1" -Setup $Setup -Version $Version
+        if (Test-Path $key) { throw 'Cancel on fresh setup created an installation' }
+    }
     Invoke-Wait $Setup '/silent', "`"/DIR=$dir`""
     if ((Get-ItemProperty $key).DisplayVersion -ne $Version) { throw 'Fresh candidate did not install' }
     Assert-Link "Fresh $Version"
@@ -202,6 +206,10 @@ try {
     if ((Get-FolderRoutes) -ne $before) { throw 'Baseline did not retain the chosen Windows folder handler' }
 
     $settingsHash = (Get-FileHash -LiteralPath $settings -Algorithm SHA256).Hash
+    if ($BaselineVersion -eq '0.3.72') {
+        & "$PSScriptRoot/check-path-setup-window.ps1" -Setup $Setup -Version $Version -OldVersion $BaselineVersion
+        if ((Get-ItemProperty $key).DisplayVersion -ne $BaselineVersion) { throw 'Cancel did not retain the old version' }
+    }
     # Hub knows the setup asset, not the user's custom install directory.
     Invoke-Wait $Setup '/silent'
     if ((Get-ItemProperty $key).InstallLocation -ne $dir) { throw 'Upgrade moved the existing installation' }
