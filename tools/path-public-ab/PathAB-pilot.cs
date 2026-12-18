@@ -364,6 +364,25 @@ public static class PathAB {
     }
     public static void Enter(IntPtr hwnd) { Send(hwnd,new[]{Key(0x0d,0,0),Key(0x0d,0,2)}); }
     public static void PageDown(IntPtr hwnd) { Send(hwnd,new[]{Key(0x22,0,1),Key(0x22,0,3)}); }
+    [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)] struct INFO_OVERLAY {
+        public IntPtr hIcon;
+        public int index;
+        public uint attrs;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst=260)] public string name;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst=80)] public string kind;
+    }
+    [DllImport("shell32.dll",CharSet=CharSet.Unicode)] static extern IntPtr SHGetFileInfo(string path,uint attrs,ref INFO_OVERLAY info,uint size,uint flags);
+    [DllImport("user32.dll")] static extern bool DestroyIcon(IntPtr icon);
+    public static int ShellBadge(string path) {
+        var info=new INFO_OVERLAY();
+        const uint flags=0x100u|0x20u|0x40u|1u; // ICON | ADDOVERLAYS | OVERLAYINDEX | SMALLICON
+        var ret=SHGetFileInfo(path,0,ref info,(uint)Marshal.SizeOf(typeof(INFO_OVERLAY)),flags);
+        if(info.hIcon!=IntPtr.Zero) DestroyIcon(info.hIcon);
+        return ret==IntPtr.Zero ? -1 : (info.index>>24)&255;
+    }
+    public static void Layout(IntPtr hwnd,ushort digit) {
+        Send(hwnd,new[]{Key(0x11,0,0),Key(0x10,0,0),Key(digit,0,0),Key(digit,0,2),Key(0x10,0,2),Key(0x11,0,2)});
+    }
     public static void End(IntPtr hwnd) { Send(hwnd,new[]{Key(0x23,0,1),Key(0x23,0,3)}); }
     public static void Home(IntPtr hwnd) { Send(hwnd,new[]{Key(0x24,0,1),Key(0x24,0,3)}); }
 
@@ -546,6 +565,7 @@ public static class PathAB {
     public sealed class PilotState {
         public volatile bool Done;
         public volatile int X,Y,Progress;
+        public int Left,Top,Right,Bottom;
         public int Iterations,Headers;
         public double FirstRow=-1,SelectedRow=-1,FullCount=-1;
         public string Error;
@@ -600,7 +620,7 @@ public static class PathAB {
                            GetAncestor(WindowFromPoint(new PT{X=x,Y=y}),2)!=h) continue;
                         ready=true;
                         if(s.FirstRow<0){
-                            s.X=x;s.Y=y;s.FirstRow=since.Elapsed.TotalMilliseconds;
+                            s.X=x;s.Y=y;s.Left=(int)r.Left;s.Top=(int)r.Top;s.Right=(int)r.Right;s.Bottom=(int)r.Bottom;s.FirstRow=since.Elapsed.TotalMilliseconds;
                             System.Threading.Thread.MemoryBarrier();s.Progress=1;
                         }
                         object p;
