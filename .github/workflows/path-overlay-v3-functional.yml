@@ -1,0 +1,117 @@
+name: Path exact V3 functional overlay QA | x64 Shell + Win11 ARM smoke
+on:
+  push:
+    branches: ['qa/path-overlay-v3-functional-r2-20261218']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: path-overlay-v3-functional-r2
+  cancel-in-progress: false
+
+jobs:
+  functional:
+    if: github.repository == 'native-rs/path' && github.ref == 'refs/heads/qa/path-overlay-v3-functional-r2-20261218' && github.event_name == 'push' && !github.event.deleted
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mode: shell-x64
+            runner: windows-2025
+          - mode: arm-smoke
+            runner: windows-11-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 17
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Fence the workflow to reviewed app source and disposable QA hosts
+        run: |
+          $pin='340760b913b001c4ba440787e8d5c86bbdf4ef99'
+          if((git rev-parse HEAD^).Trim() -cne $pin){throw 'Wrong pinned binary QA commit'}
+          $want=@('tools/path-public-ab/PathOverlayFunctional.ps1','tools/path-public-ab/PathAB-pilot.cs','.github/workflows/path-overlay-v3-functional.yml')
+          $actual=@(git diff --name-only --no-renames $pin HEAD)
+          if($LASTEXITCODE -ne 0 -or $null -ne (Compare-Object $actual $want -CaseSensitive)){throw 'Only QA scaffolding allowed'}
+          if($env:RUNNER_ENVIRONMENT -ne 'github-hosted'){throw 'Only disposable GitHub runner'}
+          $ostype=[int](Get-CimInstance Win32_OperatingSystem).ProductType
+          $arch=[int]((Get-CimInstance Win32_Processor|Select-Object -First 1).Architecture)
+          $mode='${{ matrix.mode }}'
+          if(($mode -eq 'arm-smoke' -and ($ostype -ne 1 -or $arch -ne 12)) -or
+             ($mode -eq 'shell-x64' -and ($ostype -eq 1 -or $arch -ne 9))){throw 'OS/architecture fence'}
+          "QA_OVERLAY_MODE=$mode" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: path-overlay-v3-exact-path64-qa
+          path: ${{ runner.temp }}/exact-v3-binary
+          repository: native-rs/path
+          run-id: 50228312799
+          github-token: ${{ github.token }}
+      - name: Verify unchanged candidate and original release (never run their setup)
+        timeout-minutes: 2
+        run: |
+          $base=@($env:RUNNER_TEMP,(Join-Path $env:LOCALAPPDATA 'Temp'))|
+            Where-Object { (Test-Path -LiteralPath $_ -PathType Container) -and
+             ([IO.DriveInfo]::new([IO.Path]::GetPathRoot($_))).DriveFormat -eq 'NTFS' }|Select-Object -First 1
+          if(!$base){throw 'Existing NTFS scratch root required'}
+          $env:NATIVE_PILOT_NTFS_TEMP=[IO.Path]::GetFullPath($base)
+          "NATIVE_PILOT_NTFS_TEMP=$($env:NATIVE_PILOT_NTFS_TEMP)" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
+          $r=Join-Path $env:NATIVE_PILOT_NTFS_TEMP 'native-path-overlay-functional'
+          if(Test-Path -LiteralPath $r){throw 'Fresh hosted scratch required'}
+          $null=New-Item -ItemType Directory $r
+          $exe=Join-Path $env:RUNNER_TEMP 'exact-v3-binary/Path.exe'
+          if((Get-FileHash -LiteralPath $exe).Hash -ine 'ccf2473eed2f9f78dae1e029dcbc3d532918e142f2d8e17d9a4ed9d1f4a45de3'){throw 'Wrong V3 bytes'}
+          $setup=Join-Path $r 'path-setup.bytes'
+          Invoke-WebRequest 'https://github.com/native-rs/path/releases/download/v0.3.72/Path-Rebuilt-Preview-Setup-0.3.72.exe' -OutFile $setup -TimeoutSec 60
+          python -B tools/path-public-ab/extract_path.py $setup (Join-Path $r 'pathpkg')
+          if($LASTEXITCODE){exit $LASTEXITCODE}
+          $candidate=Join-Path $r 'candidate/current'
+          $null=New-Item -ItemType Directory $candidate
+          Copy-Item $exe $candidate
+          Copy-Item (Join-Path $r 'pathpkg/current/directlook.exe') $candidate
+          $out=Join-Path $env:RUNNER_TEMP 'path-overlay-functional-evidence'
+          $null=New-Item -ItemType Directory $out
+          foreach($image in (Join-Path $r 'pathpkg/current/Path.exe'),(Join-Path $candidate 'Path.exe')){
+            "$([IO.Path]::GetFileName($image)) SHA256 $((Get-FileHash -LiteralPath $image).Hash)" | Out-File -FilePath (Join-Path $out 'binary-receipt.txt') -Encoding utf8 -Append
+          }
+      - name: Install only pinned signed shell test provider on disposable x64 Server
+        if: matrix.mode == 'shell-x64'
+        timeout-minutes: 4
+        run: |
+          if($env:QA_OVERLAY_MODE -cne 'shell-x64' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted'){throw 'Provider install fence'}
+          $msi=Join-Path $env:NATIVE_PILOT_NTFS_TEMP 'native-path-overlay-functional/TortoiseGit-fixture.msi'
+          Invoke-WebRequest 'https://download.tortoisegit.org/tgit/2.19.0.0/TortoiseGit-2.19.3.0-64bit.msi' -OutFile $msi -TimeoutSec 60
+          if((Get-FileHash -LiteralPath $msi).Hash -ine '3db58aeb1699310fd66f669c5e21acd766c95a569c32460395628bc9904c77ac' -or (Get-Item -LiteralPath $msi).Length -ne 18571264){throw 'Provider MSI pin failed'}
+          $sig=Get-AuthenticodeSignature -FilePath $msi
+          if($sig.Status -ne 'Valid' -or !$sig.SignerCertificate -or $sig.SignerCertificate.Thumbprint -ine 'bdb57e6d2a606fb7ee52e859d1780405e0e625ef'){throw "Provider signer verification failed: $($sig.Status)"}
+          $out=Join-Path $env:RUNNER_TEMP 'path-overlay-functional-evidence'
+          "provider=TortoiseGit 2.19.3.0 x64; signature=Valid; signer=$($sig.SignerCertificate.Subject); package SHA256=$((Get-FileHash $msi).Hash)" |
+            Out-File (Join-Path $out 'provider-receipt.txt') -Encoding utf8
+          $p=Start-Process -FilePath (Join-Path $env:SystemRoot 'System32/msiexec.exe') -ArgumentList @('/i',('"{0}"' -f $msi),'/quiet','/norestart','REBOOT=ReallySuppress') -Wait -PassThru
+          "msi-exit=$($p.ExitCode)" | Out-File (Join-Path $out 'provider-receipt.txt') -Encoding utf8 -Append
+          if($p.ExitCode -notin @(0,3010)){throw "Provider install failed: $($p.ExitCode)"}
+      - name: Run owned fixtures through real app UI and compare visible output
+        timeout-minutes: 10
+        run: |
+          $r=Join-Path $env:NATIVE_PILOT_NTFS_TEMP 'native-path-overlay-functional'
+          $out=Join-Path $env:RUNNER_TEMP 'path-overlay-functional-evidence'
+          $s=Join-Path $r 'scripts'
+          $null=New-Item -ItemType Directory $s
+          foreach($name in 'PathOverlayFunctional.ps1','PathAB-pilot.cs'){
+            [IO.File]::WriteAllText((Join-Path $s $name),[IO.File]::ReadAllText((Resolve-Path ('tools/path-public-ab/'+$name)).Path),[Text.UTF8Encoding]::new($true))
+          }
+          Copy-Item tools/path-open-qa/flat-reporter.ps1 $s
+          powershell.exe -STA -NoLogo -NoProfile -File (Join-Path $s 'PathOverlayFunctional.ps1') -Root $r -Harness $s -Out $out -Mode $env:QA_OVERLAY_MODE
+          if($LASTEXITCODE){exit $LASTEXITCODE}
+      - name: Retain synthetic crops and status evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: path-overlay-functional-${{ matrix.mode }}
+          path: ${{ runner.temp }}/path-overlay-functional-evidence/*
+          retention-days: 7
+          if-no-files-found: ignore
