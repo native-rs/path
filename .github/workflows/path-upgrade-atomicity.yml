@@ -1,0 +1,28 @@
+name: Path 0.3.73 installed failure-atomicity check
+on:
+  push:
+    branches: [qa/path-073-install-atomicity]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify:
+    if: github.repository == 'native-rs/path' && !github.event.deleted
+    runs-on: windows-2025
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify the exact Path PR installer on the real published previous installation
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./tools/check-path-upgrade-atomicity.ps1 -SourceRun 50284852605 -CandidateHead 627904b8f444e2324dfbf7dce61b14bcb8bc1534
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: path-upgrade-failure-evidence
+          path: ${{ runner.temp }}/path-atomicity-test/evidence/*.json
+          retention-days: 7
+          if-no-files-found: warn
