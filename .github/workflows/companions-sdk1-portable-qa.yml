@@ -1,0 +1,81 @@
+name: Companions SDK1 portable QA
+
+on:
+  push:
+    branches: ['qa/companions-sdk1-7a365d5']
+    paths: ['.github/workflows/companions-sdk1-portable-qa.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: companions-sdk1-portable-7a365d5
+  cancel-in-progress: false
+
+jobs:
+  portable-ui:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/qa/companions-sdk1-7a365d5'
+    runs-on: windows-latest
+    timeout-minutes: 40
+    env:
+      CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+      CARGO_PROFILE_FAST_DEBUG: '0'
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Materialize exact reviewed source and build all three once
+        shell: pwsh
+        run: |
+          $review = '7a365d5ad72e2fc135bed79558aee6ca6ac938ae'
+          $bundle = Join-Path $env:RUNNER_TEMP 'native-sdk1-7a365d5.bundle'
+          [IO.File]::WriteAllBytes($bundle,[Convert]::FromBase64String((Get-Content 'qa/companions-sdk1/source.bundle.b64' -Raw)))
+          if ((Get-FileHash -LiteralPath $bundle).Hash -ine '11221056fadd2d71b9442f4e159a76d65eeca1d42afd3a72b944ba15d6f1a24d') { throw 'Wrong bundle.' }
+          git bundle verify $bundle
+          if ($LASTEXITCODE -ne 0) { throw 'Bundle prerequisite missing.' }
+          git fetch $bundle refs/heads/review/find-results-scope
+          if ($LASTEXITCODE -ne 0) { throw 'Could not load exact source.' }
+          $source = Join-Path $env:RUNNER_TEMP 'native-sdk1-7a365d5-source'
+          git worktree add --detach $source $review
+          if ($LASTEXITCODE -ne 0 -or (git -C $source rev-parse HEAD) -cne $review) { throw 'Wrong source commit.' }
+          Push-Location (Join-Path $source 'preview/companions-sdk1')
+          try {
+            rustc -V
+            cargo build --locked --profile fast --target x86_64-pc-windows-msvc --bins
+            if ($LASTEXITCODE -ne 0) { throw 'Exact build failed.' }
+            $built = Join-Path $env:RUNNER_TEMP 'native-sdk1-7a365d5-bins'
+            [void](New-Item -ItemType Directory -Path $built)
+            $sums = [ordered]@{}
+            foreach ($name in 'Peek','Find','Disk') {
+              $f = Join-Path $built "$name.exe"
+              Copy-Item -LiteralPath "target/x86_64-pc-windows-msvc/fast/$name.exe" -Destination $f
+              $sums[$name] = (Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash
+              Write-Host "$($sums[$name]) $name.exe"
+            }
+            $sums | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $built 'checksums.json') -Encoding utf8NoBOM
+          } finally { Pop-Location }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sdk1-portable-7a365d5-binaries
+          path: ${{ runner.temp }}/native-sdk1-7a365d5-bins/
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Exercise standalone apps on disposable Windows desktop
+        shell: pwsh
+        run: |
+          pwsh -NoLogo -NoProfile -STA -File ./qa/companions-sdk1/Check-PortableUI.ps1 -ArtifactDir "$env:RUNNER_TEMP/native-sdk1-7a365d5-bins" -EvidenceDir "$env:RUNNER_TEMP/native-sdk1-7a365d5-evidence"
+          if ($LASTEXITCODE -ne 0) { throw 'Read UI evidence and per-app failure results.' }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sdk1-portable-7a365d5-ui-evidence
+          path: |
+            ${{ runner.temp }}/native-sdk1-7a365d5-evidence/*.png
+            ${{ runner.temp }}/native-sdk1-7a365d5-evidence/ui-results.json
+          if-no-files-found: ignore
+          retention-days: 7
