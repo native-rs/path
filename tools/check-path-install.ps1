@@ -148,6 +148,34 @@ function Remove-TestPath {
     }
 }
 
+function Get-InstallSnapshot {
+    $files = [ordered]@{}
+    foreach ($file in @(Get-ChildItem -LiteralPath $dir -File -Recurse -Force | Sort-Object FullName)) {
+        $files[[IO.Path]::GetRelativePath($dir,$file.FullName)] = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash
+    }
+    $values = [ordered]@{}
+    $rk = Get-Item -LiteralPath $key
+    foreach ($entry in @($rk.GetValueNames() | Sort-Object)) { $values[$entry] = $rk.GetValue($entry) }
+    [ordered]@{ files=$files; registry=$values; shortcut=(Get-FileHash -LiteralPath $link).Hash; folder_routes=(Get-FolderRoutes); dialogs=(Get-DialogRoutes | ConvertTo-Json -Compress) } | ConvertTo-Json -Depth 8 -Compress
+}
+
+function Assert-RollbackOnLockedUninstaller {
+    $prior = Get-InstallSnapshot
+    $held = [IO.File]::Open($uninstall,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+    try {
+        $p = Start-Process -FilePath $Setup -ArgumentList '/silent' -PassThru
+        try {
+            $null = $p.Handle
+            if (!$p.WaitForExit(180000)) { $p.Kill(); throw 'Locked candidate timed out' }
+            if ($p.ExitCode -eq 0) { throw 'Upgrade succeeded despite locked Uninstall.exe' }
+            $rejectedExit = $p.ExitCode
+        } finally { $p.Dispose() }
+    } finally { $held.Dispose() }
+    if ((Get-InstallSnapshot) -cne $prior) { throw 'Rejected upgrade altered the installed tree, settings, ARP, shortcut or route choices' }
+    if ((Get-Item -LiteralPath $exe).VersionInfo.ProductVersion -cne $BaselineVersion) { throw 'Path.exe advanced despite failed upgrade' }
+    Write-Host "Locked removal tool: setup exited $rejectedExit; payload hashes, registry, shortcut, folder/dialog choices and Path $BaselineVersion unchanged. Retrying exact same installer."
+}
+
 $before = Get-FolderRoutes
 $dialogsBefore = Get-DialogRoutes | ConvertTo-Json -Compress
 if ((Test-Path -LiteralPath $dir) -or (Test-Path $key) -or (Test-Path -LiteralPath $link) -or
@@ -209,6 +237,7 @@ try {
     if ($BaselineVersion -eq '0.3.72') {
         & "$PSScriptRoot/check-path-setup-window.ps1" -Setup $Setup -Version $Version -OldVersion $BaselineVersion
         if ((Get-ItemProperty $key).DisplayVersion -ne $BaselineVersion) { throw 'Cancel did not retain the old version' }
+        Assert-RollbackOnLockedUninstaller
     }
     # Hub knows the setup asset, not the user's custom install directory.
     Invoke-Wait $Setup '/silent'
