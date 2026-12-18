@@ -1,8 +1,16 @@
 //! Independent GPUI programs sharing the same theme, input and bounded preview decoder as Path.
+#[cfg(not(path_companions_sdk1))]
 #[path = "../app/input.rs"]
 mod input;
+#[cfg(path_companions_sdk1)]
+use native_ui::gpui_kit as input;
+#[cfg(path_companions_sdk1)]
+mod sdk1;
+#[cfg(path_companions_sdk1)]
+pub use sdk1::run;
 #[path = "../preview.rs"]
 mod preview;
+mod results;
 mod scan;
 use gpui::{prelude::*, *};
 use input::{InputEvent, InputState};
@@ -11,6 +19,7 @@ use native_contracts::{
     manifest::Intent,
     runtime::{Catalog, acknowledge, request},
 };
+#[cfg(not(path_companions_sdk1))]
 use native_ui::{
     Button, ColorScheme, Interaction,
     gpui_kit::{NativeTheme, gpui_rgb},
@@ -63,6 +72,7 @@ fn start_path(tool: Tool) -> io::Result<Option<PathBuf>> {
     acknowledge(&req, io::stdout().lock())?;
     Ok(Some(path.into()))
 }
+#[cfg(not(path_companions_sdk1))]
 pub fn run(tool: Tool) {
     let path = start_path(tool).unwrap_or_else(|_| std::process::exit(2));
     gpui_platform::application().run(move |cx| {
@@ -115,6 +125,7 @@ fn size_label(n: u64) -> String {
         format!("{size:.1} {unit}")
     }
 }
+#[cfg(not(path_companions_sdk1))]
 fn theme(tool: Tool, w: &Window) -> NativeTheme {
     let dark = native_contracts::core::preferences(tool.details().0)
         .theme
@@ -128,6 +139,7 @@ fn theme(tool: Tool, w: &Window) -> NativeTheme {
         ColorScheme::Light
     })
 }
+#[cfg(not(path_companions_sdk1))]
 fn button(t: NativeTheme, key: &'static str, label: &'static str) -> Stateful<Div> {
     t.button(Button::Toolbar, Interaction::default(), label)
         .id(key)
@@ -139,6 +151,7 @@ struct Panel {
     tool: Tool,
     root: Option<PathBuf>,
     query: Entity<InputState>,
+    #[cfg(not(path_companions_sdk1))]
     focus: FocusHandle,
     stop: Arc<AtomicBool>,
     busy: bool,
@@ -154,6 +167,7 @@ impl Drop for Panel {
 }
 impl Panel {
     fn new(tool: Tool, path: Option<PathBuf>, w: &mut Window, cx: &mut Context<Self>) -> Self {
+        #[cfg(not(path_companions_sdk1))]
         cx.set_global(theme(tool, w));
         let query = cx.new(|cx| InputState::new("Имя файла или часть имени", cx));
         query.update(cx, |v, cx| v.set_value("", w, cx));
@@ -163,10 +177,16 @@ impl Panel {
                     this.load(cx)
                 } else if this.tool == Tool::Find {
                     this.cancel();
-                    this.status = "Enter · начать поиск".into();
+                    this.status = results::after_find_edit(
+                        &mut this.report,
+                        this.root.as_deref(),
+                        &this.query.read(cx).value(),
+                    )
+                    .into();
                     cx.notify()
                 }
             }),
+            #[cfg(not(path_companions_sdk1))]
             cx.observe_window_appearance(w, |this, w, cx| {
                 cx.set_global(theme(this.tool, w));
                 cx.notify();
@@ -175,6 +195,7 @@ impl Panel {
         let mut this = Self {
             tool,
             root: path,
+            #[cfg(not(path_companions_sdk1))]
             focus: cx.focus_handle(),
             query,
             stop: Arc::default(),
@@ -186,8 +207,10 @@ impl Panel {
         };
         if tool == Tool::Find {
             this.query.update(cx, |v, cx| v.focus(w, cx))
-        } else {
-            w.focus(&this.focus, cx)
+        }
+        #[cfg(not(path_companions_sdk1))]
+        if tool != Tool::Find {
+            w.focus(&this.focus, cx);
         }
         this.load(cx);
         this
@@ -327,8 +350,8 @@ impl Panel {
         })
         .detach();
     }
-    fn visit(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(row) = self.report.rows.get(index) else {
+    fn visit(&mut self, index: usize, expected: &Path, cx: &mut Context<Self>) {
+        let Some(row) = results::current_row(&self.report, index, expected) else {
             return;
         };
         let path = row.path.clone();
@@ -338,6 +361,7 @@ impl Panel {
             return;
         }
         let sender = self.tool.details().0;
+        let stop = self.stop.clone();
         let folder = row.folder;
         let task = cx.background_spawn(async move {
             let catalog = Catalog::current()?;
@@ -354,7 +378,7 @@ impl Panel {
             catalog.dispatch(&request(sender, action)?).map(|_| ())
         });
         cx.spawn(async move |entity, cx| {
-            if task.await.is_err() {
+            if task.await.is_err() && !stop.load(Ordering::Relaxed) {
                 let _ = entity.update(cx, |this, cx| {
                     this.status = if folder {
                         "Path недоступен. Можно скопировать путь."
@@ -368,6 +392,7 @@ impl Panel {
         })
         .detach()
     }
+    #[cfg(not(path_companions_sdk1))]
     fn rows(
         &self,
         range: std::ops::Range<usize>,
@@ -378,7 +403,9 @@ impl Panel {
         range
             .map(|i| {
                 let row = &self.report.rows[i];
-                let path = row.path.clone();
+                // Keep one shared identity for both handlers from this rendered row.
+                let path: Arc<Path> = Arc::from(row.path.as_path());
+                let open_path = path.clone();
                 let title = if self.tool == Tool::Disk {
                     path.file_name()
                         .unwrap_or_default()
@@ -390,16 +417,10 @@ impl Panel {
                         .to_string_lossy()
                         .into_owned()
                 };
-                let mut line = div()
+                let mut line = t
+                    .list_row(Interaction::default())
                     .id(("row", i))
                     .w_full()
-                    .h(px(42.))
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .px_3()
-                    .border_b_1()
-                    .border_color(gpui_rgb(c.rule))
                     .hover(move |s| s.bg(gpui_rgb(c.hover)))
                     .child(
                         div()
@@ -415,24 +436,13 @@ impl Panel {
                             .min_w_0()
                             .truncate()
                             .child(title)
-                            .on_click(cx.listener(move |this, _, _, cx| this.visit(i, cx))),
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.visit(i, &open_path, cx)),
+                            ),
                     );
                 if self.tool == Tool::Disk {
                     let ratio = row.bytes as f32 / self.report.total.max(1) as f32;
-                    line = line.child(
-                        div()
-                            .w(px(108.))
-                            .h(px(5.))
-                            .rounded_sm()
-                            .bg(gpui_rgb(c.rule))
-                            .child(
-                                div()
-                                    .h_full()
-                                    .w(relative(ratio))
-                                    .rounded_sm()
-                                    .bg(gpui_rgb(c.ink)),
-                            ),
-                    )
+                    line = line.child(t.progress(ratio).w(px(108.)).flex_shrink_0());
                 }
                 line.child(div().w(px(90.)).text_right().child(
                     if self.tool == Tool::Find && row.folder {
@@ -443,6 +453,9 @@ impl Panel {
                 ))
                 .child(button(t, "copy", "Копировать путь").on_click(cx.listener(
                     move |this, _, _, cx| {
+                        if results::current_row(&this.report, i, &path).is_none() {
+                            return;
+                        }
                         cx.write_to_clipboard(ClipboardItem::new_string(
                             path.to_string_lossy().into_owned(),
                         ));
@@ -454,6 +467,7 @@ impl Panel {
             .collect()
     }
 }
+#[cfg(not(path_companions_sdk1))]
 impl Render for Panel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *cx.global::<NativeTheme>();

@@ -1,0 +1,37 @@
+[workspace]
+
+[package]
+name = "native-path-companions"
+version = "0.1.1"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[[bin]]
+name = "Peek"
+path = "../crates/path-app/src/bin/Peek.rs"
+[[bin]]
+name = "Find"
+path = "../crates/path-app/src/bin/Find.rs"
+[[bin]]
+name = "Disk"
+path = "../crates/path-app/src/bin/Disk.rs"
+
+[dependencies]
+native-ui = { git = "https://github.com/native-rs/sdk.git", rev = "464e45acd02f2d439414db23b2709c9f49af5260", features = ["gpui"] }
+native-contracts = { path = "../vendor/native-sdk/crates/native-contracts" }
+gpui = "=0.3.0"
+gpui_platform = "=0.3.0"
+async-channel = "2"
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "webp"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[build-dependencies]
+embed-resource = "3"
+
+[profile.fast]
+inherits = "release"
+lto = false
+codegen-units = 16

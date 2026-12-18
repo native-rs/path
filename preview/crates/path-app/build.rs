@@ -1,4 +1,5 @@
 fn main() {
+    println!("cargo::rustc-check-cfg=cfg(path_companions_sdk1)");
     for name in ["Path", "Peek", "Find", "Disk"] {
         let key = name.to_ascii_lowercase();
         println!("cargo:rerun-if-changed={key}.rc");
