@@ -226,6 +226,25 @@ pub fn build(raws: &[Raw], resolve: &dyn Fn(&str) -> Option<String>) -> Vec<Entr
     out
 }
 
+/// Within one cold rebuild the same indirect resource is used by page labels, detail rows and
+/// keywords. Preserve raw successful strings: build() still trims, orders, deduplicates and
+/// serializes exactly as before. A failed/blank resolution can recover on its next occurrence.
+fn build_memoized(raws: &[Raw], resolve: &dyn Fn(&str) -> Option<String>) -> Vec<Entry> {
+    let names = std::cell::RefCell::new(std::collections::HashMap::<String, String>::new());
+    build(raws, &|reference| {
+        let cached = names.borrow().get(reference).cloned();
+        if let Some(value) = cached {
+            return Some(value);
+        }
+        // No cache borrow (or lock) crosses the Windows resource call.
+        let found = resolve(reference);
+        if let Some(value) = found.as_ref().filter(|s| !s.trim().is_empty()) {
+            names.borrow_mut().insert(reference.to_owned(), value.clone());
+        }
+        found
+    })
+}
+
 // ---------------------------------------------------------------- the small file
 
 fn clean(s: &str) -> String {
@@ -347,7 +366,7 @@ pub fn load(cache_dir: &Path) -> Vec<Entry> {
             raws.extend(parse(&String::from_utf8_lossy(&bytes)));
         }
     }
-    let entries = build(&raws, &resolve);
+    let entries = build_memoized(&raws, &resolve);
     log::info!("settings catalogue: {} entries from {} raw ones of {} file(s) in {} ms", entries.len(), raws.len(), files.len(), began.elapsed().as_millis());
     if !entries.is_empty() {
         let tmp = cache.with_extension("tsv.tmp");
@@ -628,6 +647,103 @@ mod tests {
         assert_eq!(split_control("Microsoft.System"), ("Microsoft.System", None));
         assert_eq!(keyword_parts("@@a.dll,-1@b.dll,-2"), ["@a.dll,-1", "@b.dll,-2"]);
         assert_eq!(keyword_parts("@{x?ms-resource://y}"), ["@{x?ms-resource://y}"]);
+    }
+
+
+    #[test]
+    fn cold_memo_counts_exact_refs_without_changing_canonical_bytes() {
+        use std::{cell::RefCell, collections::BTreeMap};
+        let child = Raw {
+            name_ref: "@shared".into(),
+            keyword_refs: vec!["@@Case@case@missing@blank".into(), "@a.dll,-1".into(), "plain kw".into()],
+            page: Some("SettingsPageInstalledApps".into()),
+            depth: 2,
+            ..Raw::default()
+        };
+        let other = Raw { name_ref: "@Case".into(), depth: 1, page: Some("PageZ".into()), ..child.clone() };
+        let raw = [parse(SAMPLE), vec![child, other], parse(SAMPLE), parse(SAMPLE)].concat();
+        let cold = |memoized: bool| {
+            let counts = RefCell::new(BTreeMap::<String, usize>::new());
+            let resolver = |name: &str| {
+                *counts.borrow_mut().entry(name.into()).or_default() += 1;
+                match name {
+                    "@shared" => Some("  Настройки マウス  ".into()),
+                    "@Case" => Some(" Tab\tName ".into()),
+                    "@case" => Some("başka".into()),
+                    "@blank" => Some(" \t ".into()),
+                    "@missing" => None,
+                    _ => table(name),
+                }
+            };
+            let rows = if memoized { build_memoized(&raw, &resolver) } else { build(&raw, &resolver) };
+            (rows, counts.into_inner())
+        };
+        let (base, a) = cold(false);
+        let (memo, b) = cold(true);
+        assert_eq!(base, memo, "identical entries, original order and fallback");
+        let key = "lang1055|AllSystemSettings.xml:13:81";
+        assert_eq!(to_text(key, &base).as_bytes(), to_text(key, &memo).as_bytes());
+        assert_eq!(from_text(key, &to_text(key, &memo)), Some(base.clone()));
+        let r = base.iter().find(|r| r.name == "Настройки マウス").unwrap();
+        assert_eq!(r.place, "Yüklü uygulamalar");
+        assert_eq!(r.keywords, "Tab Name;başka;donanım;sürücü;plain kw");
+        assert_eq!(b.get("@Case"), Some(&1));
+        assert_eq!(b.get("@case"), Some(&1));
+        assert_eq!(b.get("@missing"), a.get("@missing"));
+        assert_eq!(b.get("@blank"), a.get("@blank"));
+        assert_eq!(b.get("@unknown"), a.get("@unknown"));
+        assert!(b.keys().all(|s| s.starts_with('@')));
+        assert!(!b.contains_key("@defender"));
+        let total_a: usize = a.values().sum();
+        let total_b: usize = b.values().sum();
+        eprintln!("source+edge fixture: {} rows; resolver calls {total_a}->{total_b}; positive keys {}, missing/blank {}",
+            base.len(), b.len() - 3, 3);
+        assert!(total_a > total_b);
+        assert_eq!(a.keys().collect::<Vec<_>>(), b.keys().collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn cold_memo_retries_missing_or_blank_and_keeps_recovered_entries() {
+        use std::cell::Cell;
+        let raws = ["Page1", "Page2", "Page3", "Page4", "Page5"].into_iter()
+            .map(|page| Raw { name_ref: "@retry".into(), page: Some(page.into()), depth: 2, ..Raw::default() })
+            .collect::<Vec<_>>();
+        let run = |memo: bool| {
+            let n = Cell::new(0);
+            let resolve = |_: &str| {
+                n.set(n.get() + 1);
+                match n.get() {
+                    1 => None,
+                    2 => Some(" \t ".into()),
+                    _ => Some("Available after retry".into()),
+                }
+            };
+            let out = if memo { build_memoized(&raws, &resolve) } else { build(&raws, &resolve) };
+            (out, n.into_inner())
+        };
+        let (a, old_calls) = run(false);
+        let (b, new_calls) = run(true);
+        assert_eq!(a, b);
+        assert_eq!(to_text("fallback", &a), to_text("fallback", &b));
+        assert_eq!(b.iter().map(|e| e.launch.clone()).collect::<Vec<_>>(),
+            ["Page3", "Page4", "Page5"].map(|p| Launch::Page(p.into())));
+        assert_eq!((old_calls, new_calls), (5, 3));
+    }
+
+    #[test]
+    fn cold_memo_never_reuses_locale_or_lookup_state_across_builds() {
+        use std::cell::Cell;
+        let raw = [parse(SAMPLE), parse(SAMPLE)].concat();
+        let a = Cell::new(0);
+        let b = Cell::new(0);
+        let one = build_memoized(&raw, &|_| { a.set(a.get() + 1); Some("Einstellungen".into()) });
+        let two = build_memoized(&raw, &|_| { b.set(b.get() + 1); Some("Параметры".into()) });
+        assert!(one.iter().any(|e| e.name == "Einstellungen"));
+        assert!(two.iter().any(|e| e.name == "Параметры"));
+        assert!(!two.iter().any(|e| e.name == "Einstellungen"));
+        assert!(a.get() > 0 && b.get() > 0);
+        assert_eq!(a.get(), b.get());
+        assert_eq!(build_memoized(&[], &|_| panic!("empty catalogue must not resolve")), Vec::new());
     }
 
     /// Read-only, on this PC's own catalogue (run with `--ignored --nocapture`): counts and times only.
