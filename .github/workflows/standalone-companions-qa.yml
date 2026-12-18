@@ -31,7 +31,9 @@ jobs:
           $names = @($crate[0].targets | Where-Object { 'bin' -in $_.kind } | ForEach-Object name | Sort-Object)
           if (($names -join ',') -cne 'Disk,Find,Peek') { throw 'Expected exactly the three standalone targets; never a Path package' }
           foreach($app in $cfg.apps) { if($app.recipe.version -cne $crate[0].version) { throw 'Package/PE version mismatch' } }
-          if ($cfg.source.design -cnotmatch '^[a-f0-9]{40}
+          if ($cfg.source.design -cnotmatch '^[a-f0-9]{40}$') { throw 'Design must be an immutable git revision' }
+          "sdk=$($cfg.source.sdk)" | Add-Content $env:GITHUB_OUTPUT
+          "design=$($cfg.source.design)" | Add-Content $env:GITHUB_OUTPUT
       - uses: actions/checkout@v4
         with:
           repository: native-rs/sdk
@@ -53,52 +55,6 @@ jobs:
             $s = git -C checked-sdk rev-parse "HEAD:crates/native-ui/tokens/$n"
             if ($LASTEXITCODE -ne 0 -or $s -cne $d) { throw "SDK token differs from design: $n" }
           }
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.14'
-      - name: Build three release-profile x64 apps and installer from locked source
-        shell: pwsh
-        run: |
-          $env:CARGO_TARGET_DIR = "$env:RUNNER_TEMP/companion-target"
-          cargo build --manifest-path preview/companions-sdk1/Cargo.toml --locked --profile fast --target x86_64-pc-windows-msvc --bins
-          if ($LASTEXITCODE -ne 0) { throw 'Companion build failed' }
-          cargo build --manifest-path checked-sdk/Cargo.toml --locked --release --target x86_64-pc-windows-msvc -p native-setup --bin native-setup
-          if ($LASTEXITCODE -ne 0) { throw 'SDK packer build failed' }
-      - name: Pack exact outputs, verify payloads, exercise clean install and owned uninstaller
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') { throw 'Disposable hosted Windows runner only' }
-          $target = "$env:RUNNER_TEMP/companion-target/x86_64-pc-windows-msvc"
-          $apps = "$target/fast"; $tool = "$target/release/native-setup.exe"
-          $bins = [ordered]@{}; foreach($a in 'Peek','Find','Disk') {$bins[$a]=(Get-FileHash "$apps/$a.exe").Hash}
-          $record = "$env:RUNNER_TEMP/companion-source-bins.json"
-          $bins | ConvertTo-Json | Set-Content $record -Encoding utf8NoBOM
-          $out = "$env:RUNNER_TEMP/companion-outputs"
-          ./tools/companion-packaging/Pack-TestOnly.ps1 -SourceRoot $env:GITHUB_WORKSPACE -BinDir $apps -NativeSetup $tool -SdkSourceRoot (Resolve-Path checked-sdk) -NativeSetupSha256 (Get-FileHash $tool).Hash -OutputDir $out -SourceCommit $env:GITHUB_SHA
-          python tools/companion-packaging/verify-packages.py $out tools/companion-packaging/contract.json $record $env:GITHUB_SHA
-          if ($LASTEXITCODE -ne 0) { throw 'Sealed payload verification failed' }
-          ./tools/companion-packaging/Check-Clean.ps1 -CandidatePackages $out -ExpectedSourceCommit $env:GITHUB_SHA -EvidenceDir "$env:RUNNER_TEMP/companion-clean" -DisposableVm
-      - name: Upload QA only, without modifying an existing release or tag
-        uses: actions/upload-artifact@v4
-        with:
-          name: standalone-companions-test-only-${{ github.sha }}
-          path: |
-            ${{ runner.temp }}/companion-outputs/*.exe
-            ${{ runner.temp }}/companion-outputs/*.sha256
-            ${{ runner.temp }}/companion-outputs/proof.json
-            ${{ runner.temp }}/companion-clean/results.json
-          if-no-files-found: error
-          retention-days: 7
-) { throw 'Design must be an immutable git revision' }
-          "sdk=$($cfg.source.sdk)" | Add-Content $env:GITHUB_OUTPUT
-          "design=$($cfg.source.design)" | Add-Content $env:GITHUB_OUTPUT
-      - uses: actions/checkout@v4
-        with:
-          repository: native-rs/sdk
-          ref: ${{ steps.pins.outputs.sdk }}
-          path: checked-sdk
-          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.14'
