@@ -1,0 +1,61 @@
+name: Companions Find no-build focus replay
+
+on:
+  push:
+    branches: ['qa/companions-sdk1-7a365d5']
+    paths: ['.github/workflows/companions-sdk1-find-replay.yml']
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: companions-find-focus-7a365d5
+  cancel-in-progress: false
+
+jobs:
+  find-replay:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/qa/companions-sdk1-7a365d5'
+    runs-on: windows-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify original artifact ZIP and extract Find.exe only
+        shell: pwsh
+        env:
+          QA_READ_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $uri = 'https://api.github.com/repos/native-rs/path/actions/artifacts/17201549309/zip'
+          $zip = Join-Path $env:RUNNER_TEMP 'native-sdk1-7a365d5-replay.zip'
+          Invoke-WebRequest -Uri $uri -Headers @{
+              Authorization = "Bearer $env:QA_READ_TOKEN"
+              Accept = 'application/vnd.github+json'
+          } -OutFile $zip -MaximumRedirection 2 -TimeoutSec 80
+          if ((Get-FileHash -LiteralPath $zip).Hash -ine '50812a57250e17836e17a8b8e78da13813a836b1e14d39755956d75dc3031885') { throw 'Wrong ZIP.' }
+          $bin = (New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'native-sdk1-7a365d5-replay-bin')).FullName
+          $input = [IO.Compression.ZipFile]::OpenRead($zip)
+          try {
+              foreach ($name in @('Find.exe','checksums.json')) {
+                  $entry = $input.GetEntry($name)
+                  if (!$entry) { throw "Missing artifact file: $name" }
+                  [IO.Compression.ZipFileExtensions]::ExtractToFile($entry,(Join-Path $bin $name),$false)
+              }
+          } finally { $input.Dispose() }
+          $exe = Join-Path $bin 'Find.exe'
+          if ((Get-FileHash -LiteralPath $exe).Hash -cne '509984D039C2843B853433D47B8FEE15EE85E4C2B15B113623F3B02F20738559') { throw 'Wrong original Find.exe.' }
+      - name: Replay Find editing and keyboard submission on the original binary
+        shell: pwsh
+        run: |
+          pwsh -NoLogo -NoProfile -STA -File ./qa/companions-sdk1/Check-FindReplay.ps1 -ArtifactDir "$env:RUNNER_TEMP/native-sdk1-7a365d5-replay-bin" -EvidenceDir "$env:RUNNER_TEMP/native-sdk1-7a365d5-replay-evidence"
+          if ($LASTEXITCODE -ne 0) { throw 'Read Find replay screenshots/JSON.' }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sdk1-portable-7a365d5-find-replay
+          path: |
+            ${{ runner.temp }}/native-sdk1-7a365d5-replay-evidence/*.png
+            ${{ runner.temp }}/native-sdk1-7a365d5-replay-evidence/find-replay.json
+          if-no-files-found: ignore
+          retention-days: 7
