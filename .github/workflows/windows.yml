@@ -27,7 +27,6 @@ jobs:
         with:
           persist-credentials: false
       - name: Verify shared source revisions and the SDK's controls/profile
-        if: github.event_name == 'pull_request' && github.head_ref == 'sdk/path-runtime-pins'
         shell: bash
         run: |
           python3 tools/check-native-source-pins.py
@@ -63,11 +62,9 @@ jobs:
       - name: Set up Windows targets
         run: rustup target add x86_64-pc-windows-msvc i686-pc-windows-msvc
       - name: Verify shared Bridge runtime, provider discovery and local host on Windows
-        if: github.event_name == 'pull_request' && github.head_ref == 'sdk/path-runtime-pins'
         shell: pwsh
         run: cargo test --locked --manifest-path vendor/native-bridge/Cargo.toml --lib --test bridge --test host --test providers -- --test-threads=1
       - name: Exercise the canonical shared filesystem code on Windows
-        if: github.event_name == 'pull_request' && github.head_ref == 'sdk/path-runtime-pins'
         run: cargo test --locked --manifest-path vendor/native-sdk/Cargo.toml -p native-fs --lib --test files
       - name: Test Path contracts and file operations
         run: cargo test --locked -p path-integrations -p rf-core --lib
@@ -105,7 +102,7 @@ jobs:
           $version = (Get-Content installer/preview-version.txt -Raw).Trim()
           ./tools/check-path-install.ps1 -Setup $setup -Version $version
       - name: Check normal keyboard routes with and without the released companion installers
-        if: ((github.event_name == 'pull_request' && (github.head_ref == 'path/standalone-local-companions' || github.head_ref == 'release/path-0.3.74' || github.head_ref == 'sdk/path-runtime-pins')) || (github.event_name == 'workflow_dispatch' && inputs.check_ui) || github.ref == 'refs/heads/main')
+        if: ((github.event_name == 'pull_request' && (github.head_ref == 'path/standalone-local-companions' || startsWith(github.head_ref, 'release/path-') || github.head_ref == 'sdk/path-runtime-pins')) || (github.event_name == 'workflow_dispatch' && inputs.check_ui) || github.ref == 'refs/heads/main')
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -123,7 +120,7 @@ jobs:
             if (!$p.WaitForExit(60000) -or $p.ExitCode -ne 0) { throw 'Path uninstall did not complete' }
           }
       - uses: actions/upload-artifact@v4
-        if: always() && ((github.event_name == 'pull_request' && (github.head_ref == 'path/standalone-local-companions' || github.head_ref == 'release/path-0.3.74' || github.head_ref == 'sdk/path-runtime-pins')) || (github.event_name == 'workflow_dispatch' && inputs.check_ui) || github.ref == 'refs/heads/main')
+        if: always() && ((github.event_name == 'pull_request' && (github.head_ref == 'path/standalone-local-companions' || startsWith(github.head_ref, 'release/path-') || github.head_ref == 'sdk/path-runtime-pins')) || (github.event_name == 'workflow_dispatch' && inputs.check_ui) || github.ref == 'refs/heads/main')
         with:
           name: path-standalone-ui
           path: ${{ runner.temp }}/path-local-handoff-ui/*.png
@@ -138,20 +135,55 @@ jobs:
           retention-days: 7
           if-no-files-found: warn
       - name: Check Path sidebar hover and integration settings on the candidate desktop
-        if: (github.event_name == 'pull_request' && (github.head_ref == 'path/0.3.71-windows-integration' || github.head_ref == 'sdk/path-runtime-pins')) || (github.event_name == 'workflow_dispatch' && inputs.check_ui)
+        if: (github.event_name == 'pull_request' && (github.head_ref == 'path/0.3.71-windows-integration' || github.head_ref == 'sdk/path-runtime-pins' || startsWith(github.head_ref, 'release/path-'))) || (github.event_name == 'workflow_dispatch' && inputs.check_ui)
         shell: pwsh
         run: |
           $binary = (Resolve-Path target/x86_64-pc-windows-msvc/fast/Path.exe).Path
           ./tools/check-path-ui.ps1 -Binary $binary -Screenshots "$env:RUNNER_TEMP/path-ui"
       - uses: actions/upload-artifact@v4
-        if: always() && ((github.event_name == 'pull_request' && (github.head_ref == 'path/0.3.71-windows-integration' || github.head_ref == 'sdk/path-runtime-pins')) || (github.event_name == 'workflow_dispatch' && inputs.check_ui))
+        if: always() && ((github.event_name == 'pull_request' && (github.head_ref == 'path/0.3.71-windows-integration' || github.head_ref == 'sdk/path-runtime-pins' || startsWith(github.head_ref, 'release/path-'))) || (github.event_name == 'workflow_dispatch' && inputs.check_ui))
         with:
           name: path-settings-screenshots
           path: ${{ runner.temp }}/path-ui
           if-no-files-found: ignore
 
+  hub-selector:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/checkout@v4
+        with:
+          repository: native-rs/hub
+          ref: 60b709cdd03449eb925634fd465f3dfab2ac831b
+          path: .hub-selector-069
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with: { name: path-windows-x64, path: packaged }
+      - name: Exercise Hub 0.6.9's actual selector with real installer bytes and a candidate release feed
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH_RC_VERSION=$(cat installer/preview-version.txt) PATH_BASELINE_VERSION=0.3.74
+          name="Path-Rebuilt-Preview-Setup-${PATH_RC_VERSION}.exe"
+          export PATH_RC_SHA256=$(sha256sum "packaged/$name" | cut -d' ' -f1)
+          test "$(cat "packaged/$name.sha256")" = "$PATH_RC_SHA256  $name"
+          export PATH_RC_SIZE=$(stat -c%s "packaged/$name")
+          export PATH_PUBLIC_OLD="$RUNNER_TEMP/old.json" PATH_PUBLIC_TRIO="$RUNNER_TEMP/trio.json"
+          curl --retry 3 --fail --silent --show-error "https://api.github.com/repos/native-rs/path/releases/tags/v$PATH_BASELINE_VERSION" -o "$PATH_PUBLIC_OLD"
+          curl --retry 3 --fail --silent --show-error https://api.github.com/repos/native-rs/path/releases/tags/light-v0.3.6 -o "$PATH_PUBLIC_TRIO"
+          # Hub is not a Path workspace member; keep its exact release manifest and lockfile intact.
+          hub="$RUNNER_TEMP/standalone-hub-069"
+          mkdir "$hub"
+          git -C .hub-selector-069 archive HEAD | tar -x -C "$hub"
+          cat tools/check-hub-selector.in.rs >> "$hub/src/releases.rs"
+          cd "$hub"
+          cargo test --locked --bin Hub releases::path_sdk_release_gate::current_and_fresh_path_select_the_exact_packaged_successor -- --exact --nocapture | tee "$RUNNER_TEMP/hub-selector.log"
+          grep -Fq '1 passed; 0 failed' "$RUNNER_TEMP/hub-selector.log"
+
   preview:
-    needs: [build, update-tests]
+    needs: [build, update-tests, hub-selector]
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
