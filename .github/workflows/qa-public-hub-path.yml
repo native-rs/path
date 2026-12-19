@@ -1,0 +1,25 @@
+name: Path via released Hub on Windows
+on:
+  push:
+    branches: [qa/path-073-released-hub-desktop]
+permissions:
+  contents: read
+jobs:
+  public-desktop:
+    if: github.repository == 'native-rs/path' && github.ref == 'refs/heads/qa/path-073-released-hub-desktop'
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Open released Hub from Start, check and update Path through its actual UI
+        shell: pwsh
+        run: ./tools/qa-public-hub-path.ps1
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: path-public-hub-evidence
+          path: public-hub-evidence/
+          if-no-files-found: warn
+          retention-days: 7
