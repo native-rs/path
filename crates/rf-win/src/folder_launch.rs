@@ -157,7 +157,13 @@ impl<'a> FolderLaunch<'a> {
             if value(&path, "")? == Some(command(executable, suffix)) {
                 let key = CURRENT_USER.options().read().write().open(&path)?;
                 let snapshot = backup.open(name)?;
+                // Path wrote an empty REG_SZ delegate. A subsequent owner's change (or
+                // deletion) is not ours to undo, even when the command still points at Path.
+                // If the command itself changed, the outer guard leaves the whole pair alone.
                 for value_name in [DELEGATE, ""] {
+                    if value_name == DELEGATE && missing(key.get_value(DELEGATE))? != Some(Value::from("")) {
+                        continue;
+                    }
                     if let Some(saved) = missing(snapshot.get_value(value_name))?.filter(|_| !legacy_removed) {
                         key.set_value(value_name, &saved)?;
                     } else {
