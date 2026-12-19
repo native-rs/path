@@ -173,8 +173,12 @@ jobs:
           export PATH_PUBLIC_OLD="$RUNNER_TEMP/old.json" PATH_PUBLIC_TRIO="$RUNNER_TEMP/trio.json"
           curl --retry 3 --fail --silent --show-error "https://api.github.com/repos/native-rs/path/releases/tags/v$PATH_BASELINE_VERSION" -o "$PATH_PUBLIC_OLD"
           curl --retry 3 --fail --silent --show-error https://api.github.com/repos/native-rs/path/releases/tags/light-v0.3.6 -o "$PATH_PUBLIC_TRIO"
-          cat tools/check-hub-selector.in.rs >> .hub-selector-069/src/releases.rs
-          cd .hub-selector-069
+          # Hub is not a Path workspace member; keep its exact release manifest and lockfile intact.
+          hub="$RUNNER_TEMP/standalone-hub-069"
+          mkdir "$hub"
+          git -C .hub-selector-069 archive HEAD | tar -x -C "$hub"
+          cat tools/check-hub-selector.in.rs >> "$hub/src/releases.rs"
+          cd "$hub"
           cargo test --locked --bin Hub releases::path_sdk_release_gate::current_and_fresh_path_select_the_exact_packaged_successor -- --exact --nocapture | tee "$RUNNER_TEMP/hub-selector.log"
           grep -Fq '1 passed; 0 failed' "$RUNNER_TEMP/hub-selector.log"
 
