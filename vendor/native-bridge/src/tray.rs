@@ -19,7 +19,7 @@ pub struct TrayConfig {
 
 #[cfg(windows)]
 mod win {
-    use super::{TrayConfig, TrayError};
+    use super::{TrayConfig, TrayError, write_tooltip};
     use windows_sys::Win32::{
         Foundation::HWND,
         UI::{
@@ -49,13 +49,7 @@ mod win {
                 Some(h) if h != 0 => h as HICON,
                 _ => unsafe { LoadIconW(std::ptr::null_mut(), IDI_APPLICATION) },
             };
-            let room = data.szTip.len() - 1;
-            for (dst, src) in data.szTip[..room]
-                .iter_mut()
-                .zip(config.tooltip.encode_utf16())
-            {
-                *dst = src;
-            }
+            write_tooltip(&mut data.szTip, &config.tooltip);
             let ok = unsafe { Shell_NotifyIconW(NIM_ADD, &data) };
             if ok == 0 {
                 return Err(TrayError::CreateFailed);
@@ -82,3 +76,35 @@ mod win {
 
 #[cfg(windows)]
 pub use win::TrayIcon;
+
+#[cfg(any(windows, test))]
+fn write_tooltip(output: &mut [u16], text: &str) {
+    output.fill(0);
+    let mut used = 0;
+    for ch in text.chars() {
+        let end = used + ch.len_utf16();
+        if ch == '\0' || end >= output.len() {
+            break;
+        }
+        ch.encode_utf16(&mut output[used..end]);
+        used = end;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::write_tooltip;
+
+    #[test]
+    fn tray_text_keeps_whole_characters_and_a_terminator() {
+        let mut output = [0; 5];
+        write_tooltip(&mut output, "Я📁АБ");
+        assert_eq!(String::from_utf16(&output[..4]).unwrap(), "Я📁А");
+        assert_eq!(output[4], 0);
+        write_tooltip(&mut output, "АБВ📁");
+        assert_eq!(String::from_utf16(&output[..3]).unwrap(), "АБВ");
+        assert_eq!(output[3..], [0, 0]);
+        write_tooltip(&mut output, "Я\0Б");
+        assert_eq!(output[1..], [0; 4]);
+    }
+}
