@@ -42,5 +42,6 @@
       "bytes": 100,
       "sha256": "e74ebbf41219e2bf8c8f1dc7e11da3f1722bc55ae9a92b3ec27ed071a4ff5543"
     }
-  }
+  },
+  "expected_full_commit": "cc44f382a9246fe944b63c7eddb3f7c9fcebb933"
 }

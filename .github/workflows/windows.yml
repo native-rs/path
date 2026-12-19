@@ -3,9 +3,9 @@ name: Windows
 on:
   push:
     branches: [main]
-    paths-ignore: ['preview/**', '.github/workflows/lightweight.yml', '**.md']
+    paths-ignore: ['preview/**', '.github/workflows/lightweight.yml', 'distribution/companions/**', '.github/workflows/verify-companion-promotion.yml', '.github/workflows/promote-companions.yml', '**.md']
   pull_request:
-    paths-ignore: ['preview/**', '.github/workflows/lightweight.yml', '**.md']
+    paths-ignore: ['preview/**', '.github/workflows/lightweight.yml', 'distribution/companions/**', '.github/workflows/verify-companion-promotion.yml', '.github/workflows/promote-companions.yml', '**.md']
   workflow_dispatch:
     inputs:
       check_ui:
