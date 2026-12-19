@@ -77,9 +77,15 @@ def main():
     require(m["schema"] == 1 and re.fullmatch(r"light-v\d+\.\d+\.\d+",m["tag"]) and
             re.fullmatch(r"\d+\.\d+\.\d+",m["version"]), "invalid manifest identity")
     src = m["source"]
-    require((src["repository"],src["workflow"]) in {
-        ("native-rs/sdk",".github/workflows/companion-distribution-dry-run.yml"),
-        ("native-rs/path",".github/workflows/companion-candidate.yml")}, "unexpected producer")
+    is_v012 = m["version"] == "0.1.2" or m["tag"] == "light-v0.3.7"
+    if is_v012:
+        require((m["tag"], m["version"], src["repository"], src["workflow"]) ==
+                ("light-v0.3.7", "0.1.2", "native-rs/sdk", ".github/workflows/companion-012-final-proof.yml"),
+                "0.1.2 requires the consolidated exact-file Windows proof")
+    else:
+        require((src["repository"],src["workflow"]) in {
+            ("native-rs/sdk",".github/workflows/companion-distribution-dry-run.yml"),
+            ("native-rs/path",".github/workflows/companion-candidate.yml")}, "unexpected producer")
     base = f"repos/{src['repository']}/actions"
     run = api(f"{base}/runs/{int(src['run'])}")
     require(run["head_sha"] == src["commit"] and run["path"] == src["workflow"] and
@@ -87,8 +93,15 @@ def main():
             run["head_repository"]["full_name"] == src["repository"] and
             run["event"] in {"push", "workflow_dispatch"} and run["conclusion"] == "success", "wrong/unproven producer run")
     jobs = api(f"{base}/runs/{int(src['run'])}/jobs?per_page=100")["jobs"]
-    required = {"package","exercise-final-files (normal)","exercise-final-files (locked)","exercise-final-files (modified)"}
-    require(required <= {j["name"] for j in jobs if j["conclusion"] == "success"}, "missing Windows final-file proof")
+    if is_v012:
+        required = {"package", "exercise-final-files (nsis, normal)", "exercise-final-files (nsis, locked)",
+                    "exercise-final-files (nsis, modified)", "exercise-final-files (sdk, normal)",
+                    "exercise-final-files (sdk, locked)"}
+        require(len(jobs) == len(required) and {j["name"] for j in jobs if j["conclusion"] == "success"} == required,
+                "all six final-proof jobs must have passed")
+    else:
+        required = {"package","exercise-final-files (normal)","exercise-final-files (locked)","exercise-final-files (modified)"}
+        require(required <= {j["name"] for j in jobs if j["conclusion"] == "success"}, "missing Windows final-file proof")
     listed = api(f"{base}/runs/{int(src['run'])}/artifacts?per_page=100")["artifacts"]
     matching = [a for a in listed if a["id"] == src["artifact"]]
     require(len(matching) == 1, "no unique artifact attached to the passing run")
@@ -101,6 +114,9 @@ def main():
     latest = api("repos/native-rs/path/releases/latest")
     require(latest["tag_name"] == m["expected_full_latest"] and not latest["draft"] and not latest["prerelease"],
             "full Path Latest changed; review first")
+    if is_v012:
+        require(api(f"repos/native-rs/path/commits/{latest['tag_name']}")["sha"] == m["expected_full_commit"],
+                "full Path Latest target changed; review first")
     require(api(f"repos/native-rs/path/commits/{m['path_commit']}")["sha"] == m["path_commit"], "unknown target")
     with tempfile.TemporaryDirectory() as d:
         path = Path(d) / "known.zip"

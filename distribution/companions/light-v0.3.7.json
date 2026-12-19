@@ -1,0 +1,47 @@
+{
+  "schema": 1,
+  "tag": "light-v0.3.7",
+  "version": "0.1.2",
+  "path_commit": "44b7f81e43a5779762a3c9739a99418d59c27902",
+  "runtime_sdk": "464e45acd02f2d439414db23b2709c9f49af5260",
+  "setup_sdk": "1bcb63f9567b8fad8df450b10f1fedee9be642fc",
+  "design": "2ad196d9a4d106831f4df29f02643071a7b9f803",
+  "expected_full_latest": "v0.3.73",
+  "expected_full_commit": "cc44f382a9246fe944b63c7eddb3f7c9fcebb933",
+  "source": {
+    "repository": "native-rs/sdk",
+    "workflow": ".github/workflows/companion-012-final-proof.yml",
+    "run": 50471409323,
+    "commit": "dc09083baf992e3ff11d3082efe007aa060ab716",
+    "artifact": 17302219434,
+    "name": "release-candidate-companions-012-dc09083baf992e3ff11d3082efe007aa060ab716",
+    "size": 21080473,
+    "sha256": "6cb776b4168ccd64dc44d1d9ca4d70ef834edf410b8aa9eed75e619c8b122b91"
+  },
+  "assets": {
+    "Peek-Preview-Setup-0.1.2-x64.exe": {
+      "bytes": 7900739,
+      "sha256": "b54fca5b5ba1bf9a2646c91d7d4a56906e37a1d6669280a485377708c2d1b316"
+    },
+    "Peek-Preview-Setup-0.1.2-x64.exe.sha256": {
+      "bytes": 100,
+      "sha256": "124d18a59d14ef579d8a80efccda46282af240a1b65abcb3548bf3f03d431ea3"
+    },
+    "Find-Preview-Setup-0.1.2-x64.exe": {
+      "bytes": 7884600,
+      "sha256": "13cdadf59c6dd019990254e9e7f9817e26c753a062292851bd18b2af72ca5b4b"
+    },
+    "Find-Preview-Setup-0.1.2-x64.exe.sha256": {
+      "bytes": 100,
+      "sha256": "1a9cf9855fe19b45afe0a800d3a7e7c8554189288e4968d08201270738c88524"
+    },
+    "Disk-Preview-Setup-0.1.2-x64.exe": {
+      "bytes": 7897699,
+      "sha256": "efcf8123a64029f65d3c8cc9f34d51d4f299f5a659422dedb729361b9bdd03ea"
+    },
+    "Disk-Preview-Setup-0.1.2-x64.exe.sha256": {
+      "bytes": 100,
+      "sha256": "8c69a829567e5f69a3405f731f0d2ee4efdc3cef0203ae21590f6b586a02ef01"
+    }
+  }
+}
