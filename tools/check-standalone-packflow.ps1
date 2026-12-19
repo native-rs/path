@@ -13,20 +13,34 @@ if ($Tool -eq 'Pack') {
     $target=Join-Path $dir 'проверка с пробелами.zip'
     Compress-Archive -LiteralPath $sample -DestinationPath $target
 }
+function Wait-AdminlessExe([string]$program,[string[]]$arguments,[int]$seconds=50,[switch]$Capture) {
+    $si=[Diagnostics.ProcessStartInfo]::new($program)
+    $si.UseShellExecute=$false
+    $si.RedirectStandardOutput=[bool]$Capture
+    foreach ($a in $arguments) { [void]$si.ArgumentList.Add($a) }
+    $p=[Diagnostics.Process]::Start($si)
+    try {
+        if (!$p.WaitForExit($seconds*1000)) { $p.Kill(); throw "Timed out after $seconds seconds: $program $arguments" }
+        if ($p.ExitCode -ne 0) { throw "Exit code $($p.ExitCode): $program $arguments" }
+        if ($Capture) { return $p.StandardOutput.ReadToEnd().Trim() }
+    } finally { $p.Dispose() }
+}
 function Probe([string]$stage) {
-    $result=& $bin $id $stage $target
-    if ($LASTEXITCODE -ne 0) { throw "$Tool $stage failed: $LASTEXITCODE" }
-    if ($stage -eq 'locate') { return $result }
+    Write-Host "$Tool $stage starting"
+    if ($stage -eq 'locate') { return Wait-AdminlessExe -program $bin -arguments @($id,$stage,$target) -Capture }
+    Wait-AdminlessExe -program $bin -arguments @($id,$stage,$target)
     Write-Host "$Tool $stage OK"
 }
 $version=if ($Tool -eq 'Pack') { '0.3.3' } else { '0.3.5' }
 $asset="$Tool-Preview-Setup-$version-x64.exe"
 $setup=Join-Path $env:RUNNER_TEMP $asset
-Invoke-WebRequest "https://github.com/native-rs/$($Tool.ToLowerInvariant())/releases/download/v$version/$asset" -OutFile $setup
+Write-Host "Downloading official $Tool installer"
+Invoke-WebRequest -TimeoutSec 45 "https://github.com/native-rs/$($Tool.ToLowerInvariant())/releases/download/v$version/$asset" -OutFile $setup
 if ((Get-FileHash $setup).Hash -ne $digests[$Tool]) { throw 'Installer checksum mismatch' }
 Probe absent
 try {
-    if ((Start-Process $setup '/silent' -Wait -PassThru).ExitCode -ne 0) { throw 'Install failed' }
+    Write-Host 'Installing official setup'
+    Wait-AdminlessExe -program $setup -arguments @('/silent')
     $exe=Probe locate
     if (!(Test-Path -LiteralPath $exe -PathType Leaf)) { throw "Missing component executable at $exe" }
     $uninstall=Join-Path ([IO.Path]::GetDirectoryName($exe)) 'Uninstall.exe'
@@ -49,7 +63,7 @@ try {
     foreach ($proc in @(OwnProcess)) { if (!$proc.WaitForExit(2500)) { $proc.Kill(); $proc.WaitForExit() } }
 } finally {
     if ($uninstall -and (Test-Path $uninstall)) {
-        if ((Start-Process $uninstall '/silent' -Wait -PassThru).ExitCode -ne 0) { throw 'Uninstall failed' }
+        Wait-AdminlessExe -program $uninstall -arguments @('/silent')
     }
 }
 Probe removed
