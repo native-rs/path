@@ -148,6 +148,46 @@ function Remove-TestPath {
     }
 }
 
+# A different app can change just its dispatch value while the command still points
+# to Path. On explicit disable or uninstall we must not erase this newer choice.
+# Use only a foreign marker, not an executable or a registered COM server.
+$choicePath = 'Software\Classes\Folder\shell\open\command'
+$choiceMarker = '{E8A68D23-E1CA-4CE5-B94C-5B3BA4E220AB}'
+function Read-Choice {
+    $k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($choicePath)
+    try {
+        if ($k -and $k.GetValueNames() -contains 'DelegateExecute') {
+            return [pscustomobject]@{
+                Kind = $k.GetValueKind('DelegateExecute')
+                Value = $k.GetValue('DelegateExecute', $null, 'DoNotExpandEnvironmentNames')
+            }
+        }
+    } finally { if ($k) { $k.Dispose() } }
+}
+function Set-TestChoice {
+    $k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($choicePath, $true)
+    if (!$k) { throw 'Path did not register the folder command for this test' }
+    try {
+        $k.SetValue('DelegateExecute', $choiceMarker, [Microsoft.Win32.RegistryValueKind]::ExpandString)
+    } finally { $k.Dispose() }
+}
+function Assert-TestChoice([string]$stage) {
+    $v = Read-Choice
+    if (!$v -or $v.Kind -ne [Microsoft.Win32.RegistryValueKind]::ExpandString -or $v.Value -cne $choiceMarker) {
+        throw "$stage lost or changed a newer owner's folder delegate"
+    }
+    Write-Host "$stage preserved the newer owner's exact value and registry type."
+}
+function Clear-TestChoice($original) {
+    $v = Read-Choice
+    if (!$v -or $v.Value -cne $choiceMarker) { return }
+    $k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($choicePath, $true)
+    try {
+        if ($null -ne $original) { $k.SetValue('DelegateExecute', $original.Value, $original.Kind) }
+        else { $k.DeleteValue('DelegateExecute', $false) }
+    } finally { $k.Dispose() }
+}
+
 function Get-InstallSnapshot {
     $files = [ordered]@{}
     foreach ($file in @(Get-ChildItem -LiteralPath $dir -File -Recurse -Force | Sort-Object FullName)) {
@@ -177,6 +217,7 @@ function Assert-RollbackOnLockedUninstaller {
 }
 
 $before = Get-FolderRoutes
+$originalChoice = Read-Choice
 $dialogsBefore = Get-DialogRoutes | ConvertTo-Json -Compress
 if ((Test-Path -LiteralPath $dir) -or (Test-Path $key) -or (Test-Path -LiteralPath $link) -or
     ((Get-DialogRoutes | Where-Object { $_.command }).Count -gt 0)) {
@@ -206,6 +247,14 @@ try {
         throw 'Fresh setup changed folder or Open/Save dialog routing without consent'
     }
     Write-Host "Fresh $Version leaves folder routes and both Windows COM dialog views unchanged."
+    # Same two entry points as the Settings switch; no native Shell is installed.
+    Invoke-Wait $exe '--register-path-folders'
+    Set-TestChoice
+    try {
+        Invoke-Wait $exe '--restore-explorer-folders'
+        Assert-TestChoice 'Explicit folder opt-out'
+    } finally { Clear-TestChoice $originalChoice }
+    if ((Get-FolderRoutes) -ne $before) { throw 'Explicit opt-out left Path registered for folders' }
     Invoke-Wait $exe '--register-path-folders'
     Invoke-Wait $exe '--register-path-dialogs'
     Assert-DialogRoutesOn
@@ -233,6 +282,13 @@ try {
     $dialogsConfigured = Get-DialogRoutes | ConvertTo-Json -Compress
     if ((Get-FolderRoutes) -ne $before) { throw 'Baseline did not retain the chosen Windows folder handler' }
 
+    if ($BaselineVersion -eq '0.3.71') {
+        # Exercise a previously opted-in standalone Path upgrade; the newer owner intervenes
+        # before the upgrade, not just before removal. The .72 case still covers stock routes.
+        Invoke-Wait $exe '--register-path-folders'
+        Set-TestChoice
+    }
+    $folderChoiceAtUpgrade = Get-FolderRoutes
     $settingsHash = (Get-FileHash -LiteralPath $settings -Algorithm SHA256).Hash
     if ($BaselineVersion -eq '0.3.72') {
         & "$PSScriptRoot/check-path-setup-window.ps1" -Setup $Setup -Version $Version -OldVersion $BaselineVersion
@@ -258,13 +314,17 @@ try {
         throw 'The update replaced the settings'
     }
     Assert-Link "Updated $Version"
-    if ((Get-FolderRoutes) -ne $before -or (Get-DialogRoutes | ConvertTo-Json -Compress) -ne $dialogsConfigured) {
+    if ((Get-FolderRoutes) -ne $folderChoiceAtUpgrade -or (Get-DialogRoutes | ConvertTo-Json -Compress) -ne $dialogsConfigured) {
         throw 'Upgrade changed the user choice for folder or file dialog routing'
     }
-    Write-Host "$BaselineVersion -> ${Version}: preserved shortcut, settings, stock folder routes and enabled Open/Save dialog integration."
+    if ($BaselineVersion -eq '0.3.71') { Assert-TestChoice 'In-place upgrade' }
+    Write-Host "$BaselineVersion -> ${Version}: preserved shortcut, settings, chosen folder routes and enabled Open/Save dialog integration."
     python "$PSScriptRoot/check-launch-paths.py" $exe
     if ($LASTEXITCODE) { throw 'Path launch and forwarding smoke failed' }
 } finally { Remove-TestPath }
+if ($BaselineVersion -eq '0.3.71') {
+    try { Assert-TestChoice 'Installed uninstaller' } finally { Clear-TestChoice $originalChoice }
+}
 if ((Test-Path -LiteralPath (Join-Path $dir 'current')) -or (Test-Path $key) -or
     (Test-Path -LiteralPath $link)) { throw 'Path was not removed' }
 if (!(Test-Path -LiteralPath $settings)) { throw 'User settings were deleted' }
