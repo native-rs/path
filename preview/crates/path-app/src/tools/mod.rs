@@ -243,6 +243,10 @@ impl Panel {
         .detach();
     }
     fn cancel(&mut self) {
+        // A stopped partial scan must not masquerade as an authoritative final table.
+        if self.tool == Tool::Disk && self.busy {
+            self.report = Default::default();
+        }
         self.stop.store(true, Ordering::Relaxed);
         self.busy = false;
     }
@@ -298,25 +302,52 @@ impl Panel {
             return;
         }
         let (tx, rx) = async_channel::bounded(1);
+        // Keep only one wake queued. The mutable slot preserves unsent child rows when
+        // progress is faster than GUI painting. At most 16 rows are cloned per scan.
+        let slot = Arc::new(std::sync::Mutex::new((0u64, 0u64, Vec::<scan::Row>::new())));
+        let writer = slot.clone();
         let cancel = stop.clone();
         let task = cx.background_spawn(async move {
             let mut last = std::time::Instant::now();
-            scan::walk(&root, query.as_deref(), &cancel, |n, bytes| {
-                if last.elapsed().as_millis() >= 120 {
-                    let _ = tx.try_send((n, bytes));
-                    last = std::time::Instant::now()
+            let mut sampled = 0usize;
+            scan::walk_stream(&root, query.as_deref(), &cancel, |n, bytes, row| {
+                if row.is_some() && sampled >= 16 { return; }
+                let child = row;
+                let due = last.elapsed().as_millis() >= 120;
+                if child.is_none() && !due {
+                    return;
+                }
+                let first = child.is_some() && sampled == 0;
+                {
+                    let mut latest = writer.lock().expect("private progress slot");
+                    latest.0 = n;
+                    latest.1 = bytes;
+                    if let Some(row) = child {
+                        latest.2.push(row.clone());
+                        sampled += 1;
+                    }
+                }
+                if first || due {
+                    // A pending wake will also see updates written after that wake.
+                    let _ = tx.try_send(());
+                    last = std::time::Instant::now();
                 }
             })
         });
         cx.spawn(async move |entity, cx| {
-            while let Ok((n, bytes)) = rx.recv().await {
+            while rx.recv().await.is_ok() {
                 if stop.load(Ordering::Relaxed) {
                     return;
                 }
+                let (n, bytes, rows) = {
+                    let mut latest = slot.lock().expect("private progress slot");
+                    (latest.0, latest.1, std::mem::take(&mut latest.2))
+                };
                 let _ = entity.update(cx, |this, cx| {
                     this.status = format!("Проверено {n} объектов");
                     if this.tool == Tool::Disk {
-                        this.status.push_str(&format!(" · {}", size_label(bytes)))
+                        this.report.rows.extend(rows);
+                        this.status.push_str(&format!(" · {} · подсчёт продолжается", size_label(bytes)));
                     }
                     cx.notify()
                 });
@@ -328,7 +359,10 @@ impl Panel {
             let _ = entity.update(cx, |this, cx| {
                 this.busy = false;
                 match result {
-                    Err(_) => this.status = "Не удалось прочитать папку".into(),
+                    Err(_) => {
+                        this.report = Default::default();
+                        this.status = "Не удалось прочитать папку".into();
+                    }
                     Ok(report) => {
                         let mut msg = if this.tool == Tool::Find {
                             format!("Найдено {}", report.matches)
@@ -441,8 +475,13 @@ impl Panel {
                             ),
                     );
                 if self.tool == Tool::Disk {
-                    let ratio = row.bytes as f32 / self.report.total.max(1) as f32;
-                    line = line.child(t.progress(ratio).w(px(108.)).flex_shrink_0());
+                    let rail = if self.busy {
+                        div()
+                    } else {
+                        let ratio = row.bytes as f32 / self.report.total.max(1) as f32;
+                        t.progress(ratio)
+                    };
+                    line = line.child(rail.w(px(108.)).flex_shrink_0());
                 }
                 line.child(div().w(px(90.)).text_right().child(
                     if self.tool == Tool::Find && row.folder {
