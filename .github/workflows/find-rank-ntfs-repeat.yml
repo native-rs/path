@@ -2,6 +2,7 @@ name: Find result ranking (isolated QA)
 on:
   push:
     branches: ['qa/find-ranked-bench-20261219']
+    paths: ['preview/crates/path-app/src/tools/scan.rs']
 permissions:
   contents: read
 jobs:

@@ -1,0 +1,38 @@
+name: Verify optimized standalone Find through its window
+on:
+  push:
+    branches: ['qa/find-ranked-bench-20261219']
+    paths: ['.github/workflows/find-optimized-window.yml','tools/find-ranked-qa/Ui.ps1']
+permissions:
+  contents: read
+jobs:
+  standalone-gui:
+    runs-on: windows-2025
+    timeout-minutes: 55
+    env:
+      CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+      CARGO_BUILD_JOBS: '2'
+      CARGO_PROFILE_FAST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build exact standalone Find and exercise the real search field and copy button
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $env:CARGO_TARGET_DIR="$env:RUNNER_TEMP/companions-target"
+          cargo build --manifest-path preview/companions-sdk1/Cargo.toml --locked --profile fast --target x86_64-pc-windows-msvc --bin Find
+          if ($LASTEXITCODE) {throw 'Build failed'}
+          $bin=(New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/find-rank-bin").FullName
+          Copy-Item "$env:CARGO_TARGET_DIR/x86_64-pc-windows-msvc/fast/Find.exe" "$bin/Find.exe"
+          @{Find=(Get-FileHash "$bin/Find.exe").Hash} | ConvertTo-Json | Set-Content "$bin/checksums.json"
+          ./tools/find-ranked-qa/Ui.ps1 -ArtifactDir $bin -EvidenceDir "$env:RUNNER_TEMP/find-rank-evidence"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Find-ranked-screens-and-evidence
+          path: |
+            ${{ runner.temp }}/find-rank-evidence/*.json
+            ${{ runner.temp }}/find-rank-evidence/*.png
+            ${{ runner.temp }}/find-rank-bin/checksums.json
