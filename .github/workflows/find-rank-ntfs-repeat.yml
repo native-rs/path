@@ -1,0 +1,47 @@
+name: Find result ranking (isolated QA)
+on:
+  push:
+    branches: ['qa/find-ranked-bench-20261219']
+permissions:
+  contents: read
+jobs:
+  scanner:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 10
+          persist-credentials: false
+      - name: Compare original and candidate walk on the exact same synthetic NTFS tree
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $probeRoot = Join-Path $env:RUNNER_TEMP 'find-rank-test'
+          $data = New-Item -ItemType Directory -Path "$probeRoot/tree/zz-last" -Force
+          [IO.File]::WriteAllBytes("$data/ОтЧёТ.txt",[byte[]]@(1,2,3,4))
+          [IO.File]::WriteAllBytes("$data/unique.long",[byte[]]@(1,2,3,4,5,6,7))
+          for($i=0;$i -lt 5009;$i++){
+            [IO.File]::WriteAllBytes((Join-Path "$probeRoot/tree" ('p{0:D5}-отчёт.txt.bak' -f $i)),[byte[]]@())
+          }
+          $source = 'preview/crates/path-app/src/tools/scan.rs'
+          foreach($variant in @('base','candidate','optimized')) {
+            $folder = (New-Item -ItemType Directory -Path "$probeRoot/$variant").FullName
+            if ($variant -eq 'base') {
+              git show "d49ccd143b3ac7ad960e4a653acfdcdd7e24ab31:${source}" | Set-Content "$folder/scan.rs" -Encoding utf8NoBOM
+              if ($LASTEXITCODE) {throw 'Control source unavailable'}
+             } elseif ($variant -eq 'candidate') {
+              git show "c365ba98b00363fbb76b411be10e59500d5083b0:${source}" | Set-Content "$folder/scan.rs" -Encoding utf8NoBOM
+              if ($LASTEXITCODE) {throw 'Original candidate unavailable'}
+            } else {Copy-Item $source "$folder/scan.rs"}
+            Copy-Item tools/find-ranked-qa/probe.rs "$folder/probe.rs"
+            rustc --edition 2024 -O "$folder/probe.rs" -o "$folder/probe.exe"
+            if ($LASTEXITCODE) {throw "Compile failed for $variant"}
+          }
+          $order=@('base','candidate','optimized','optimized','candidate','base','candidate','base','optimized','optimized','base','candidate','optimized','base','candidate','candidate','base','optimized')
+          foreach($variant in $order){
+            $mode=if($variant -eq 'base'){'base'}else{'candidate'}
+            Write-Output "Trial $variant"
+            & "$probeRoot/$variant/probe.exe" "$probeRoot/tree" $mode
+            if ($LASTEXITCODE) {throw "Checks failed for $variant"}
+          }
