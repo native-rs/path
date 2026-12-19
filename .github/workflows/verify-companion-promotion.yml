@@ -1,0 +1,26 @@
+name: Verify independent companion promotion (read only)
+on:
+  workflow_dispatch:
+  push:
+    branches: [review/independent-companion-promotion]
+    paths: ['distribution/companions/**','.github/workflows/verify-companion-promotion.yml']
+permissions: {actions: read, contents: read}
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Read the approved candidate, check provenance and all six release files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 distribution/companions/verify.py distribution/companions/light-v0.3.6.json "$RUNNER_TEMP/verified"
+      - name: Retain the exact already-tested files (no rebuild, tag, or publish)
+        uses: actions/upload-artifact@v4
+        with:
+          name: verified-six-independent-files-${{ github.sha }}
+          path: ${{ runner.temp }}/verified
+          if-no-files-found: error
+          retention-days: 7
