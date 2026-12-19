@@ -1,0 +1,54 @@
+name: Peek text encoding (isolated QA)
+on:
+  push:
+    branches: ['qa/peek-utf16-view-20261219']
+permissions:
+  contents: read
+jobs:
+  decoding:
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate encoding, scalar limit and binary rejection using production decoder
+        shell: pwsh
+        run: |
+          $d=(New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/peek-text-tests").FullName
+          Copy-Item preview/crates/path-app/src/preview_text.rs "$d/preview_text.rs"
+          'mod preview_text;' | Set-Content "$d/test.rs" -Encoding utf8NoBOM
+          rustc --edition 2024 --test "$d/test.rs" -o "$d/decoder.exe"
+          if ($LASTEXITCODE) {throw 'Build failed'}
+          & "$d/decoder.exe"
+          if ($LASTEXITCODE) {throw 'Decoder tests failed'}
+  standalone-gui:
+    runs-on: windows-2025
+    timeout-minutes: 55
+    env:
+      CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+      CARGO_BUILD_JOBS: '2'
+      CARGO_PROFILE_FAST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build exact standalone Peek and compare the actual displayed Cyrillic UTF-8 and UTF-16 text
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $env:CARGO_TARGET_DIR="$env:RUNNER_TEMP/companions-target"
+          cargo build --manifest-path preview/companions-sdk1/Cargo.toml --locked --profile fast --target x86_64-pc-windows-msvc --bin Peek
+          if ($LASTEXITCODE) {throw 'Build failed'}
+          $bin=(New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/peek-encoding-bin").FullName
+          Copy-Item "$env:CARGO_TARGET_DIR/x86_64-pc-windows-msvc/fast/Peek.exe" "$bin/Peek.exe"
+          @{Peek=(Get-FileHash "$bin/Peek.exe").Hash} | ConvertTo-Json | Set-Content "$bin/checksums.json"
+          ./tools/peek-text-qa/Ui.ps1 -ArtifactDir $bin -EvidenceDir "$env:RUNNER_TEMP/peek-encoding-evidence"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Peek-encoding-screens-and-evidence
+          path: |
+            ${{ runner.temp }}/peek-encoding-evidence/*.json
+            ${{ runner.temp }}/peek-encoding-evidence/*.png
+            ${{ runner.temp }}/peek-encoding-bin/checksums.json
