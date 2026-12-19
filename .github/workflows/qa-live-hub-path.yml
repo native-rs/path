@@ -1,0 +1,27 @@
+name: Actual live Hub updates public full Path 0.3.74 to 0.3.75
+on:
+  push:
+    branches: [qa/path-075-public-hub-update]
+permissions: { contents: read }
+jobs:
+  public-feed-upgrade:
+    runs-on: windows-2025
+    if: github.repository == 'native-rs/path' && github.ref == 'refs/heads/qa/path-075-public-hub-update'
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        hub: ['0.6.11','0.6.12']
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: { persist-credentials: false }
+      - name: Exercise installed stable Hub using the anonymous real GitHub feed and both official Path setups
+        shell: pwsh
+        run: ./tools/qa-live-hub-path.ps1 -HubVersion '${{ matrix.hub }}'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: full-path-075-hub-${{ matrix.hub }}-public-feed-and-gui
+          path: hub-gui-evidence/
+          retention-days: 7
+          if-no-files-found: warn
