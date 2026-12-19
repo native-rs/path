@@ -36,11 +36,15 @@ Probe absent
 try {
     Write-Host 'Installing official setup'
     Wait-AdminlessExe -program $setup -arguments @('/silent')
-    $exe=Probe locate
+    $catalogName=[string](Probe locate)
+    # Extension discovery constructs Programs/native/apps; the OS returns backslashes.
+    # Compare absolute normalized paths, never a process name alone (or an ACK alone).
+    $exe=[IO.Path]::GetFullPath($catalogName)
+    Write-Host "Provider registered path: $catalogName; normalized: $exe"
     if (!(Test-Path -LiteralPath $exe -PathType Leaf)) { throw "Missing component executable at $exe" }
     $uninstall=Join-Path ([IO.Path]::GetDirectoryName($exe)) 'Uninstall.exe'
     if (!(Test-Path $uninstall -PathType Leaf)) { throw "Expected SDK uninstaller at $uninstall" }
-    function OwnProcess { @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe }) }
+    function OwnProcess { @(Get-Process -Name ([IO.Path]::GetFileNameWithoutExtension($exe)) -ErrorAction SilentlyContinue | Where-Object { $_.Path -and [IO.Path]::GetFullPath($_.Path) -eq $exe }) }
     if (@(OwnProcess).Count) { throw 'Silent install unexpectedly opened a window' }
     Probe off
     Probe sender-off
@@ -52,7 +56,10 @@ try {
         if ($shown.Count) { break }
         Start-Sleep -Milliseconds 200
     } while ((Get-Date) -lt $end)
-    if (!$shown.Count) { throw 'Acknowledgement was delivered but there is no app window' }
+    if (!$shown.Count) {
+        Get-Process -Name ([IO.Path]::GetFileNameWithoutExtension($exe)) -ErrorAction SilentlyContinue | Select-Object Id,Path,MainWindowHandle,MainWindowTitle | Format-List | Out-Host
+        throw 'Acknowledgement was delivered but there is no app window'
+    }
     Write-Host "Accepted the real request and displayed HWND=$($shown[0].MainWindowHandle) title=$($shown[0].MainWindowTitle)"
     foreach ($proc in @(OwnProcess)) { $null=$proc.CloseMainWindow() }
     foreach ($proc in @(OwnProcess)) { if (!$proc.WaitForExit(2500)) { $proc.Kill(); $proc.WaitForExit() } }
