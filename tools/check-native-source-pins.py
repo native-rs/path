@@ -15,4 +15,4 @@ for path, expected in pins["committed_git_objects"].items():
 bridge = (ROOT / "vendor/native-bridge/Cargo.toml").read_text(encoding="utf-8")
 if 'native-contracts = { path = "../native-sdk/crates/native-contracts" }' not in bridge:
     raise SystemExit("Bridge must share Path's single native-contracts crate")
-print("Shared UI, Design tokens, contract sources, Bridge, Path's native-fs extension: OK")
+print("Shared UI, Design tokens, contract sources, Bridge, canonical native-fs: OK")

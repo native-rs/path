@@ -66,6 +66,9 @@ jobs:
         if: github.event_name == 'pull_request' && github.head_ref == 'sdk/path-runtime-pins'
         shell: pwsh
         run: cargo test --locked --manifest-path vendor/native-bridge/Cargo.toml --lib --test bridge --test host --test providers -- --test-threads=1
+      - name: Exercise the canonical shared filesystem code on Windows
+        if: github.event_name == 'pull_request' && github.head_ref == 'sdk/path-runtime-pins'
+        run: cargo test --locked --manifest-path vendor/native-sdk/Cargo.toml -p native-fs --lib --test files
       - name: Test Path contracts and file operations
         run: cargo test --locked -p path-integrations -p rf-core --lib
       - name: Build Path and DirectLook
