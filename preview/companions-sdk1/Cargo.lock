@@ -2718,6 +2718,7 @@ dependencies = [
 [[package]]
 name = "native-contracts"
 version = "0.1.0"
+source = "git+https://github.com/native-rs/sdk.git?rev=464e45acd02f2d439414db23b2709c9f49af5260#464e45acd02f2d439414db23b2709c9f49af5260"
 dependencies = [
  "serde",
  "serde_json",
@@ -2726,7 +2727,7 @@ dependencies = [
 
 [[package]]
 name = "native-path-companions"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "async-channel",
  "embed-resource",

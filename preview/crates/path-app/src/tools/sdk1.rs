@@ -91,13 +91,12 @@ fn visible_rows(
                     .on_click(cx.listener(move |panel, _, _, cx| panel.visit(i, &open, cx))),
             );
             if p.tool == Tool::Disk {
-                let ratio = row.bytes as f32 / p.report.total.max(1) as f32;
-                line = line.child(
-                    div()
-                        .flex_none()
-                        .w(px(108.))
-                        .child(Progress::new(Some(ratio))),
-                );
+                let mut rail = div().flex_none().w(px(108.));
+                if !p.busy {
+                    let ratio = row.bytes as f32 / p.report.total.max(1) as f32;
+                    rail = rail.child(Progress::new(Some(ratio)));
+                }
+                line = line.child(rail);
             }
             let bytes = if p.tool == Tool::Find && row.folder {
                 String::new()

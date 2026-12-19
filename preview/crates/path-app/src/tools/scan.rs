@@ -2,6 +2,7 @@
 use std::{
     cmp::Reverse,
     collections::BinaryHeap,
+    ffi::OsString,
     fs, io,
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
@@ -23,6 +24,35 @@ pub struct Report {
     pub matches: u64,
     pub rows: Vec<Row>,
 }
+// false (exact basename) sorts before true (substring); full paths break ties.
+// Keeping the worst retained item at the root makes the cap independent of ReadDir order.
+type RankedMatch = (bool, OsString, u64, bool);
+#[derive(Default)]
+struct MatchSet {
+    buffer: Vec<RankedMatch>,
+    // Most queries never overflow. Heapify only at the first overflow.
+    capped: Option<BinaryHeap<RankedMatch>>,
+}
+impl MatchSet {
+    fn push(&mut self, hit: RankedMatch) {
+        if self.capped.is_none() && self.buffer.len() < LIMIT {
+            self.buffer.push(hit);
+            return;
+        }
+        let heap = self
+            .capped
+            .get_or_insert_with(|| BinaryHeap::from(std::mem::take(&mut self.buffer)));
+        if heap.peek().is_some_and(|worst| &hit < worst) {
+            *heap.peek_mut().expect("nonempty bounded heap") = hit;
+        }
+    }
+
+    fn sorted(self) -> Vec<RankedMatch> {
+        let mut rows = self.capped.map(BinaryHeap::into_vec).unwrap_or(self.buffer);
+        rows.sort_unstable();
+        rows
+    }
+}
 fn redirected(meta: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
@@ -39,11 +69,27 @@ pub fn walk(
     stop: &AtomicBool,
     mut progress: impl FnMut(u64, u64),
 ) -> io::Result<Report> {
+    walk_stream(root, query, stop, |seen, bytes, child| {
+        if child.is_none() {
+            progress(seen, bytes);
+        }
+    })
+}
+
+/// A child event carries a direct child's final accessible size, never a partial subtree.
+/// No follow-up stats, directory reads, global index, or raw-volume access.
+pub fn walk_stream(
+    root: &Path,
+    query: Option<&str>,
+    stop: &AtomicBool,
+    mut progress: impl FnMut(u64, u64, Option<&Row>),
+) -> io::Result<Report> {
     if redirected(&root.symlink_metadata()?) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let mut report = Report::default();
     let mut top = BinaryHeap::<Reverse<Row>>::new();
+    let mut hits = MatchSet::default();
     let needle = query.map(|s| s.trim().to_lowercase());
     if needle.as_deref() == Some("") {
         return Err(io::ErrorKind::InvalidInput.into());
@@ -69,18 +115,20 @@ pub fn walk(
             if let Some(path) = path {
                 if needle.is_none() {
                     report.matches += 1;
-                    publish(Row {
+                    let row = Row {
                         path,
                         bytes: subtotal,
                         folder: true,
-                    });
+                    };
+                    progress(seen, report.total, Some(&row));
+                    publish(row);
                 }
             }
             continue;
         };
         seen += 1;
         if seen % 1024 == 0 {
-            progress(seen, report.total)
+            progress(seen, report.total, None)
         }
         let Ok(entry) = next else {
             report.skipped += 1;
@@ -94,15 +142,12 @@ pub fn walk(
             report.skipped += 1;
             continue;
         }
-        let matched = needle.as_ref().is_some_and(|q| {
-            entry
-                .file_name()
-                .to_string_lossy()
-                .to_lowercase()
-                .contains(q)
+        let match_rank = needle.as_ref().and_then(|q| {
+            let name = entry.file_name().to_string_lossy().to_lowercase();
+            name.contains(q).then(|| name != *q)
         });
         // A name search does not need metadata for every unrelated file.
-        if needle.is_some() && !matched && kind.is_file() {
+        if needle.is_some() && match_rank.is_none() && kind.is_file() {
             report.files += 1;
             continue;
         }
@@ -115,18 +160,17 @@ pub fn walk(
             continue;
         }
         let dir = meta.is_dir();
-        if matched || (needle.is_none() && !dir && depth == 1) {
+        if match_rank.is_some() || (needle.is_none() && !dir && depth == 1) {
             report.matches += 1;
             let row = Row {
                 bytes: if dir { 0 } else { meta.len() },
                 path: entry.path(),
                 folder: dir,
             };
-            if needle.is_some() {
-                if report.rows.len() < LIMIT {
-                    report.rows.push(row)
-                }
+            if let Some(substring) = match_rank {
+                hits.push((substring, row.path.into_os_string(), row.bytes, row.folder));
             } else {
+                progress(seen, report.total.saturating_add(meta.len()), Some(&row));
                 publish(row)
             }
         }
@@ -159,7 +203,15 @@ pub fn walk(
             .map(|Reverse(row)| row)
             .collect();
     } else {
-        report.rows.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+        report.rows = hits
+            .sorted()
+            .into_iter()
+            .map(|(_, path, bytes, folder)| Row {
+                bytes,
+                path: path.into(),
+                folder,
+            })
+            .collect();
     }
     Ok(report)
 }
@@ -188,6 +240,29 @@ mod tests {
         );
     }
     #[test]
+    fn exact_names_survive_the_cap_in_both_arrival_orders() {
+        for reverse in [false, true] {
+            let mut hits = MatchSet::default();
+            for i in 0..=LIMIT + 3 {
+                let k = if reverse { LIMIT + 3 - i } else { i };
+                let exact = k == LIMIT + 3;
+                let path = if exact {
+                    "z/Отчёт".to_owned()
+                } else {
+                    format!("a/{k:05}-отчёт")
+                };
+                hits.push((!exact, OsString::from(path), k as u64, false));
+                assert!(
+                    hits.buffer.len() + hits.capped.as_ref().map_or(0, BinaryHeap::len) <= LIMIT
+                );
+            }
+            let v = hits.sorted();
+            assert_eq!(v[0].1, std::ffi::OsStr::new("z/Отчёт"));
+            assert_eq!(v[1].1, std::ffi::OsStr::new("a/00000-отчёт"));
+            assert_eq!(v.last().unwrap().1, std::ffi::OsStr::new("a/04998-отчёт"));
+        }
+    }
+    #[test]
     fn bounded_report_keeps_largest() {
         let d = tempfile::tempdir().unwrap();
         for i in 0..LIMIT + 2 {
@@ -205,5 +280,44 @@ mod tests {
                 assert_eq!(r.matches, LIMIT as u64 + 3);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod early_child_tests {
+    use super::*;
+    #[test]
+    fn early_child_uses_final_sizes_and_respects_cancellation() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        for (p, bytes) in [("a/one/i", 7), ("b/two", 11), ("loose", 13)] {
+            let path = root.join(p);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, vec![0u8; bytes]).unwrap();
+        }
+        let cancel = AtomicBool::new(false);
+        let mut announced = Vec::new();
+        let report = walk_stream(root, None, &cancel, |_, _, child| {
+            if let Some(row) = child {
+                announced.push(row.clone());
+            }
+        })
+        .unwrap();
+        let first = announced[0].clone();
+        announced.sort();
+        let mut final_rows = report.rows.clone();
+        final_rows.sort();
+        assert_eq!(announced, final_rows);
+        assert_eq!((report.total, report.files, report.skipped), (31, 3, 0));
+        let mut delivered = 0;
+        let result = walk_stream(root, None, &cancel, |_, _, child| {
+            if let Some(row) = child {
+                assert_eq!(*row, first);
+                delivered += 1;
+                cancel.store(true, Ordering::Relaxed);
+            }
+        });
+        assert!(matches!(result,Err(error) if error.kind()==io::ErrorKind::Interrupted));
+        assert_eq!(delivered, 1);
     }
 }
