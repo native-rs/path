@@ -4,8 +4,37 @@ on:
     branches: [qa/path-073-released-hub-desktop]
 permissions:
   contents: read
+  actions: read
 jobs:
+  await-release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Wait for the specific authorized main publisher, fail closed on a red build or wrong tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo=native-rs/path
+          expected=cc44f382a9246fe944b63c7eddb3f7c9fcebb933
+          for i in $(seq 1 80); do
+            run=$(gh api --method GET "repos/$repo/actions/runs/50454523682")
+            jq -e --arg sha "$expected" '.head_sha == $sha and .event == "push" and .head_branch == "main"' <<<"$run" >/dev/null
+            if jq -e '.status == "completed"' <<<"$run" >/dev/null; then
+              jq -e '.conclusion == "success"' <<<"$run" >/dev/null
+              latest=$(gh api --method GET "repos/$repo/releases/latest")
+              jq -e '.draft == false and .prerelease == false and .tag_name == "v0.3.73"' <<<"$latest" >/dev/null
+              test "$(gh api --method GET "repos/$repo/commits/v0.3.73" --jq .sha)" = "$expected"
+              echo "Exact public Latest v0.3.73 found. Starting released Windows GUI."
+              exit 0
+            fi
+            sleep 30
+          done
+          echo "Timeout waiting for the publisher. No earlier release will be accepted." >&2
+          exit 1
   public-desktop:
+    needs: await-release
     if: github.repository == 'native-rs/path' && github.ref == 'refs/heads/qa/path-073-released-hub-desktop'
     runs-on: windows-2025
     timeout-minutes: 12
@@ -15,7 +44,10 @@ jobs:
           persist-credentials: false
       - name: Open released Hub from Start, check and update Path through its actual UI
         shell: pwsh
-        run: ./tools/qa-public-hub-path.ps1
+        run: |
+          ./tools/qa-public-hub-path.ps1
+          $proof=Get-Content 'public-hub-evidence/result.json' -Raw | ConvertFrom-Json
+          if ($proof.updated -ne '0.3.73' -or $proof.baseline -ne '0.3.72') {throw 'Expected actual Hub 0.3.72 -> 0.3.73'}
       - if: always()
         uses: actions/upload-artifact@v4
         with:
