@@ -102,3 +102,37 @@ mod win {
 
 #[cfg(windows)]
 pub use win::apply_chrome;
+
+impl WindowChrome {
+    /// Resolve appearance for the current system settings. A caller that
+    /// follows Windows should call this again on a theme or contrast change.
+    /// Keep the requested style separately so effects can be restored.
+    pub fn resolved(self, dark: bool, high_contrast: bool, transparency: bool) -> Self {
+        Self {
+            dark_mode: dark,
+            backdrop: if high_contrast || !transparency {
+                Backdrop::None
+            } else {
+                self.backdrop
+            },
+            ..self
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn disabling_effects_keeps_the_requested_chrome_available() {
+        let requested = WindowChrome::default();
+        for (contrast, effects) in [(true, true), (true, false), (false, false)] {
+            let solid = requested.resolved(true, contrast, effects);
+            assert_eq!(solid.backdrop, Backdrop::None);
+            assert!(solid.dark_mode);
+            assert_eq!(solid.corners, requested.corners);
+        }
+        assert_eq!(requested.resolved(false, false, true), requested);
+    }
+}

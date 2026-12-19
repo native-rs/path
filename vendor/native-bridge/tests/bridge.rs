@@ -212,3 +212,52 @@ mod windows {
         assert_eq!(seen, [1, 2, 3]);
     }
 }
+
+#[test]
+fn full_length_sdk_ids_fit_every_windows_name() {
+    for size in [32, 33, 48, 49] {
+        let id = "a".repeat(size);
+        let full = format!("native.{id}");
+        let valid = size <= 48;
+        assert_eq!(pipe_path(&id, 1).is_ok(), valid);
+        assert_eq!(mutex_name(&id).is_ok(), valid);
+        assert_eq!(validate_entry_name(&full).is_ok(), valid);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn desktop_hotkey_can_be_registered_again_after_drop() {
+    use native_bridge::{hotkey::RegisteredHotkey, message_window::MessageWindow};
+    let window = MessageWindow::create().unwrap();
+    let hotkey = Hotkey {
+        id: 17,
+        modifiers: Modifiers {
+            alt: true,
+            ctrl: true,
+            shift: true,
+            ..Default::default()
+        },
+        vk: 0x87, // F24
+    };
+    let first = RegisteredHotkey::register(window.hwnd(), hotkey).unwrap();
+    assert_eq!(first.id(), hotkey.id);
+    drop(first);
+    let _second = RegisteredHotkey::register(window.hwnd(), hotkey).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn tray_icon_can_be_removed_and_recreated() {
+    use native_bridge::{message_window::MessageWindow, tray::TrayIcon};
+    let window = MessageWindow::create().unwrap();
+    let config = TrayConfig {
+        id: 1,
+        tooltip: "native. Проверка трея".into(),
+        callback_message: WM_APP + 3,
+        icon_handle: None,
+    };
+    let first = TrayIcon::create(window.hwnd(), &config).unwrap();
+    drop(first);
+    let _second = TrayIcon::create(window.hwnd(), &config).unwrap();
+}

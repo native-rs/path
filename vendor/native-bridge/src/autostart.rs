@@ -15,7 +15,7 @@ pub enum AutostartError {
 /// Validates a `native.` autostart registry value name (e.g. `native.clip`).
 pub fn validate_entry_name(name: &str) -> Result<(), AutostartError> {
     if name.is_empty()
-        || name.len() > 48
+        || name.strip_prefix("native.").unwrap_or(name).len() > 48
         || !name
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-' || b == b'_')

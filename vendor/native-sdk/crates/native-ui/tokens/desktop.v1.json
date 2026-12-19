@@ -1,0 +1,7 @@
+{
+  "schema_version": 1,
+  "unit": "DIP",
+  "flow": { "width": 552, "chart_height": 104, "padding": 24 },
+  "clip": { "width": 420, "thumbnail": 36 },
+  "srez": { "bar_height": 44, "inset": 6, "selection_gap": 13 }
+}

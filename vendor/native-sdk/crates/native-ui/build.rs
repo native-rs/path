@@ -10,6 +10,21 @@ fn main() {
             .expect("valid native. Design JSON");
     assert_eq!(tokens["schema_version"], 2, "unsupported Design schema");
     let mut out = String::new();
+    println!("cargo:rerun-if-changed=tokens/desktop.v1.json");
+    let desktop: Value = serde_json::from_str(include_str!("tokens/desktop.v1.json")).unwrap();
+    assert_eq!(desktop["schema_version"], 1);
+    assert_eq!(desktop["unit"], "DIP");
+    out.push_str("pub mod desktop {\n");
+    for app in ["flow", "clip", "srez"] {
+        for (role, value) in section(&desktop, app) {
+            let name = format!("{}_{}", app, field(role)).to_ascii_uppercase();
+            let dip = u16::try_from(value.as_u64().unwrap()).unwrap();
+            assert!(dip > 0);
+            writeln!(out, "pub const {name}: u16 = {dip};").unwrap();
+        }
+    }
+    out.push_str("}\n");
+
     writeln!(
         out,
         "pub const DESIGN_REVISION: &str = {:?};",
