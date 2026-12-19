@@ -270,8 +270,38 @@ try {
         $actual=@(Get-Process -Name Path -ErrorAction SilentlyContinue | Where-Object { $_.Path -ieq $exe -and $_.MainWindowHandle -and $_.Responding })
     } until ($actual.Count -eq 1 -or [DateTime]::UtcNow -gt $end)
     if ($actual.Count -ne 1) {throw 'Updated card did not open the actual installed Path'}
-    Screenshot '07-opened-installed-path'
-    @{public_feed=$latest.html_url;hub_version=$HubVersion;public_installer=$ExpectedPathHash;installed_exe=(Get-FileHash $exe).Hash;from='0.3.74';to='0.3.75';settings_preserved=$true;registered_count=$rows.Count;open_path_pid=$actual[0].Id;stock_routes_preserved=$true} |
+    # GPUI creates an HWND before its first frame. Capture the actual Path
+    # client area after paint, not the Hub area during Path boot.
+    $pathApp=$actual[0]
+    [void]$shell.AppActivate($pathApp.Id)
+    $pathApp.Refresh()
+    $pathHwnd=$pathApp.MainWindowHandle
+    [void][HubUi]::SetForegroundWindow($pathHwnd)
+    $deadline=[DateTime]::UtcNow.AddSeconds(12)
+    $drawn=$false
+    do {
+        Start-Sleep -Milliseconds 450
+        $r=New-Object HubUi+Rect; $origin=New-Object HubUi+Point
+        if ([HubUi]::GetForegroundWindow() -ne $pathHwnd -or ![HubUi]::GetClientRect($pathHwnd,[ref]$r) -or
+            ![HubUi]::ClientToScreen($pathHwnd,[ref]$origin) -or $r.Right -lt 560 -or $r.Bottom -lt 360) { continue }
+        $b=[Drawing.Bitmap]::new($r.Right,$r.Bottom)
+        $gfx=[Drawing.Graphics]::FromImage($b)
+        try {
+            $gfx.CopyFromScreen($origin.X,$origin.Y,0,0,$b.Size)
+            $colors=[Collections.Generic.HashSet[int]]::new()
+            for ($y=22;$y -lt $r.Bottom-18;$y+=7) {
+                for ($x=18;$x -lt $r.Right-18;$x+=7) { [void]$colors.Add($b.GetPixel($x,$y).ToArgb()) }
+            }
+            if ($colors.Count -ge 30) {
+                $b.Save((Join-Path $out '07-opened-installed-path.png'),[Drawing.Imaging.ImageFormat]::Png)
+                $drawn=$true
+            }
+        } finally { $gfx.Dispose(); $b.Dispose() }
+    } until ($drawn -or [DateTime]::UtcNow -gt $deadline)
+    if (!$drawn) {throw 'Path started but its rendered foreground UI could not be verified'}
+    Write-Host "Actual installed foreground Path rendered: PID $($pathApp.Id), HWND $pathHwnd."
+
+    @{public_feed=$latest.html_url;hub_version=$HubVersion;public_installer=$ExpectedPathHash;installed_exe=(Get-FileHash $exe).Hash;from='0.3.74';to='0.3.75';settings_preserved=$true;registered_count=$rows.Count;open_path_pid=$actual[0].Id;foreground_drawn=$drawn;stock_routes_preserved=$true} |
         ConvertTo-Json | Set-Content (Join-Path $out 'proof.json')
 } catch {
     Screenshot 'failure'; throw
