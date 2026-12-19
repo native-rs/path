@@ -212,3 +212,27 @@ fn icons_are_the_design_set() {
         assert!(icon.svg().is_some());
     }
 }
+
+#[test]
+fn desktop_sizes_fit_controls_in_both_themes() {
+    use native_ui::desktop::*;
+    for scheme in SCHEMES {
+        let m = Theme::for_scheme(scheme).metrics;
+        assert_eq!(SREZ_BAR_HEIGHT, m.button_height + 2 * SREZ_INSET);
+        assert!(CLIP_THUMBNAIL < m.two_line_row_height);
+        assert_eq!(FLOW_PADDING, m.gap_xl);
+    }
+}
+
+#[test]
+fn stored_profiles_recover_only_unsupported_values() {
+    let source = "theme=dark\naccent=future\ndensity=compact\nmaterial=solid\nother=1";
+    assert!(Profile::parse(source).is_err());
+    let saved = Profile::from_stored(source);
+    assert_eq!(saved.mode, ThemeMode::Dark);
+    assert_eq!(saved.accent, Accent::Graphite);
+    assert_eq!(saved.density, Density::Compact);
+    assert_eq!(saved.material, Material::Solid);
+    assert_eq!(Profile::from_stored("dark\n").mode, ThemeMode::Dark);
+    assert_eq!(Profile::from_stored(&saved.stored()), saved);
+}

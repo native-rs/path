@@ -5,6 +5,7 @@
 //! context is created here; the UI process applies DWM chrome through [`window`].
 
 pub mod autostart;
+pub mod host;
 pub mod hotkey;
 pub mod instance;
 pub mod ipc;
@@ -12,3 +13,4 @@ pub mod message_window;
 pub mod theme;
 pub mod tray;
 pub mod window;
+pub mod work_area;
