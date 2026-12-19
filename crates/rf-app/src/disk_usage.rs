@@ -674,6 +674,9 @@ impl Render for DiskUsageView {
         };
 
         v_flex()
+            .id("disk-usage-results")
+            .role(Role::Group)
+            .aria_label(title(&self.root))
             .size_full()
             .on_mouse_down(MouseButton::Navigate(NavigationDirection::Back), cx.listener(|v, _: &MouseDownEvent, _, cx| v.back(cx)))
             .on_mouse_down(MouseButton::Navigate(NavigationDirection::Forward), cx.listener(|v, _: &MouseDownEvent, _, cx| v.forward(cx)))
