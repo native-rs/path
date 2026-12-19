@@ -17,7 +17,7 @@ permissions:
   contents: read
 
 env:
-  NATIVE_SETUP_REV: 9c860aead996a9f693b4b13192eabaac72d48294
+  NATIVE_SETUP_REV: e35bcb816ac96abe8dcdbe488a73974c11974236
 
 jobs:
   update-tests:
@@ -91,6 +91,14 @@ jobs:
           $setup = (Get-Item dist/Path-Rebuilt-Preview-Setup-*.exe).FullName
           $version = (Get-Content installer/preview-version.txt -Raw).Trim()
           ./tools/check-path-install.ps1 -Setup $setup -Version $version
+      - name: Save actual fresh and upgrade installer windows
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: path-installer-windows
+          path: ${{ runner.temp }}/path-setup-screenshots/*.png
+          retention-days: 7
+          if-no-files-found: warn
       - name: Check Path sidebar hover and integration settings on the candidate desktop
         if: (github.event_name == 'pull_request' && github.head_ref == 'path/0.3.71-windows-integration') || (github.event_name == 'workflow_dispatch' && inputs.check_ui)
         shell: pwsh

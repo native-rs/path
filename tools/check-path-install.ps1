@@ -1,10 +1,20 @@
 param(
     [Parameter(Mandatory)] [string] $Setup,
-    [Parameter(Mandatory)] [string] $Version
+    [Parameter(Mandatory)] [string] $Version,
+    [ValidateSet('0.3.71','0.3.72')] [string] $BaselineVersion
 )
 $ErrorActionPreference = 'Stop'
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
     throw 'This installer test is for a disposable GitHub-hosted Windows desktop.'
+}
+
+# Isolate COM types, install roots and retained user data for each real upgrade.
+if (!$BaselineVersion) {
+    foreach ($old in '0.3.71', '0.3.72') {
+        & (Join-Path $PSHOME 'pwsh.exe') -NoProfile -File $PSCommandPath -Setup $Setup -Version $Version -BaselineVersion $old
+        if ($LASTEXITCODE -ne 0) { throw "Path ${old} -> ${Version} failed ($LASTEXITCODE)." }
+    }
+    return
 }
 
 # Read the shortcut's own AppUserModelID, not the target's or Explorer's.
@@ -59,7 +69,7 @@ function Invoke-Wait([string] $File, [string[]] $Arguments) {
 }
 
 # The same actual Windows identities as the released full installer and its shortcut.
-$dir = Join-Path $env:RUNNER_TEMP 'Path Setup Check'
+$dir = Join-Path $env:RUNNER_TEMP "Path Setup Check $BaselineVersion"
 $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\native.Path.Rebuilt.Preview_is1'
 $link = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\native.\Path.lnk'
 $exe = Join-Path $dir 'current\Path.exe'
@@ -138,21 +148,57 @@ function Remove-TestPath {
     }
 }
 
+function Get-InstallSnapshot {
+    $files = [ordered]@{}
+    foreach ($file in @(Get-ChildItem -LiteralPath $dir -File -Recurse -Force | Sort-Object FullName)) {
+        $files[[IO.Path]::GetRelativePath($dir,$file.FullName)] = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash
+    }
+    $values = [ordered]@{}
+    $rk = Get-Item -LiteralPath $key
+    foreach ($entry in @($rk.GetValueNames() | Sort-Object)) { $values[$entry] = $rk.GetValue($entry) }
+    [ordered]@{ files=$files; registry=$values; shortcut=(Get-FileHash -LiteralPath $link).Hash; folder_routes=(Get-FolderRoutes); dialogs=(Get-DialogRoutes | ConvertTo-Json -Compress) } | ConvertTo-Json -Depth 8 -Compress
+}
+
+function Assert-RollbackOnLockedUninstaller {
+    $prior = Get-InstallSnapshot
+    $held = [IO.File]::Open($uninstall,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+    try {
+        $p = Start-Process -FilePath $Setup -ArgumentList '/silent' -PassThru
+        try {
+            $null = $p.Handle
+            if (!$p.WaitForExit(180000)) { $p.Kill(); throw 'Locked candidate timed out' }
+            if ($p.ExitCode -eq 0) { throw 'Upgrade succeeded despite locked Uninstall.exe' }
+            $rejectedExit = $p.ExitCode
+        } finally { $p.Dispose() }
+    } finally { $held.Dispose() }
+    if ((Get-InstallSnapshot) -cne $prior) { throw 'Rejected upgrade altered the installed tree, settings, ARP, shortcut or route choices' }
+    if ((Get-Item -LiteralPath $exe).VersionInfo.ProductVersion -cne $BaselineVersion) { throw 'Path.exe advanced despite failed upgrade' }
+    Write-Host "Locked removal tool: setup exited $rejectedExit; payload hashes, registry, shortcut, folder/dialog choices and Path $BaselineVersion unchanged. Retrying exact same installer."
+}
+
 $before = Get-FolderRoutes
 $dialogsBefore = Get-DialogRoutes | ConvertTo-Json -Compress
 if ((Test-Path -LiteralPath $dir) -or (Test-Path $key) -or (Test-Path -LiteralPath $link) -or
     ((Get-DialogRoutes | Where-Object { $_.command }).Count -gt 0)) {
     throw 'Expected an unused installation directory, no Path registration, and stock file dialogs'
 }
-$baseline = Join-Path $env:RUNNER_TEMP 'Path-0.3.71-fixture.exe'
-Invoke-WebRequest -Uri 'https://github.com/native-rs/path/releases/download/v0.3.71/Path-Rebuilt-Preview-Setup-0.3.71.exe' -OutFile $baseline
-if ((Get-FileHash -LiteralPath $baseline).Hash -ne 'e2cc293a1d19fb71b0a9265a306454028a1331c354077e10dcdc50b5fd8e3a7c') {
-    throw 'Unexpected Path 0.3.71 baseline installer'
+$known = @{
+    '0.3.71' = 'e2cc293a1d19fb71b0a9265a306454028a1331c354077e10dcdc50b5fd8e3a7c'
+    '0.3.72' = 'bdd295adab2d2acebcce05e1d7655b0455e60ba69df5150e0c7a6501e6990e5b'
+}
+$baseline = Join-Path $env:RUNNER_TEMP "Path-$BaselineVersion-fixture.exe"
+Invoke-WebRequest -Uri "https://github.com/native-rs/path/releases/download/v$BaselineVersion/Path-Rebuilt-Preview-Setup-$BaselineVersion.exe" -OutFile $baseline
+if ((Get-FileHash -LiteralPath $baseline).Hash -ne $known[$BaselineVersion]) {
+    throw "Unexpected Path $BaselineVersion baseline installer"
 }
 
 # Install the candidate before ever running an older installer or opting into any integration.
 # Check immediately: restoring routes before observing them would mask a regression.
 try {
+    if ($BaselineVersion -eq '0.3.72') {
+        & "$PSScriptRoot/check-path-setup-window.ps1" -Setup $Setup -Version $Version
+        if (Test-Path $key) { throw 'Cancel on fresh setup created an installation' }
+    }
     Invoke-Wait $Setup '/silent', "`"/DIR=$dir`""
     if ((Get-ItemProperty $key).DisplayVersion -ne $Version) { throw 'Fresh candidate did not install' }
     Assert-Link "Fresh $Version"
@@ -176,8 +222,8 @@ if ((Test-Path $key) -or (Test-Path -LiteralPath $link) -or (Test-Path -LiteralP
 
 try {
     Invoke-Wait $baseline '/silent', "`"/DIR=$dir`""
-    if ((Get-ItemProperty $key).DisplayVersion -ne '0.3.71') { throw 'Baseline did not install' }
-    Assert-Link 'Baseline 0.3.71'
+    if ((Get-ItemProperty $key).DisplayVersion -ne $BaselineVersion) { throw 'Baseline did not install' }
+    Assert-Link "Baseline $BaselineVersion"
     Add-Content -LiteralPath $settings '# CI retained settings'
 
     # Intentionally keep two different user choices across the upgrade, regardless of old setup defaults.
@@ -187,7 +233,19 @@ try {
     $dialogsConfigured = Get-DialogRoutes | ConvertTo-Json -Compress
     if ((Get-FolderRoutes) -ne $before) { throw 'Baseline did not retain the chosen Windows folder handler' }
 
-    Invoke-Wait $Setup '/silent', "`"/DIR=$dir`""
+    $settingsHash = (Get-FileHash -LiteralPath $settings -Algorithm SHA256).Hash
+    if ($BaselineVersion -eq '0.3.72') {
+        & "$PSScriptRoot/check-path-setup-window.ps1" -Setup $Setup -Version $Version -OldVersion $BaselineVersion
+        if ((Get-ItemProperty $key).DisplayVersion -ne $BaselineVersion) { throw 'Cancel did not retain the old version' }
+        Assert-RollbackOnLockedUninstaller
+    }
+    # Hub knows the setup asset, not the user's custom install directory.
+    Invoke-Wait $Setup '/silent'
+    if ((Get-ItemProperty $key).InstallLocation -ne $dir) { throw 'Upgrade moved the existing installation' }
+    $arp = @(Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' |
+        Where-Object { $_.DisplayName -eq 'Path' -or $_.PSChildName -eq 'native.Path.Rebuilt.Preview_is1' })
+    if ($arp.Count -ne 1 -or $arp[0].PSChildName -ne 'native.Path.Rebuilt.Preview_is1') { throw 'Expected a single Path install registration' }
+    if (Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA 'Programs\native Path Rebuilt Preview\current\Path.exe')) { throw 'Upgrade created a second copy in the default directory' }
     foreach ($name in 'current\Path.exe', 'current\directlook.exe', 'current\path_dialog.dll',
                      'current\dialog-x86\path_dialog.dll', 'current\installed.path', '.portable',
                      'data\settings.toml', 'Uninstall.exe') {
@@ -195,14 +253,15 @@ try {
     }
     if ((Get-ItemProperty $key).DisplayVersion -ne $Version -or
         (Get-Item -LiteralPath $exe).VersionInfo.ProductVersion -ne $Version) { throw 'Installed version mismatch' }
-    if ((Get-Content -LiteralPath $settings)[-1] -ne '# CI retained settings') {
+    if ((Get-FileHash -LiteralPath $settings -Algorithm SHA256).Hash -ne $settingsHash -or
+        (Get-Content -LiteralPath $settings)[-1] -ne '# CI retained settings') {
         throw 'The update replaced the settings'
     }
     Assert-Link "Updated $Version"
     if ((Get-FolderRoutes) -ne $before -or (Get-DialogRoutes | ConvertTo-Json -Compress) -ne $dialogsConfigured) {
         throw 'Upgrade changed the user choice for folder or file dialog routing'
     }
-    Write-Host "0.3.71 -> ${Version}: preserved shortcut, settings, stock folder routes and enabled Open/Save dialog integration."
+    Write-Host "$BaselineVersion -> ${Version}: preserved shortcut, settings, stock folder routes and enabled Open/Save dialog integration."
     python "$PSScriptRoot/check-launch-paths.py" $exe
     if ($LASTEXITCODE) { throw 'Path launch and forwarding smoke failed' }
 } finally { Remove-TestPath }
