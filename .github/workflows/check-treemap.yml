@@ -1,0 +1,22 @@
+name: Disk map layout comparison
+on:
+  pull_request:
+    paths:
+      - 'crates/rf-core/src/treemap.rs'
+      - 'tools/bench-path-treemap.*'
+      - '.github/workflows/check-treemap.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Fetch immutable public baseline
+        shell: pwsh
+        run: git fetch --no-tags --depth=1 origin af8d908177c967fd505b0857f030ad5e9472051a
+      - name: Compare exact coordinates and report paired timings
+        run: python tools/bench-path-treemap.py
