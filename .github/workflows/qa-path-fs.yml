@@ -1,0 +1,24 @@
+name: Exact Path filesystem dependency control
+on:
+  push:
+    branches: ['qa/path-canonical-fs-20261219']
+permissions: { contents: read }
+jobs:
+  canonical-fs:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify the exact committed SDK, with no consumer of the removed internal hint
+        shell: pwsh
+        run: |
+          python tools/check-native-source-pins.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $old = git grep -n may_have_custom_folder_icon -- '*.rs'
+          if ($LASTEXITCODE -ne 1) { throw "Unexpected retained consumer or grep failure: $old" }
+          $uses = git grep -n 'native_fs::volume_space' -- crates/rf-win
+          if ($LASTEXITCODE -ne 0) {throw 'Expected real full-Path filesystem calls not found'}
+          $uses
+          exit 0
+      - name: Exercise listing, copy, real Windows volume and long-path rename in canonical SDK
+        run: cargo test --locked --manifest-path vendor/native-sdk/Cargo.toml -p native-fs --lib --test files

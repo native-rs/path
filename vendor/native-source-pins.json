@@ -15,11 +15,10 @@
     "vendor/native-bridge/Cargo.lock": "8c7c1ed74e2c99d76e65aca219f7edc52d766b62",
     "vendor/native-sdk/crates/native-ui/tokens/desktop.v1.json": "02a19959e0b2f845378c32bdda088676d9332b23",
     "vendor/native-sdk/crates/native-ui/tokens/native-ui.v2.json": "90811b316646eb0a6f28973005c4b66286fa0baf",
-    "vendor/native-sdk/crates/native-fs/src/lib.rs": "276b7956ec04d2306ead1505e6d847efa3630a9a"
+    "vendor/native-sdk/crates/native-fs": "634b2c64e6a6b39a908b5bb6a52a8319e1a2174e"
   },
   "exceptions": {
     "vendor/native-bridge/Cargo.toml": "Exactly upstream except native-contracts path points to the sibling SDK. Both use the same local runtime and wire types.",
-    "vendor/native-sdk/crates/native-fs/src/lib.rs": "Retained Path extension for may_have_custom_folder_icon(): do not overwrite with SDK until upstream supports the same NTFS metadata fast path.",
     "installer": "Built separately from native-rs/sdk@e35bcb816ac96abe8dcdbe488a73974c11974236. Not downgraded to the SDK runtime revision."
   }
 }

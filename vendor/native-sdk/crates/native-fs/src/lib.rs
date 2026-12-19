@@ -32,7 +32,6 @@ pub struct Entry {
     pub hidden: bool,
     directory: bool,
     cloud_only: bool,
-    custom_folder_icon: bool,
 }
 
 impl Entry {
@@ -44,10 +43,6 @@ impl Entry {
     }
     pub fn is_cloud_placeholder(&self) -> bool {
         self.cloud_only
-    }
-
-    pub fn may_have_custom_folder_icon(&self) -> bool {
-        self.custom_folder_icon || self.directory && self.kind == Kind::Link
     }
 }
 
@@ -101,7 +96,6 @@ pub fn scan(
             modified: metadata.modified().ok(),
             directory,
             cloud_only: cloud_flag(&metadata),
-            custom_folder_icon: directory && custom_folder_icon_flag(&metadata),
         });
         total += 1;
         if batch.len() == batch_size {
@@ -125,18 +119,6 @@ fn directory_flag(metadata: &fs::Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
     metadata.file_attributes() & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY
         != 0
-}
-
-#[cfg(windows)]
-fn custom_folder_icon_flag(metadata: &fs::Metadata) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_SYSTEM};
-    metadata.file_attributes() & (FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_SYSTEM) != 0
-}
-
-#[cfg(not(windows))]
-fn custom_folder_icon_flag(_: &fs::Metadata) -> bool {
-    false
 }
 
 #[cfg(not(windows))]
