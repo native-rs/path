@@ -1,0 +1,69 @@
+name: Find result ranking (isolated QA)
+on:
+  push:
+    branches: ['qa/find-ranked-cap-20261219']
+permissions:
+  contents: read
+jobs:
+  scanner:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Compare original and candidate walk on the exact same synthetic NTFS tree
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $probeRoot = Join-Path $env:RUNNER_TEMP 'find-rank-test'
+          $data = New-Item -ItemType Directory -Path "$probeRoot/tree/zz-last" -Force
+          [IO.File]::WriteAllBytes("$data/ОтЧёТ.txt",[byte[]]@(1,2,3,4))
+          [IO.File]::WriteAllBytes("$data/unique.long",[byte[]]@(1,2,3,4,5,6,7))
+          for($i=0;$i -lt 5009;$i++){
+            [IO.File]::WriteAllBytes((Join-Path "$probeRoot/tree" ('p{0:D5}-отчёт.txt.bak' -f $i)),[byte[]]@())
+          }
+          $source = 'preview/crates/path-app/src/tools/scan.rs'
+          foreach($variant in @('base','candidate')) {
+            $folder = (New-Item -ItemType Directory -Path "$probeRoot/$variant").FullName
+            if ($variant -eq 'base') {
+              git show "d49ccd143b3ac7ad960e4a653acfdcdd7e24ab31:${source}" | Set-Content "$folder/scan.rs" -Encoding utf8NoBOM
+              if ($LASTEXITCODE) {throw 'Control source unavailable'}
+            } else {Copy-Item $source "$folder/scan.rs"}
+            Copy-Item tools/find-ranked-qa/probe.rs "$folder/probe.rs"
+            rustc --edition 2024 -O "$folder/probe.rs" -o "$folder/probe.exe"
+            if ($LASTEXITCODE) {throw "Compile failed for $variant"}
+            & "$folder/probe.exe" "$probeRoot/tree" $variant
+            if ($LASTEXITCODE) {throw "Checks failed for $variant"}
+          }
+  standalone-gui:
+    runs-on: windows-2025
+    timeout-minutes: 55
+    env:
+      CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+      CARGO_BUILD_JOBS: '2'
+      CARGO_PROFILE_FAST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build exact standalone Find and exercise the real search field and copy button
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $env:CARGO_TARGET_DIR="$env:RUNNER_TEMP/companions-target"
+          cargo build --manifest-path preview/companions-sdk1/Cargo.toml --locked --profile fast --target x86_64-pc-windows-msvc --bin Find
+          if ($LASTEXITCODE) {throw 'Build failed'}
+          $bin=(New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/find-rank-bin").FullName
+          Copy-Item "$env:CARGO_TARGET_DIR/x86_64-pc-windows-msvc/fast/Find.exe" "$bin/Find.exe"
+          @{Find=(Get-FileHash "$bin/Find.exe").Hash} | ConvertTo-Json | Set-Content "$bin/checksums.json"
+          ./tools/find-ranked-qa/Ui.ps1 -ArtifactDir $bin -EvidenceDir "$env:RUNNER_TEMP/find-rank-evidence"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Find-ranked-screens-and-evidence
+          path: |
+            ${{ runner.temp }}/find-rank-evidence/*.json
+            ${{ runner.temp }}/find-rank-evidence/*.png
+            ${{ runner.temp }}/find-rank-bin/checksums.json
