@@ -23,6 +23,16 @@ pub struct Report {
     pub matches: u64,
     pub rows: Vec<Row>,
 }
+// false (exact basename) sorts before true (substring); full paths break ties.
+// Keeping the worst retained item at the root makes the cap independent of ReadDir order.
+type RankedMatch = (bool, PathBuf, u64, bool);
+fn keep_match(hits: &mut BinaryHeap<RankedMatch>, hit: RankedMatch) {
+    if hits.len() < LIMIT {
+        hits.push(hit);
+    } else if hits.peek().is_some_and(|worst| &hit < worst) {
+        *hits.peek_mut().expect("nonempty bounded heap") = hit;
+    }
+}
 fn redirected(meta: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
@@ -44,6 +54,7 @@ pub fn walk(
     }
     let mut report = Report::default();
     let mut top = BinaryHeap::<Reverse<Row>>::new();
+    let mut hits = BinaryHeap::<RankedMatch>::new();
     let needle = query.map(|s| s.trim().to_lowercase());
     if needle.as_deref() == Some("") {
         return Err(io::ErrorKind::InvalidInput.into());
@@ -94,15 +105,12 @@ pub fn walk(
             report.skipped += 1;
             continue;
         }
-        let matched = needle.as_ref().is_some_and(|q| {
-            entry
-                .file_name()
-                .to_string_lossy()
-                .to_lowercase()
-                .contains(q)
+        let match_rank = needle.as_ref().and_then(|q| {
+            let name = entry.file_name().to_string_lossy().to_lowercase();
+            name.contains(q).then(|| name != *q)
         });
         // A name search does not need metadata for every unrelated file.
-        if needle.is_some() && !matched && kind.is_file() {
+        if needle.is_some() && match_rank.is_none() && kind.is_file() {
             report.files += 1;
             continue;
         }
@@ -115,17 +123,15 @@ pub fn walk(
             continue;
         }
         let dir = meta.is_dir();
-        if matched || (needle.is_none() && !dir && depth == 1) {
+        if match_rank.is_some() || (needle.is_none() && !dir && depth == 1) {
             report.matches += 1;
             let row = Row {
                 bytes: if dir { 0 } else { meta.len() },
                 path: entry.path(),
                 folder: dir,
             };
-            if needle.is_some() {
-                if report.rows.len() < LIMIT {
-                    report.rows.push(row)
-                }
+            if let Some(substring) = match_rank {
+                keep_match(&mut hits, (substring, row.path, row.bytes, row.folder));
             } else {
                 publish(row)
             }
@@ -159,7 +165,15 @@ pub fn walk(
             .map(|Reverse(row)| row)
             .collect();
     } else {
-        report.rows.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+        report.rows = hits
+            .into_sorted_vec()
+            .into_iter()
+            .map(|(_, path, bytes, folder)| Row {
+                bytes,
+                path,
+                folder,
+            })
+            .collect();
     }
     Ok(report)
 }
@@ -186,6 +200,27 @@ mod tests {
         assert!(
             matches!(walk(d.path(),None,&stop,|_,_|{}),Err(e) if e.kind()==io::ErrorKind::Interrupted)
         );
+    }
+    #[test]
+    fn exact_names_survive_the_cap_in_both_arrival_orders() {
+        for reverse in [false, true] {
+            let mut hits = BinaryHeap::new();
+            for i in 0..=LIMIT + 3 {
+                let k = if reverse { LIMIT + 3 - i } else { i };
+                let exact = k == LIMIT + 3;
+                let path = if exact {
+                    "z/Отчёт".to_owned()
+                } else {
+                    format!("a/{k:05}-отчёт")
+                };
+                keep_match(&mut hits, (!exact, PathBuf::from(path), k as u64, false));
+                assert!(hits.len() <= LIMIT);
+            }
+            let v = hits.into_sorted_vec();
+            assert_eq!(v[0].1, Path::new("z/Отчёт"));
+            assert_eq!(v[1].1, Path::new("a/00000-отчёт"));
+            assert_eq!(v.last().unwrap().1, Path::new("a/04998-отчёт"));
+        }
     }
     #[test]
     fn bounded_report_keeps_largest() {
