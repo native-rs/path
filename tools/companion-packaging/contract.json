@@ -13,7 +13,7 @@
       "recipe": {
         "id": "native.peek",
         "name": "Peek",
-        "version": "0.1.1",
+        "version": "0.1.2",
         "summary": "Предпросмотр файлов",
         "exe": "peek.exe",
         "dir": "native/apps/peek",
@@ -34,7 +34,7 @@
       "recipe": {
         "id": "native.find",
         "name": "Find",
-        "version": "0.1.1",
+        "version": "0.1.2",
         "summary": "Поиск файлов",
         "exe": "find.exe",
         "dir": "native/apps/find",
@@ -55,7 +55,7 @@
       "recipe": {
         "id": "native.disk",
         "name": "Disk",
-        "version": "0.1.1",
+        "version": "0.1.2",
         "summary": "Анализ дисков",
         "exe": "disk.exe",
         "dir": "native/apps/disk",

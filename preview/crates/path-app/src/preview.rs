@@ -1,3 +1,5 @@
+#[path = "preview_text.rs"]
+mod preview_text;
 use gpui::RenderImage;
 use std::{fs::File, io::Read, path::Path, sync::Arc};
 
@@ -21,14 +23,10 @@ pub fn load(path: &Path) -> Option<Preview> {
         let mut bytes = Vec::new();
         File::open(path)
             .ok()?
-            .take(8192)
+            .take(preview_text::READ_LIMIT as u64)
             .read_to_end(&mut bytes)
             .ok()?;
-        if bytes.contains(&0) {
-            return None;
-        }
-        let text = String::from_utf8_lossy(&bytes);
-        return Some(Preview::Text(text.chars().take(2400).collect()));
+        return preview_text::decode(&bytes).map(Preview::Text);
     }
     if !is_image(&extension) || std::fs::metadata(path).ok()?.len() > 32 * 1024 * 1024 {
         return None;
