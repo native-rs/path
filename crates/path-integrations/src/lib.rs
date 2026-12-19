@@ -35,18 +35,70 @@ impl Companion {
         }
     }
 
-    pub fn open(self, path: &Path) -> std::io::Result<()> {
-        use native_contracts::{Action, AppId, manifest::Intent, runtime::{Catalog, request}};
-        let (id, intent) = match self {
+    fn route(self) -> (&'static str, native_contracts::manifest::Intent) {
+        use native_contracts::manifest::Intent;
+        match self {
             Self::Peek => ("native.peek", Intent::Preview),
             Self::Find => ("native.find", Intent::Search),
             Self::Disk => ("native.disk", Intent::Analyze),
-        };
+        }
+    }
+
+    pub fn open(self, path: &Path) -> std::io::Result<()> {
+        self.dispatch(&native_contracts::runtime::Catalog::current()?, path)
+    }
+
+    fn dispatch(self, catalog: &native_contracts::runtime::Catalog, path: &Path) -> std::io::Result<()> {
+        use native_contracts::{Action, AppId, runtime::request};
+        let (id, intent) = self.route();
         let path = path.to_str().ok_or(std::io::ErrorKind::InvalidInput)?.to_owned();
         let app = AppId::parse(id).expect("built-in component ID");
         let req = request("native.path", Action::OpenWith { app, intent, path })?;
-        Catalog::current()?.dispatch(&req)?;
+        catalog.dispatch(&req)?;
         Ok(())
+    }
+
+    /// Only switch to Path's own view before handing anything to an external process.
+    pub fn open_or_local(self, path: &Path) -> std::io::Result<Handoff> {
+        let catalog = native_contracts::runtime::Catalog::current()?;
+        let (id, intent) = self.route();
+        if !catalog.enabled("native.path") { return Ok(Handoff::Local); }
+        choose_handoff(catalog.resolve(id, Some(intent.name())), || self.dispatch(&catalog, path))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Handoff { External, Local }
+
+fn choose_handoff<T>(resolved: std::io::Result<T>, send: impl FnOnce() -> std::io::Result<()>) -> std::io::Result<Handoff> {
+    use std::io::ErrorKind::{NotFound, PermissionDenied};
+    match resolved {
+        Err(e) if matches!(e.kind(), NotFound | PermissionDenied) => Ok(Handoff::Local),
+        Err(e) => Err(e),
+        Ok(_) => { send()?; Ok(Handoff::External) }
+    }
+}
+
+#[cfg(test)]
+mod companion_handoff_tests {
+    use super::{choose_handoff, Handoff};
+    use std::io::{ErrorKind as E, Result};
+    #[test]
+    fn local_only_for_known_unavailable_before_delivery() {
+        for error in [E::NotFound, E::PermissionDenied] {
+            assert_eq!(choose_handoff::<()>(Err(error.into()), || panic!("must not start a child")).unwrap(), Handoff::Local);
+        }
+        assert_eq!(choose_handoff::<()>(Err(E::Unsupported.into()), || panic!("must not send")).unwrap_err().kind(), E::Unsupported);
+    }
+    #[test]
+    fn preserve_every_post_dispatch_error_without_fallback_or_retry() {
+        assert_eq!(choose_handoff(Ok(()), || Ok(())).unwrap(), Handoff::External);
+        for error in [E::TimedOut, E::NotFound, E::PermissionDenied, E::InvalidData, E::BrokenPipe] {
+            let mut calls=0;
+            let result=choose_handoff(Ok(()), || -> Result<()> { calls+=1; Err(error.into()) });
+            assert_eq!(result.unwrap_err().kind(), error);
+            assert_eq!(calls, 1);
+        }
     }
 }
 

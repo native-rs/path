@@ -91,6 +91,19 @@ jobs:
           $setup = (Get-Item dist/Path-Rebuilt-Preview-Setup-*.exe).FullName
           $version = (Get-Content installer/preview-version.txt -Raw).Trim()
           ./tools/check-path-install.ps1 -Setup $setup -Version $version
+      - name: Check normal keyboard routes with and without the released companion installers
+        if: github.event_name == 'pull_request' && github.head_ref == 'path/standalone-local-companions'
+        shell: pwsh
+        run: |
+          $binary = (Resolve-Path target/x86_64-pc-windows-msvc/fast/Path.exe).Path
+          ./tools/check-path-companion-ui.ps1 -Binary $binary
+      - uses: actions/upload-artifact@v4
+        if: always() && github.event_name == 'pull_request' && github.head_ref == 'path/standalone-local-companions'
+        with:
+          name: path-standalone-ui
+          path: ${{ runner.temp }}/path-local-handoff-ui/*.png
+          retention-days: 7
+          if-no-files-found: ignore
       - name: Save actual fresh and upgrade installer windows
         if: always()
         uses: actions/upload-artifact@v4

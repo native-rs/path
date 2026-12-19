@@ -2603,11 +2603,15 @@ impl Workspace {
         cx.notify();
     }
 
-    fn close_quick_look(&mut self, cx: &mut Context<Self>) {
+    fn close_inline_preview(&mut self, cx: &mut Context<Self>) {
         if let Some(ql) = self.quick_look.take() {
-            // release the hosted preview window before the pane takes it back
             ql.update(cx, |pv, _| pv.set_occluded(true));
+            cx.notify();
         }
+    }
+
+    fn close_quick_look(&mut self, cx: &mut Context<Self>) {
+        self.close_inline_preview(cx);
         crate::folder_view::QUICK_LOOK_OPEN.store(false, std::sync::atomic::Ordering::Relaxed);
         cx.notify();
     }
@@ -2631,26 +2635,54 @@ impl Workspace {
         cx.notify();
     }
 
-    fn open_companion(&self, tool: path_integrations::Companion, window: &mut Window, cx: &mut Context<Self>) {
+    fn companion_target(&self, tool: path_integrations::Companion, cx: &App) -> Option<PathBuf> {
         use path_integrations::Companion;
         let tab = self.active_tab().read(cx);
-        let target = match tool {
+        match tool {
             Companion::Peek => tab.preview_target().filter(|(_, entry)| !entry.is_dir()).map(|(path, _)| path),
             Companion::Find | Companion::Disk => tab.location().path().map(Path::to_owned),
-        };
-        let Some(path) = target else {
+        }
+    }
+
+    fn open_companion(&self, tool: path_integrations::Companion, window: &mut Window, cx: &mut Context<Self>) {
+        use path_integrations::{Companion, Handoff};
+        let Some(path) = self.companion_target(tool, cx) else {
             let hint = if tool == Companion::Peek { crate::t!("Önizlemek için bir dosya seçin.") } else { crate::t!("Önce bir dosya sistemi klasörü açın.") };
             crate::prompt::notice(tool.name(), hint.to_string(), window, cx);
             return;
         };
-        let work = cx.background_spawn(async move { tool.open(&path) });
-        cx.spawn_in(window, async move |_, cx| {
-            if let Err(error) = work.await {
-                log::warn!("{} handoff: {error}", tool.name());
-                let _ = cx.update(|window, cx| {
-                    crate::prompt::notice(tool.name(), crate::t!("Yolu, uygulamanın kurulumunu ve Hub bağlantısını kontrol edin.").to_string(), window, cx);
-                });
-            }
+        let tab = self.active_tab().entity_id();
+        let work = cx.background_spawn(async move {
+            let result = tool.open_or_local(&path);
+            (path, result)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let (requested, result) = work.await;
+            if matches!(&result, Ok(Handoff::External)) { return; }
+            let _ = this.update_in(cx, |ws, window, cx| {
+                // Don't open a search, preview or error for a tab or file the user has left.
+                if ws.active_tab().entity_id() != tab || ws.companion_target(tool, cx).as_ref() != Some(&requested) { return; }
+                match result {
+                    Ok(Handoff::Local) => match tool {
+                        Companion::Peek => {
+                            // Existing in-window renderer, no global preference or external previewer.
+                            if ws.quick_look.is_none() {
+                                let images = ws.images.clone();
+                                ws.quick_look = Some(cx.new(|cx| Preview::new(images, cx)));
+                            }
+                            ws.focus_active(window, cx);
+                            cx.notify();
+                        }
+                        Companion::Find => ws.enter_search(window, cx),
+                        Companion::Disk => ws.open_tab(Location::DiskUsage(requested), window, cx),
+                    },
+                    Err(error) => {
+                        log::warn!("{} handoff: {error}", tool.name());
+                        crate::prompt::notice(tool.name(), crate::t!("Yolu, uygulamanın kurulumunu ve Hub bağlantısını kontrol edin.").to_string(), window, cx);
+                    }
+                    Ok(Handoff::External) => {}
+                }
+            });
         }).detach();
     }
 
@@ -8370,8 +8402,9 @@ impl Render for Workspace {
         }
         // Quick Look follows the focused item (arrow keys keep working underneath)
         let ql_target = self.quick_look.as_ref().and_then(|_| self.active_tab().read(cx).preview_target());
+        let inline_preview_path = ql_target.as_ref().map(|(p, _)| p.display().to_string());
         if self.quick_look.is_some() && ql_target.is_none() {
-            self.close_quick_look(cx);
+            self.close_inline_preview(cx);
         }
         let quick_look_layer = self.quick_look.clone().map(|ql| {
             ql.update(cx, |pv, cx| {
@@ -8399,13 +8432,16 @@ impl Render for Workspace {
             };
             div()
                 .id("quick-look")
+                .role(Role::Group)
+                .aria_label(t!("Dosya önizlemesi"))
+                .when_some(inline_preview_path, |d, path| d.aria_description(path))
                 .absolute()
                 .inset_0()
                 .flex()
                 .items_center()
                 .justify_center()
                 .bg(hsla(0., 0., 0., 0.45))
-                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.close_quick_look(cx)))
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.close_inline_preview(cx)))
                 .child(card)
         });
         let preview = if pane_shown && !preview_bottom {
@@ -8449,6 +8485,12 @@ impl Render for Workspace {
 
         v_flex()
             .id("workspace")
+            .when(self.quick_look.is_some(), |d| d.capture_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+                if ev.keystroke.key == "escape" {
+                    this.close_inline_preview(cx);
+                    cx.stop_propagation();
+                }
+            })))
             // Release at the workspace level so navigation, redraws and focus changes
             // between the filter and list do not lose the press state.
             .capture_key_up(cx.listener(|this, ev: &KeyUpEvent, _, _| this.parent_backspace.release(&ev.keystroke)))
