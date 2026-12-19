@@ -1,0 +1,132 @@
+param([Parameter(Mandatory)][string]$Binary)
+$ErrorActionPreference='Stop'
+if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or !$IsWindows) { throw 'Disposable Windows runner only' }
+Add-Type -AssemblyName System.Windows.Forms,System.Drawing,UIAutomationClient,UIAutomationTypes
+. "$PSScriptRoot/ui.ps1"
+$case=Join-Path $env:RUNNER_TEMP 'native-path-local-qa'
+$sampleDir=Join-Path $case 'handoff fixture'
+$file=Join-Path $sampleDir 'standalone preview.txt'
+$shots=Join-Path $env:RUNNER_TEMP 'path-local-handoff-ui'
+New-Item $sampleDir,$shots -ItemType Directory -Force | Out-Null
+[IO.File]::WriteAllText($file,'Path preview, without an external program')
+$apps=Join-Path $env:LOCALAPPDATA 'Programs\native\apps'
+$flags=Join-Path $env:LOCALAPPDATA 'native\components'
+$products=@('Peek','Find','Disk')
+$digests=@{Peek='d35b6a3d3c2e26ce9936fdea87e94523013382f8639ede0bf2bcf4f78682156a';Find='833b4f47820666200fd21941345a73dc6b52eb10df1a4c87786018669967ba6a';Disk='de3fa63f43f05ada82c4a110adc230e71adfffcb9c232efdd0c42732ce64bf38'}
+$queries=@{Peek='Preview file in Peek';Find='Search this folder in Find';Disk='Analyze this folder in Disk'}
+$groups=@{Peek='File preview';Find='Search';Disk='Disk usage — handoff fixture'}
+$owned=@{}
+$classes=@{}
+Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class CompanionWindow {
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr handle);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr handle, StringBuilder b, int len);
+  public static string ClassOf(IntPtr handle) { var s = new StringBuilder(256); return GetClassName(handle,s,s.Capacity) != 0 ? s.ToString() : ""; }
+}
+'@
+function PathOf($tool){Join-Path $apps ($tool.ToLowerInvariant()+'\'+$tool+'.exe')}
+function FlagOf($tool){Join-Path $flags ('native.'+$tool.ToLowerInvariant()+'.off')}
+function Running($tool) {
+    $expected=[IO.Path]::GetFullPath((PathOf $tool))
+    @(Get-Process -Name $tool -ErrorAction SilentlyContinue | Where-Object { $_.Path -and [IO.Path]::GetFullPath($_.Path) -eq $expected })
+}
+function EndExternal($tool) {
+    foreach($p in @(Running $tool)) {
+        [void]$p.CloseMainWindow()
+        if (!$p.WaitForExit(3000)) { $p.Kill(); $p.WaitForExit() }
+    }
+}
+function Wizard($program) {
+    $p=Start-Process $program -ArgumentList '/silent' -PassThru
+    try { if (!$p.WaitForExit(60000) -or $p.ExitCode -ne 0) { throw "Setup failed: $program" } }
+    finally { $p.Dispose() }
+}
+function CaptureWindow($p,$name) {
+    # Crop the actual observed window; preserve the application under keyboard test.
+    $remember=$script:RF
+    try { $script:RF=$p; Shot-Screen (Join-Path $shots ($name+'.png')) }
+    finally { $script:RF=$remember }
+}
+function DirectBaseline($tool) {
+    $target = if ($tool -eq 'Peek') { $file } else { $sampleDir }
+    $p=Start-Process (PathOf $tool) -ArgumentList ('"'+$target+'"') -PassThru
+    try {
+        $clock=[Diagnostics.Stopwatch]::StartNew()
+        do { $p.Refresh(); if($p.HasExited) { throw "$tool direct exit before visible UI" }
+             if ($p.MainWindowHandle -ne 0 -and $p.Responding -and [CompanionWindow]::IsWindowVisible($p.MainWindowHandle)) {break}
+             Start-Sleep -Milliseconds 180 } while($clock.Elapsed.TotalSeconds -lt 20)
+        $h=$p.MainWindowHandle
+        if($p.SessionId -ne (Get-Process -Id $PID).SessionId -or !$h -or !$p.Responding -or ![CompanionWindow]::IsWindowVisible($h)){ throw "$tool direct: missing visible same-session window" }
+        $classes[$tool]=[CompanionWindow]::ClassOf($h)
+        if(!$classes[$tool]) {throw 'No reference window class'}
+        CaptureWindow $p ("direct-"+$tool)
+        Write-Host "$tool direct: PID=$($p.Id) session=$($p.SessionId) class=$($classes[$tool]) title=$($p.MainWindowTitle) foreground=$([CompanionWindow]::GetForegroundWindow() -eq $h)"
+    } finally { EndExternal $tool; $p.Dispose() }
+}
+function UiGroup($name) {
+    $a=[System.Windows.Automation.AutomationElement]
+    $root=$a::FromHandle($script:RF.MainWindowHandle)
+    foreach($group in $root.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.PropertyCondition]::new($a::NameProperty,$name))) {
+        if ($group.Current.ControlType -eq [System.Windows.Automation.ControlType]::Group -and !$group.Current.IsOffscreen) { return $group }
+    }
+    return $null
+}
+function Act($tool,$mode) {
+    $profile=Join-Path $case "$mode-$tool"
+    New-Item $profile -ItemType Directory -Force | Out-Null
+    'language = "en"','theme = "light"','auto_update = false','catch_explorer_windows = false','run_in_background = false','dock_enabled = false','directlook_enabled = false','name_index = false','quick_setup_closed = true' | Set-Content (Join-Path $profile 'settings.toml') -Encoding utf8NoBOM
+    $script:RF=Start-Process $Binary -ArgumentList ('"--select='+ $file +'"') -Environment @{PATH_CONFIG_DIR=$profile;RUSTYFILES_CONFIG_DIR=$profile;RUSTYFILES_MULTI_INSTANCE='1';RUSTYFILES_NO_INDEX='1'} -PassThru
+    try {
+        $clock=[Diagnostics.Stopwatch]::StartNew()
+        do { $script:RF.Refresh(); if($script:RF.HasExited){throw 'Path exited'}; if($script:RF.MainWindowHandle -ne 0){break}; Start-Sleep -Milliseconds 150 } while($clock.Elapsed.TotalSeconds -lt 25)
+        if (!$script:RF.MainWindowHandle) { throw 'Missing Path HWND' }
+        Start-Sleep -Milliseconds 600
+        Focus-RF
+        if ([CompanionWindow]::GetForegroundWindow() -ne $script:RF.MainWindowHandle) { throw 'Path is not the foreground window; not sending keys' }
+        Send-Keys '^+p' 300
+        Send-Keys $queries[$tool] 220
+        Send-Keys '{ENTER}' 100
+        $clock.Restart()
+        $ok=$false
+        do {
+            if($mode -eq 'enabled') {
+                $seen=@(Running $tool | Where-Object {$_.SessionId -eq $script:RF.SessionId -and $_.MainWindowHandle -ne 0 -and $_.Responding -and [CompanionWindow]::IsWindowVisible($_.MainWindowHandle) -and [CompanionWindow]::ClassOf($_.MainWindowHandle) -eq $classes[$tool]})
+                $ok=$seen.Count -eq 1
+            } else { $ok=$null -ne (UiGroup $groups[$tool]) }
+            if ($ok) { break }; Start-Sleep -Milliseconds 200
+        } while($clock.Elapsed.TotalSeconds -lt 20)
+        if ($mode -eq 'enabled' -and $ok) { CaptureWindow $seen[0] ("routed-"+$tool) } else { Shot-Screen (Join-Path $shots "$mode-$tool.png") }
+        if (!$ok) { throw "$tool/${mode}: no expected window or visible built-in view from keyboard command" }
+        if ($mode -eq 'enabled') {
+            Write-Host "$tool enabled: real provider PID=$($seen[0].Id) HWND=$($seen[0].MainWindowHandle), Path PID=$($script:RF.Id), class=$($classes[$tool]), session=$($seen[0].SessionId), title=$($seen[0].MainWindowTitle), foreground=$([CompanionWindow]::GetForegroundWindow() -eq $seen[0].MainWindowHandle)"
+        } else {
+            if (@(Running $tool).Count) {throw "Started a provider in local mode: $tool/$mode"}
+            if ($tool -eq 'Peek') {
+                Send-Keys '{ESC}' 300
+                if ($script:RF.HasExited -or (UiGroup $groups[$tool])) { throw 'Escape did not dismiss only the local preview' }
+            }
+            Write-Host "$tool/$mode displayed '$($groups[$tool])' inside Path, zero external processes"
+        }
+    } finally { EndExternal $tool; Stop-RF }
+}
+foreach($t in $products) {
+    if ((Test-Path (PathOf $t)) -or (Test-Path (FlagOf $t))) {throw "Expected clean desktop: $t"}
+}
+try {
+    # Public .73 has no built-in fallback: this control verifies the actual full UI route, not the draft.
+    foreach($t in $products){
+        $asset="$t-Preview-Setup-0.1.1-x64.exe";$setup=Join-Path $case $asset
+        Invoke-WebRequest -TimeoutSec 60 "https://github.com/native-rs/path/releases/download/light-v0.3.6/$asset" -OutFile $setup
+        if((Get-FileHash $setup).Hash -ne $digests[$t]){throw 'Released provider digest mismatch'}
+        Wizard $setup
+        $owned[$t]=Join-Path ([IO.Path]::GetDirectoryName((PathOf $t))) 'Uninstall.exe'
+        if(!(Test-Path (PathOf $t)) -or !(Test-Path $owned[$t])){throw "Provider installation incomplete: $t"}
+        DirectBaseline $t
+        Act $t 'enabled'
+        EndExternal $t
+    }
+} finally { foreach($t in $owned.Keys){ EndExternal $t; Wizard $owned[$t] } }

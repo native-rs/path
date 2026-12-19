@@ -1,0 +1,32 @@
+name: Public Path keyboard provider smoke
+on:
+  push:
+    branches: ['qa/path-public-073-provider-keys-20261219']
+permissions:
+  contents: read
+jobs:
+  full-ui:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the public Path 0.3.73 and open its commands with the keyboard
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $setup = Join-Path $env:RUNNER_TEMP 'released-path-0.3.73.exe'
+          $folder = Join-Path $env:RUNNER_TEMP 'Path 0.3.73 released'
+          Invoke-WebRequest -TimeoutSec 60 'https://github.com/native-rs/path/releases/download/v0.3.73/Path-Rebuilt-Preview-Setup-0.3.73.exe' -OutFile $setup
+          if((Get-FileHash $setup).Hash -ne '7d43118df2eee814a4b2ec330c0e2e70a16efa4e64d85fd4f74e8629e08702cd'){throw 'Setup digest mismatch'}
+          $p=Start-Process $setup -ArgumentList '/silent',("`"/DIR=$folder`"") -PassThru
+          if(!$p.WaitForExit(60000) -or $p.ExitCode -ne 0){throw 'Path setup failed'}
+          $actual=Join-Path $folder 'current\Path.exe'
+          if((Get-Item $actual).VersionInfo.ProductVersion -ne '0.3.73'){throw 'Wrong installed executable'}
+          ./tools/check-path-public-provider-keys.ps1 -Binary $actual
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: public-path-073-routed-ui
+          path: ${{ runner.temp }}/path-local-handoff-ui/*.png
+          retention-days: 7
+          if-no-files-found: ignore
