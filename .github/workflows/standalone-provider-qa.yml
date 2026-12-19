@@ -1,0 +1,37 @@
+name: Standalone Path handoff to released components
+on:
+  push:
+    branches: ['qa/path-standalone-provider-runtime-20261219']
+permissions:
+  contents: read
+jobs:
+  handoff:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        component: [Peek, Find, Disk]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compile actual Path integrations in isolation (no GPUI rebuild)
+        shell: pwsh
+        run: |
+          $qa=Join-Path $env:RUNNER_TEMP standalone-path-qa
+          New-Item -ItemType Directory -Path "$qa/crates", "$qa/vendor" | Out-Null
+          Copy-Item crates/path-integrations "$qa/crates/" -Recurse
+          Copy-Item vendor/native-sdk "$qa/vendor/" -Recurse
+          Copy-Item Cargo.lock "$qa/"
+          @'
+          [workspace]
+          resolver = "3"
+          members = ["crates/path-integrations"]
+          exclude = ["vendor/native-sdk"]
+          '@ | Set-Content "$qa/Cargo.toml"
+          $env:CARGO_TARGET_DIR=Join-Path $pwd 'target'
+          cargo build --manifest-path "$qa/Cargo.toml" -p path-integrations --example standalone-provider-smoke
+      - name: Real released installer, opt-out, real request, window and uninstall
+        shell: pwsh
+        run: ./tools/check-standalone-provider.ps1 -Tool ${{ matrix.component }}
