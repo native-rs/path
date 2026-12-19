@@ -2,6 +2,7 @@
 use std::{
     cmp::Reverse,
     collections::BinaryHeap,
+    ffi::OsString,
     fs, io,
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
@@ -25,12 +26,31 @@ pub struct Report {
 }
 // false (exact basename) sorts before true (substring); full paths break ties.
 // Keeping the worst retained item at the root makes the cap independent of ReadDir order.
-type RankedMatch = (bool, PathBuf, u64, bool);
-fn keep_match(hits: &mut BinaryHeap<RankedMatch>, hit: RankedMatch) {
-    if hits.len() < LIMIT {
-        hits.push(hit);
-    } else if hits.peek().is_some_and(|worst| &hit < worst) {
-        *hits.peek_mut().expect("nonempty bounded heap") = hit;
+type RankedMatch = (bool, OsString, u64, bool);
+#[derive(Default)]
+struct MatchSet {
+    buffer: Vec<RankedMatch>,
+    // Most queries never overflow. Heapify only at the first overflow.
+    capped: Option<BinaryHeap<RankedMatch>>,
+}
+impl MatchSet {
+    fn push(&mut self, hit: RankedMatch) {
+        if self.capped.is_none() && self.buffer.len() < LIMIT {
+            self.buffer.push(hit);
+            return;
+        }
+        let heap = self
+            .capped
+            .get_or_insert_with(|| BinaryHeap::from(std::mem::take(&mut self.buffer)));
+        if heap.peek().is_some_and(|worst| &hit < worst) {
+            *heap.peek_mut().expect("nonempty bounded heap") = hit;
+        }
+    }
+
+    fn sorted(self) -> Vec<RankedMatch> {
+        let mut rows = self.capped.map(BinaryHeap::into_vec).unwrap_or(self.buffer);
+        rows.sort_unstable();
+        rows
     }
 }
 fn redirected(meta: &fs::Metadata) -> bool {
@@ -54,7 +74,7 @@ pub fn walk(
     }
     let mut report = Report::default();
     let mut top = BinaryHeap::<Reverse<Row>>::new();
-    let mut hits = BinaryHeap::<RankedMatch>::new();
+    let mut hits = MatchSet::default();
     let needle = query.map(|s| s.trim().to_lowercase());
     if needle.as_deref() == Some("") {
         return Err(io::ErrorKind::InvalidInput.into());
@@ -131,7 +151,7 @@ pub fn walk(
                 folder: dir,
             };
             if let Some(substring) = match_rank {
-                keep_match(&mut hits, (substring, row.path, row.bytes, row.folder));
+                hits.push((substring, row.path.into_os_string(), row.bytes, row.folder));
             } else {
                 publish(row)
             }
@@ -166,11 +186,11 @@ pub fn walk(
             .collect();
     } else {
         report.rows = hits
-            .into_sorted_vec()
+            .sorted()
             .into_iter()
             .map(|(_, path, bytes, folder)| Row {
                 bytes,
-                path,
+                path: path.into(),
                 folder,
             })
             .collect();
@@ -204,7 +224,7 @@ mod tests {
     #[test]
     fn exact_names_survive_the_cap_in_both_arrival_orders() {
         for reverse in [false, true] {
-            let mut hits = BinaryHeap::new();
+            let mut hits = MatchSet::default();
             for i in 0..=LIMIT + 3 {
                 let k = if reverse { LIMIT + 3 - i } else { i };
                 let exact = k == LIMIT + 3;
@@ -213,13 +233,15 @@ mod tests {
                 } else {
                     format!("a/{k:05}-отчёт")
                 };
-                keep_match(&mut hits, (!exact, PathBuf::from(path), k as u64, false));
-                assert!(hits.len() <= LIMIT);
+                hits.push((!exact, OsString::from(path), k as u64, false));
+                assert!(
+                    hits.buffer.len() + hits.capped.as_ref().map_or(0, BinaryHeap::len) <= LIMIT
+                );
             }
-            let v = hits.into_sorted_vec();
-            assert_eq!(v[0].1, Path::new("z/Отчёт"));
-            assert_eq!(v[1].1, Path::new("a/00000-отчёт"));
-            assert_eq!(v.last().unwrap().1, Path::new("a/04998-отчёт"));
+            let v = hits.sorted();
+            assert_eq!(v[0].1, std::ffi::OsStr::new("z/Отчёт"));
+            assert_eq!(v[1].1, std::ffi::OsStr::new("a/00000-отчёт"));
+            assert_eq!(v.last().unwrap().1, std::ffi::OsStr::new("a/04998-отчёт"));
         }
     }
     #[test]
