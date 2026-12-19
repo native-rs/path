@@ -39,6 +39,21 @@ pub fn walk(
     stop: &AtomicBool,
     mut progress: impl FnMut(u64, u64),
 ) -> io::Result<Report> {
+    walk_stream(root, query, stop, |seen, bytes, child| {
+        if child.is_none() {
+            progress(seen, bytes);
+        }
+    })
+}
+
+/// A child event carries a direct child's final accessible size, never a partial subtree.
+/// No follow-up stats, directory reads, global index, or raw-volume access.
+pub fn walk_stream(
+    root: &Path,
+    query: Option<&str>,
+    stop: &AtomicBool,
+    mut progress: impl FnMut(u64, u64, Option<&Row>),
+) -> io::Result<Report> {
     if redirected(&root.symlink_metadata()?) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
@@ -69,18 +84,20 @@ pub fn walk(
             if let Some(path) = path {
                 if needle.is_none() {
                     report.matches += 1;
-                    publish(Row {
+                    let row = Row {
                         path,
                         bytes: subtotal,
                         folder: true,
-                    });
+                    };
+                    progress(seen, report.total, Some(&row));
+                    publish(row);
                 }
             }
             continue;
         };
         seen += 1;
         if seen % 1024 == 0 {
-            progress(seen, report.total)
+            progress(seen, report.total, None)
         }
         let Ok(entry) = next else {
             report.skipped += 1;
@@ -127,6 +144,7 @@ pub fn walk(
                     report.rows.push(row)
                 }
             } else {
+                progress(seen, report.total.saturating_add(meta.len()), Some(&row));
                 publish(row)
             }
         }
@@ -205,5 +223,44 @@ mod tests {
                 assert_eq!(r.matches, LIMIT as u64 + 3);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod early_child_tests {
+    use super::*;
+    #[test]
+    fn early_child_uses_final_sizes_and_respects_cancellation() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        for (p, bytes) in [("a/one/i", 7), ("b/two", 11), ("loose", 13)] {
+            let path = root.join(p);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, vec![0u8; bytes]).unwrap();
+        }
+        let cancel = AtomicBool::new(false);
+        let mut announced = Vec::new();
+        let report = walk_stream(root, None, &cancel, |_, _, child| {
+            if let Some(row) = child {
+                announced.push(row.clone());
+            }
+        })
+        .unwrap();
+        let first = announced[0].clone();
+        announced.sort();
+        let mut final_rows = report.rows.clone();
+        final_rows.sort();
+        assert_eq!(announced, final_rows);
+        assert_eq!((report.total, report.files, report.skipped), (31, 3, 0));
+        let mut delivered = 0;
+        let result = walk_stream(root, None, &cancel, |_, _, child| {
+            if let Some(row) = child {
+                assert_eq!(*row, first);
+                delivered += 1;
+                cancel.store(true, Ordering::Relaxed);
+            }
+        });
+        assert!(matches!(result,Err(error) if error.kind()==io::ErrorKind::Interrupted));
+        assert_eq!(delivered, 1);
     }
 }
