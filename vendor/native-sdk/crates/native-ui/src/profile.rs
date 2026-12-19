@@ -240,6 +240,31 @@ impl Profile {
         Ok(profile)
     }
 
+    /// Read preferences for display without rewriting the source. Keep all known
+    /// settings even if a newer application wrote an unsupported value. Use
+    /// [Self::parse] for strict validation before saving user input.
+    pub fn from_stored(text: &str) -> Self {
+        let mut profile = Self::DEFAULT;
+        if let Ok(mode) = text.trim().parse::<ThemeMode>() {
+            profile.mode = mode;
+            return profile;
+        }
+        for line in text.lines() {
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
+            let value = value.trim();
+            match key.trim() {
+                "theme" => profile.mode = value.parse().unwrap_or_default(),
+                "accent" => profile.accent = value.parse().unwrap_or_default(),
+                "density" => profile.density = value.parse().unwrap_or_default(),
+                "material" => profile.material = value.parse().unwrap_or_default(),
+                _ => {}
+            }
+        }
+        profile
+    }
+
     /// The stored form, one `key=value` per line. Stable across SDK releases.
     pub fn stored(self) -> String {
         format!(
