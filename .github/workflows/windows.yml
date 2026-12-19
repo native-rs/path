@@ -26,6 +26,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Verify shared source revisions and the SDK's controls/profile
+        if: github.event_name == 'pull_request' && github.head_ref == 'sdk/path-runtime-pins'
+        shell: bash
+        run: |
+          python3 tools/check-native-source-pins.py
+          cargo test --locked --manifest-path vendor/native-sdk/Cargo.toml -p native-ui --no-default-features --lib --test profile
       - name: Test release selection, download integrity and mixed Path feeds
         shell: bash
         run: |
@@ -56,6 +62,10 @@ jobs:
       - uses: actions/checkout@v4
       - name: Set up Windows targets
         run: rustup target add x86_64-pc-windows-msvc i686-pc-windows-msvc
+      - name: Verify shared Bridge runtime, provider discovery and local host on Windows
+        if: github.event_name == 'pull_request' && github.head_ref == 'sdk/path-runtime-pins'
+        shell: pwsh
+        run: cargo test --locked --manifest-path vendor/native-bridge/Cargo.toml --lib --test bridge --test host --test providers -- --test-threads=1
       - name: Test Path contracts and file operations
         run: cargo test --locked -p path-integrations -p rf-core --lib
       - name: Build Path and DirectLook
@@ -92,7 +102,7 @@ jobs:
           $version = (Get-Content installer/preview-version.txt -Raw).Trim()
           ./tools/check-path-install.ps1 -Setup $setup -Version $version
       - name: Check normal keyboard routes with and without the released companion installers
-        if: ((github.event_name == 'pull_request' && (github.head_ref == 'path/standalone-local-companions' || github.head_ref == 'release/path-0.3.74')) || (github.event_name == 'workflow_dispatch' && inputs.check_ui) || github.ref == 'refs/heads/main')
+        if: ((github.event_name == 'pull_request' && (github.head_ref == 'path/standalone-local-companions' || github.head_ref == 'release/path-0.3.74' || github.head_ref == 'sdk/path-runtime-pins')) || (github.event_name == 'workflow_dispatch' && inputs.check_ui) || github.ref == 'refs/heads/main')
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -110,7 +120,7 @@ jobs:
             if (!$p.WaitForExit(60000) -or $p.ExitCode -ne 0) { throw 'Path uninstall did not complete' }
           }
       - uses: actions/upload-artifact@v4
-        if: always() && ((github.event_name == 'pull_request' && (github.head_ref == 'path/standalone-local-companions' || github.head_ref == 'release/path-0.3.74')) || (github.event_name == 'workflow_dispatch' && inputs.check_ui) || github.ref == 'refs/heads/main')
+        if: always() && ((github.event_name == 'pull_request' && (github.head_ref == 'path/standalone-local-companions' || github.head_ref == 'release/path-0.3.74' || github.head_ref == 'sdk/path-runtime-pins')) || (github.event_name == 'workflow_dispatch' && inputs.check_ui) || github.ref == 'refs/heads/main')
         with:
           name: path-standalone-ui
           path: ${{ runner.temp }}/path-local-handoff-ui/*.png
@@ -125,13 +135,13 @@ jobs:
           retention-days: 7
           if-no-files-found: warn
       - name: Check Path sidebar hover and integration settings on the candidate desktop
-        if: (github.event_name == 'pull_request' && github.head_ref == 'path/0.3.71-windows-integration') || (github.event_name == 'workflow_dispatch' && inputs.check_ui)
+        if: (github.event_name == 'pull_request' && (github.head_ref == 'path/0.3.71-windows-integration' || github.head_ref == 'sdk/path-runtime-pins')) || (github.event_name == 'workflow_dispatch' && inputs.check_ui)
         shell: pwsh
         run: |
           $binary = (Resolve-Path target/x86_64-pc-windows-msvc/fast/Path.exe).Path
           ./tools/check-path-ui.ps1 -Binary $binary -Screenshots "$env:RUNNER_TEMP/path-ui"
       - uses: actions/upload-artifact@v4
-        if: always() && ((github.event_name == 'pull_request' && github.head_ref == 'path/0.3.71-windows-integration') || (github.event_name == 'workflow_dispatch' && inputs.check_ui))
+        if: always() && ((github.event_name == 'pull_request' && (github.head_ref == 'path/0.3.71-windows-integration' || github.head_ref == 'sdk/path-runtime-pins')) || (github.event_name == 'workflow_dispatch' && inputs.check_ui))
         with:
           name: path-settings-screenshots
           path: ${{ runner.temp }}/path-ui

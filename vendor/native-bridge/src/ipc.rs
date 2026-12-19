@@ -20,7 +20,7 @@ pub enum IpcError {
 
 /// Formats a session-scoped Windows Named Pipe path for a `native.` endpoint (e.g. `host`, `clip`, `run`).
 pub fn pipe_path(endpoint: &str, session_id: u32) -> Result<String, IpcError> {
-    if endpoint.is_empty()
+    if !endpoint.starts_with(|c: char| c.is_ascii_lowercase())
         || endpoint.len() > 48
         || !endpoint
             .bytes()
