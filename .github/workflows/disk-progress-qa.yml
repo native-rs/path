@@ -1,0 +1,58 @@
+name: Disk early results (isolated QA)
+on:
+  push:
+    branches: ['qa/disk-progress-first-20261219']
+permissions:
+  contents: read
+jobs:
+  scanner:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Compare old and streaming Disk walks on the same synthetic NTFS tree
+        shell: pwsh
+        run: |
+          $env:QA_FOLDER = (New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/disk-progress-ntfs").FullName
+          $src='preview/crates/path-app/src/tools/scan.rs'
+          git show "d49ccd143b3ac7ad960e4a653acfdcdd7e24ab31:${src}" | Set-Content "$env:QA_FOLDER/base-scan.rs" -Encoding utf8NoBOM
+          if ($LASTEXITCODE) {throw 'Original scanner missing'}
+          Copy-Item $src "$env:QA_FOLDER/scan.rs"
+          Copy-Item tools/disk-progress-qa/probe.rs "$env:QA_FOLDER/probe.rs"
+          rustc --edition 2024 -O "$env:QA_FOLDER/probe.rs" -o "$env:QA_FOLDER/probe.exe"
+          if ($LASTEXITCODE) {throw 'Compile failed'}
+          & "$env:QA_FOLDER/probe.exe" "$env:QA_FOLDER/tree"
+          if ($LASTEXITCODE) {throw 'Totals/order/cancellation/early row mismatch'}
+  standalone-gui:
+    runs-on: windows-2025
+    timeout-minutes: 55
+    env:
+      CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+      CARGO_BUILD_JOBS: '2'
+      CARGO_PROFILE_FAST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build exact standalone Disk and verify partial/final rows and cancellation
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $env:CARGO_TARGET_DIR="$env:RUNNER_TEMP/companions-target"
+          cargo build --manifest-path preview/companions-sdk1/Cargo.toml --locked --profile fast --target x86_64-pc-windows-msvc --bin Disk
+          if ($LASTEXITCODE) {throw 'Build failed'}
+          $bin=(New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/disk-progress-bin").FullName
+          Copy-Item "$env:CARGO_TARGET_DIR/x86_64-pc-windows-msvc/fast/Disk.exe" "$bin/Disk.exe"
+          @{Disk=(Get-FileHash "$bin/Disk.exe").Hash} | ConvertTo-Json | Set-Content "$bin/checksums.json"
+          ./tools/disk-progress-qa/Ui.ps1 -ArtifactDir $bin -EvidenceDir "$env:RUNNER_TEMP/disk-progress-evidence"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Disk-progress-screens-and-evidence
+          path: |
+            ${{ runner.temp }}/disk-progress-evidence/*.json
+            ${{ runner.temp }}/disk-progress-evidence/*.png
+            ${{ runner.temp }}/disk-progress-bin/checksums.json
