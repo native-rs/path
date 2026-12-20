@@ -1,0 +1,39 @@
+name: Actual live Hub updates public full Path 0.3.75 to 0.3.76
+on:
+  push:
+    branches: [qa/path-076-public-hub-update]
+permissions: { contents: read }
+jobs:
+  public-feed-upgrade:
+    runs-on: windows-2025
+    if: github.repository == 'native-rs/path' && github.ref == 'refs/heads/qa/path-076-public-hub-update'
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        hub: ['0.6.13','0.6.12']
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: { persist-credentials: false }
+      - name: Exercise installed stable Hub using the anonymous real GitHub feed and both official Path setups
+        shell: pwsh
+        run: ./tools/qa-live-hub-path.ps1 -HubVersion '${{ matrix.hub }}'
+      - name: Verify the disk map in the actual executable just installed by Hub
+        shell: pwsh
+        run: |
+          $reg=Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\native.Path.Rebuilt.Preview_is1'
+          $exe=Join-Path $reg.InstallLocation 'current\Path.exe'
+          if ($reg.DisplayVersion -cne '0.3.76' -or (Get-Item $exe).VersionInfo.ProductVersion -cne '0.3.76') {throw 'Missing upgraded public executable'}
+          & (Join-Path $PSHOME 'pwsh.exe') -NoProfile -File ./tools/check-path-companion-ui.ps1 -Binary $exe -CompanionVersion 0.1.2
+          if ($LASTEXITCODE) {throw 'The upgraded public executable did not pass real foreground map and companion UI'}
+          foreach ($mode in 'absent','disabled') {
+            $png=Get-Item -LiteralPath (Join-Path $env:RUNNER_TEMP "path-local-handoff-ui/0.1.2/disk-map-painted-$mode.png")
+            Copy-Item -LiteralPath $png.FullName -Destination (Join-Path 'hub-gui-evidence' $png.Name)
+          }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: full-path-076-hub-${{ matrix.hub }}-public-feed-and-gui
+          path: hub-gui-evidence/
+          retention-days: 7
+          if-no-files-found: warn
