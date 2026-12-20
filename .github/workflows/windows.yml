@@ -126,7 +126,8 @@ jobs:
         if: always() && ((github.event_name == 'pull_request' && (github.head_ref == 'path/standalone-local-companions' || startsWith(github.head_ref, 'release/path-') || github.head_ref == 'sdk/path-runtime-pins')) || (github.event_name == 'workflow_dispatch' && inputs.check_ui) || github.ref == 'refs/heads/main')
         with:
           name: path-standalone-ui
-          path: ${{ runner.temp }}/path-local-handoff-ui/*.png
+          path: ${{ runner.temp }}/path-local-handoff-ui/**/*.png
+          if-no-files-found: error
           retention-days: 7
           if-no-files-found: ignore
       - name: Save actual fresh and upgrade installer windows
