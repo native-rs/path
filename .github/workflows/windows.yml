@@ -114,7 +114,10 @@ jobs:
           try {
             $exe = Join-Path $folder 'current\Path.exe'
             if ((Get-Item $exe).VersionInfo.ProductVersion -ne $version) { throw 'Wrong installed Path executable' }
-            ./tools/check-path-companion-ui.ps1 -Binary $exe
+            foreach ($companionVersion in '0.1.1','0.1.2') {
+              & (Join-Path $PSHOME 'pwsh.exe') -NoProfile -File ./tools/check-path-companion-ui.ps1 -Binary $exe -CompanionVersion $companionVersion
+              if ($LASTEXITCODE) { throw "Installed Path routes or painted map failed with companions $companionVersion" }
+            }
           } finally {
             $p = Start-Process (Join-Path $folder 'Uninstall.exe') -ArgumentList '/silent' -PassThru
             if (!$p.WaitForExit(60000) -or $p.ExitCode -ne 0) { throw 'Path uninstall did not complete' }
@@ -123,9 +126,9 @@ jobs:
         if: always() && ((github.event_name == 'pull_request' && (github.head_ref == 'path/standalone-local-companions' || startsWith(github.head_ref, 'release/path-') || github.head_ref == 'sdk/path-runtime-pins')) || (github.event_name == 'workflow_dispatch' && inputs.check_ui) || github.ref == 'refs/heads/main')
         with:
           name: path-standalone-ui
-          path: ${{ runner.temp }}/path-local-handoff-ui/*.png
+          path: ${{ runner.temp }}/path-local-handoff-ui/**/*.png
           retention-days: 7
-          if-no-files-found: ignore
+          if-no-files-found: error
       - name: Save actual fresh and upgrade installer windows
         if: always()
         uses: actions/upload-artifact@v4
@@ -150,33 +153,53 @@ jobs:
   hub-selector:
     needs: build
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - hub_version: '0.6.9'
+            hub_rev: '60b709cdd03449eb925634fd465f3dfab2ac831b'
+          - hub_version: '0.6.12'
+            hub_rev: '9ac4dbedaa47999aed4353c8c42ba763c0b096a1'
     steps:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
       - uses: actions/checkout@v4
         with:
           repository: native-rs/hub
-          ref: 60b709cdd03449eb925634fd465f3dfab2ac831b
-          path: .hub-selector-069
+          ref: ${{ matrix.hub_rev }}
+          path: .hub-selector-src
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with: { name: path-windows-x64, path: packaged }
-      - name: Exercise Hub 0.6.9's actual selector with real installer bytes and a candidate release feed
+      # Limit the runner's read-only token to fetching two fixed public REST resources.
+      # Do not pass it on to cargo, the checked-out Hub code, or the selector itself.
+      - name: Read public baseline and companion release records
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for pair in 'v0.3.75 old' 'light-v0.3.7 trio'; do
+            read -r tag name <<< "$pair"
+            file="$RUNNER_TEMP/$name.json"
+            gh api --hostname github.com "repos/native-rs/path/releases/tags/$tag" > "$file"
+            jq -e --arg tag "$tag" '.tag_name == $tag and (.draft == false) and (.prerelease == false) and ((.assets | length) > 0)' "$file" >/dev/null
+          done
+      - name: Exercise Hub ${{ matrix.hub_version }} selector with real installer bytes and a candidate release feed
         shell: bash
         run: |
           set -euo pipefail
-          export PATH_RC_VERSION=$(cat installer/preview-version.txt) PATH_BASELINE_VERSION=0.3.74
+          export PATH_RC_VERSION=$(cat installer/preview-version.txt) PATH_BASELINE_VERSION=0.3.75
           name="Path-Rebuilt-Preview-Setup-${PATH_RC_VERSION}.exe"
           export PATH_RC_SHA256=$(sha256sum "packaged/$name" | cut -d' ' -f1)
           test "$(cat "packaged/$name.sha256")" = "$PATH_RC_SHA256  $name"
           export PATH_RC_SIZE=$(stat -c%s "packaged/$name")
           export PATH_PUBLIC_OLD="$RUNNER_TEMP/old.json" PATH_PUBLIC_TRIO="$RUNNER_TEMP/trio.json"
-          curl --retry 3 --fail --silent --show-error "https://api.github.com/repos/native-rs/path/releases/tags/v$PATH_BASELINE_VERSION" -o "$PATH_PUBLIC_OLD"
-          curl --retry 3 --fail --silent --show-error https://api.github.com/repos/native-rs/path/releases/tags/light-v0.3.6 -o "$PATH_PUBLIC_TRIO"
           # Hub is not a Path workspace member; keep its exact release manifest and lockfile intact.
-          hub="$RUNNER_TEMP/standalone-hub-069"
+          hub="$RUNNER_TEMP/standalone-hub-selector"
           mkdir "$hub"
-          git -C .hub-selector-069 archive HEAD | tar -x -C "$hub"
+          git -C .hub-selector-src archive HEAD | tar -x -C "$hub"
           cat tools/check-hub-selector.in.rs >> "$hub/src/releases.rs"
           cd "$hub"
           cargo test --locked --bin Hub releases::path_sdk_release_gate::current_and_fresh_path_select_the_exact_packaged_successor -- --exact --nocapture | tee "$RUNNER_TEMP/hub-selector.log"

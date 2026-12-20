@@ -1,18 +1,26 @@
-param([Parameter(Mandatory)][string]$Binary)
+param([Parameter(Mandatory)][string]$Binary,[ValidateSet('0.1.1','0.1.2')][string]$CompanionVersion='0.1.1')
 $ErrorActionPreference='Stop'
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or !$IsWindows) { throw 'Disposable Windows runner only' }
 Add-Type -AssemblyName System.Windows.Forms,System.Drawing,UIAutomationClient,UIAutomationTypes
 . "$PSScriptRoot/ui.ps1"
-$case=Join-Path $env:RUNNER_TEMP 'native-path-local-qa'
+$case=Join-Path $env:RUNNER_TEMP ("native-path-local-qa-"+$CompanionVersion)
 $sampleDir=Join-Path $case 'handoff fixture'
 $file=Join-Path $sampleDir 'standalone preview.txt'
-$shots=Join-Path $env:RUNNER_TEMP 'path-local-handoff-ui'
+$shots=Join-Path $env:RUNNER_TEMP ('path-local-handoff-ui/'+$CompanionVersion)
 New-Item $sampleDir,$shots -ItemType Directory -Force | Out-Null
 [IO.File]::WriteAllText($file,'Path preview, without an external program')
+# Two harmless text files with different categories and enough weight for two large painted tiles.
+[IO.File]::WriteAllText((Join-Path $sampleDir 'sizes.csv'),("1,2" + [char]10) * 4096)
+[IO.File]::WriteAllText((Join-Path $sampleDir 'sizes.rs'),("//x" + [char]10) * 4096)
 $apps=Join-Path $env:LOCALAPPDATA 'Programs\native\apps'
 $flags=Join-Path $env:LOCALAPPDATA 'native\components'
 $products=@('Peek','Find','Disk')
 $digests=@{Peek='d35b6a3d3c2e26ce9936fdea87e94523013382f8639ede0bf2bcf4f78682156a';Find='833b4f47820666200fd21941345a73dc6b52eb10df1a4c87786018669967ba6a';Disk='de3fa63f43f05ada82c4a110adc230e71adfffcb9c232efdd0c42732ce64bf38'}
+$companionTag='light-v0.3.6'
+if ($CompanionVersion -eq '0.1.2') {
+    $companionTag='light-v0.3.7'
+    $digests=@{Peek='b54fca5b5ba1bf9a2646c91d7d4a56906e37a1d6669280a485377708c2d1b316';Find='13cdadf59c6dd019990254e9e7f9817e26c753a062292851bd18b2af72ca5b4b';Disk='efcf8123a64029f65d3c8cc9f34d51d4f299f5a659422dedb729361b9bdd03ea'}
+}
 $queries=@{Peek='Preview file';Find='Search folder';Disk='Analyze folder sizes'}
 $groups=@{Peek='File preview';Find='Search';Disk='Disk usage — handoff fixture'}
 $owned=@{}
@@ -75,6 +83,43 @@ function UiGroup($name) {
     }
     return $null
 }
+function Assert-PaintedDiskTiles($mode) {
+    $clock=[Diagnostics.Stopwatch]::StartNew()
+    $path=Join-Path $shots ("disk-map-painted-"+$mode+".png")
+    $code=$sheet=$samples=0
+    do {
+        $group=UiGroup $groups['Disk']
+        if ($null -eq $group) { throw 'Results group disappeared before map paint' }
+        if ([CompanionWindow]::GetForegroundWindow() -ne $script:RF.MainWindowHandle) { throw 'Map proof requires foreground Path' }
+        $b=$group.Current.BoundingRectangle
+        $wr=Get-RFRect
+        $desk=[System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+        $left=[Math]::Max($wr.L,$desk.Left)
+        $top=[Math]::Max($wr.T,$desk.Top)
+        Shot-Screen $path
+        $bmp=[System.Drawing.Bitmap]::new($path)
+        try {
+            # Restrict to the map to the right of the file list and exclude header/footer.
+            $loX=[int][Math]::Max(0,$b.X + $b.Width * 0.57 - $left)
+            $hiX=[int][Math]::Min($bmp.Width - 1,$b.Right - $left - 10)
+            $loY=[int][Math]::Max(0,$b.Y + $b.Height * 0.17 - $top)
+            $hiY=[int][Math]::Min($bmp.Height - 1,$b.Bottom - $top - 35)
+            $code=$sheet=$samples=0
+            for($y=$loY;$y -lt $hiY;$y+=6){for($x=$loX;$x -lt $hiX;$x+=6){
+                $c=$bmp.GetPixel($x,$y); $samples++
+                # Palette Code (cyan) and Spreadsheet (green), allowing alpha/background composition.
+                if (([int]$c.G - $c.R) -gt 48 -and ([int]$c.B - $c.G) -gt 8) {$code++}
+                if (([int]$c.G - $c.R) -gt 62 -and ([int]$c.G - $c.B) -gt 42) {$sheet++}
+            }}
+        } finally { $bmp.Dispose() }
+        if ($samples -ge 120 -and $code -gt ($samples * .08) -and $sheet -gt ($samples * .08)) {
+            Write-Host "Painted built-in disk map ($mode): $code code, $sheet spreadsheet of $samples sampled tiles-area pixels; foreground Path=$($script:RF.Id)."
+            return
+        }
+        Start-Sleep -Milliseconds 160
+    } while($clock.Elapsed.TotalSeconds -lt 8)
+    throw "Disk map content was not visibly painted: $code cyan, $sheet green / $samples samples"
+}
 function Act($tool,$mode) {
     $profile=Join-Path $case "$mode-$tool"
     New-Item $profile -ItemType Directory -Force | Out-Null
@@ -105,6 +150,7 @@ function Act($tool,$mode) {
             Write-Host "$tool enabled: real provider PID=$($seen[0].Id) HWND=$($seen[0].MainWindowHandle), Path PID=$($script:RF.Id), class=$($classes[$tool]), session=$($seen[0].SessionId), title=$($seen[0].MainWindowTitle), foreground=$([CompanionWindow]::GetForegroundWindow() -eq $seen[0].MainWindowHandle)"
         } else {
             if (@(Running $tool).Count) {throw "Started a provider in local mode: $tool/$mode"}
+            if ($tool -eq 'Disk') { Assert-PaintedDiskTiles $mode }
             if ($tool -eq 'Peek') {
                 Send-Keys '{ESC}' 300
                 if ($script:RF.HasExited -or (UiGroup $groups[$tool])) { throw 'Escape did not dismiss only the local preview' }
@@ -119,8 +165,8 @@ foreach($t in $products) {
 try {
     foreach($t in $products){Act $t 'absent'}
     foreach($t in $products){
-        $asset="$t-Preview-Setup-0.1.1-x64.exe";$setup=Join-Path $case $asset
-        Invoke-WebRequest -TimeoutSec 60 "https://github.com/native-rs/path/releases/download/light-v0.3.6/$asset" -OutFile $setup
+        $asset="$t-Preview-Setup-$CompanionVersion-x64.exe";$setup=Join-Path $case $asset
+        Invoke-WebRequest -TimeoutSec 60 "https://github.com/native-rs/path/releases/download/$companionTag/$asset" -OutFile $setup
         if((Get-FileHash $setup).Hash -ne $digests[$t]){throw 'Released provider digest mismatch'}
         Wizard $setup
         $owned[$t]=Join-Path ([IO.Path]::GetDirectoryName((PathOf $t))) 'Uninstall.exe'

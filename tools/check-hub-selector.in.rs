@@ -20,7 +20,7 @@ mod path_sdk_release_gate {
             {"id": 902, "name":format!("{filename}.sha256"), "state":"uploaded", "size":100,"digest":null}
         ]});
         assert_eq!(old["tag_name"], format!("v{previous}"));
-        assert_eq!(companions["tag_name"], "light-v0.3.6");
+        assert_eq!(companions["tag_name"], "light-v0.3.7");
         let rows = [companions.clone(), rc.clone(), old.clone()];
         let check = |from: &str, rows: &[Value]| {
             let chan = if from == "0.0.0" { Channel::for_fresh_install("native.path") } else { Channel::for_installed_path(true) };
