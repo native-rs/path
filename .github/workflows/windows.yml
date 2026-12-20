@@ -127,9 +127,8 @@ jobs:
         with:
           name: path-standalone-ui
           path: ${{ runner.temp }}/path-local-handoff-ui/**/*.png
-          if-no-files-found: error
           retention-days: 7
-          if-no-files-found: ignore
+          if-no-files-found: error
       - name: Save actual fresh and upgrade installer windows
         if: always()
         uses: actions/upload-artifact@v4
