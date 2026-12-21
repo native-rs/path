@@ -19,6 +19,6 @@
   },
   "exceptions": {
     "vendor/native-bridge/Cargo.toml": "Exactly upstream except native-contracts path points to the sibling SDK. Both use the same local runtime and wire types.",
-    "installer": "Built separately from native-rs/sdk@e35bcb816ac96abe8dcdbe488a73974c11974236. Not downgraded to the SDK runtime revision."
+    "installer": "Built separately from native-rs/sdk@9fe4fcb6b25018fabf661e8b20c9361c0b020dc1. Not downgraded to the SDK runtime revision."
   }
 }

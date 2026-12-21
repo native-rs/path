@@ -17,7 +17,7 @@ permissions:
   contents: read
 
 env:
-  NATIVE_SETUP_REV: e35bcb816ac96abe8dcdbe488a73974c11974236
+  NATIVE_SETUP_REV: 9fe4fcb6b25018fabf661e8b20c9361c0b020dc1
 
 jobs:
   update-tests:

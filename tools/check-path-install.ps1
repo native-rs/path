@@ -216,6 +216,75 @@ function Assert-RollbackOnLockedUninstaller {
     Write-Host "Locked removal tool: setup exited $rejectedExit; payload hashes, registry, shortcut, folder/dialog choices and Path $BaselineVersion unchanged. Retrying exact same installer."
 }
 
+# Exercise the candidate from the precise on-disk executable and arguments used by
+# preview_update::launch(). No live release/feed is altered. Click its real update
+# button; do not silently substitute the Hub's /silent flow for Path's own flow.
+function Invoke-CachedUpdate([string] $Cached, [string] $ExpectedHeading) {
+    $p = Start-Process -FilePath $Cached -ArgumentList "`"/DIR=$dir`"",'/NORESTART' -PassThru
+    try {
+        $h = [IntPtr]::Zero
+        for ($i=0; $i -lt 200; $i++) {
+            $p.Refresh()
+            if ($p.HasExited) { throw 'Cached installer exited before displaying the update' }
+            $h = $p.MainWindowHandle
+            if ($h -ne [IntPtr]::Zero -and [PathInstallerWindow]::Text($h,111) -ceq 'Обновить Path?') { break }
+            Start-Sleep -Milliseconds 100
+        }
+        if ([PathInstallerWindow]::Text($h,121) -cne "$BaselineVersion → $Version" -or
+            ![PathInstallerWindow]::Click([PathInstallerWindow]::GetDlgItem($h,1))) { throw 'Incorrect update window or action' }
+        for ($i=0; $i -lt 1800; $i++) {
+            if ($p.HasExited) { throw 'Cached installer exited before reporting its result' }
+            $title = [PathInstallerWindow]::Text($h,111)
+            if ($title -in 'Готово','Не удалось обновить') { break }
+            Start-Sleep -Milliseconds 100
+        }
+        $detail = [PathInstallerWindow]::Text($h,112)
+        if ($title -cne $ExpectedHeading) { throw "Cached setup: expected '$ExpectedHeading', got '$title': $detail" }
+        if ($title -ceq 'Не удалось обновить' -and ($detail -notlike '*резервные данные*' -or
+            $detail -notlike '*.native-update-work*')) { throw "Unexplained recovery rejection: $detail" }
+        if (![PathInstallerWindow]::Click([PathInstallerWindow]::GetDlgItem($h,2)) -or
+            !$p.WaitForExit(6000)) { throw 'Could not close the cached setup result' }
+    } finally {
+        if (!$p.HasExited) { $p.Kill(); $p.WaitForExit() }
+        $p.Dispose()
+    }
+}
+
+function Assert-WorkspaceRetryFromInstalledPath {
+    $stage = Join-Path $dir '.native-update-work'
+    $guard = Join-Path $dir '.native-update-owner-v2'
+    $park = Join-Path $dir '.native-update-preserved-v2'
+    foreach ($private in $stage,$guard,$park) {
+        if (Test-Path -LiteralPath $private) { throw "Unexpected test precondition: $private" }
+    }
+    $cache = Join-Path $dir 'data/rebuilt-update/Path-Rebuilt-Preview-Setup.exe'
+    $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($cache))
+    [IO.File]::Copy($Setup,$cache,$false)
+    if ((Get-FileHash -LiteralPath $cache).Hash -cne (Get-FileHash -LiteralPath $Setup).Hash) { throw 'Candidate copy mismatch' }
+
+    $previous = Join-Path $stage 'previous'
+    $null = [IO.Directory]::CreateDirectory($previous)
+    $keep = Join-Path $previous 'untouched.bin'
+    [IO.File]::WriteAllBytes($keep,[byte[]]@(1,7,3))
+    $prior = Get-InstallSnapshot
+    Invoke-CachedUpdate $cache 'Не удалось обновить'
+    if ((Get-InstallSnapshot) -cne $prior -or (Test-Path -LiteralPath $guard) -or
+        (Test-Path -LiteralPath $park)) { throw 'Rejected recovery altered installed or backed-up data' }
+    # Remove *only* test data we planted. Fail if anything else appeared.
+    [IO.File]::Delete($keep); [IO.Directory]::Delete($previous); [IO.Directory]::Delete($stage)
+
+    $incoming = Join-Path $stage 'incoming'
+    $null = [IO.Directory]::CreateDirectory($incoming)
+    [IO.File]::WriteAllBytes((Join-Path $incoming 'interrupted.bin'),[byte[]]@(5,2,9))
+    [IO.File]::WriteAllBytes((Join-Path $stage 'safe-to-park-v2'),[Text.Encoding]::UTF8.GetBytes("native-setup/v2: no pending rollback`n"))
+    Invoke-CachedUpdate $cache 'Готово'
+    $dirs = @(Get-ChildItem -LiteralPath $park -Directory -Force)
+    if ($dirs.Count -ne 1 -or (Test-Path -LiteralPath $stage) -or (Test-Path -LiteralPath $guard)) { throw 'Retry did not finish cleanly' }
+    $saved = Join-Path $dirs[0].FullName 'work/incoming/interrupted.bin'
+    if (([IO.File]::ReadAllBytes($saved) -join ',') -cne '5,2,9') { throw 'Discarded the interrupted input' }
+    Write-Host "Path $BaselineVersion cached setup button: ambiguous rollback refused byte-for-byte; interrupted download retained; retry finished."
+}
+
 $before = Get-FolderRoutes
 $originalChoice = Read-Choice
 $dialogsBefore = Get-DialogRoutes | ConvertTo-Json -Compress
@@ -298,8 +367,11 @@ try {
         if ((Get-ItemProperty $key).DisplayVersion -ne $BaselineVersion) { throw 'Cancel did not retain the old version' }
         Assert-RollbackOnLockedUninstaller
     }
-    # Hub knows the setup asset, not the user's custom install directory.
-    Invoke-Wait $Setup '/silent'
+    if ($BaselineVersion -eq '0.3.75') { Assert-WorkspaceRetryFromInstalledPath }
+    else {
+        # Hub knows the setup asset, not the user's custom install directory.
+        Invoke-Wait $Setup '/silent'
+    }
     if ((Get-ItemProperty $key).InstallLocation -ne $dir) { throw 'Upgrade moved the existing installation' }
     $arp = @(Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' |
         Where-Object { $_.DisplayName -eq 'Path' -or $_.PSChildName -eq 'native.Path.Rebuilt.Preview_is1' })
