@@ -17,7 +17,7 @@ permissions:
   contents: read
 
 env:
-  NATIVE_SETUP_REV: e35bcb816ac96abe8dcdbe488a73974c11974236
+  NATIVE_SETUP_REV: 9fe4fcb6b25018fabf661e8b20c9361c0b020dc1
 
 jobs:
   update-tests:
@@ -180,7 +180,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          for pair in 'v0.3.75 old' 'light-v0.3.7 trio'; do
+          for pair in 'v0.3.76 old' 'light-v0.3.7 trio'; do
             read -r tag name <<< "$pair"
             file="$RUNNER_TEMP/$name.json"
             gh api --hostname github.com "repos/native-rs/path/releases/tags/$tag" > "$file"
@@ -190,7 +190,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          export PATH_RC_VERSION=$(cat installer/preview-version.txt) PATH_BASELINE_VERSION=0.3.75
+          export PATH_RC_VERSION=$(cat installer/preview-version.txt) PATH_BASELINE_VERSION=0.3.76
           name="Path-Rebuilt-Preview-Setup-${PATH_RC_VERSION}.exe"
           export PATH_RC_SHA256=$(sha256sum "packaged/$name" | cut -d' ' -f1)
           test "$(cat "packaged/$name.sha256")" = "$PATH_RC_SHA256  $name"

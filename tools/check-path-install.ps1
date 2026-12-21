@@ -1,7 +1,7 @@
 param(
     [Parameter(Mandatory)] [string] $Setup,
     [Parameter(Mandatory)] [string] $Version,
-    [ValidateSet('0.3.71','0.3.72','0.3.73','0.3.74','0.3.75')] [string] $BaselineVersion
+    [ValidateSet('0.3.71','0.3.72','0.3.73','0.3.74','0.3.75','0.3.76')] [string] $BaselineVersion
 )
 $ErrorActionPreference = 'Stop'
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
@@ -10,7 +10,7 @@ if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
 
 # Isolate COM types, install roots and retained user data for each real upgrade.
 if (!$BaselineVersion) {
-    foreach ($old in '0.3.71', '0.3.72', '0.3.73','0.3.74','0.3.75') {
+    foreach ($old in '0.3.71', '0.3.72', '0.3.73','0.3.74','0.3.75','0.3.76') {
         & (Join-Path $PSHOME 'pwsh.exe') -NoProfile -File $PSCommandPath -Setup $Setup -Version $Version -BaselineVersion $old
         if ($LASTEXITCODE -ne 0) { throw "Path ${old} -> ${Version} failed ($LASTEXITCODE)." }
     }
@@ -216,6 +216,75 @@ function Assert-RollbackOnLockedUninstaller {
     Write-Host "Locked removal tool: setup exited $rejectedExit; payload hashes, registry, shortcut, folder/dialog choices and Path $BaselineVersion unchanged. Retrying exact same installer."
 }
 
+# Exercise the candidate from the precise on-disk executable and arguments used by
+# preview_update::launch(). No live release/feed is altered. Click its real update
+# button; do not silently substitute the Hub's /silent flow for Path's own flow.
+function Invoke-CachedUpdate([string] $Cached, [string] $ExpectedHeading) {
+    $p = Start-Process -FilePath $Cached -ArgumentList "`"/DIR=$dir`"",'/NORESTART' -PassThru
+    try {
+        $h = [IntPtr]::Zero
+        for ($i=0; $i -lt 200; $i++) {
+            $p.Refresh()
+            if ($p.HasExited) { throw 'Cached installer exited before displaying the update' }
+            $h = $p.MainWindowHandle
+            if ($h -ne [IntPtr]::Zero -and [PathInstallerWindow]::Text($h,111) -ceq 'Обновить Path?') { break }
+            Start-Sleep -Milliseconds 100
+        }
+        if ([PathInstallerWindow]::Text($h,121) -cne "$BaselineVersion → $Version" -or
+            ![PathInstallerWindow]::Click([PathInstallerWindow]::GetDlgItem($h,1))) { throw 'Incorrect update window or action' }
+        for ($i=0; $i -lt 1800; $i++) {
+            if ($p.HasExited) { throw 'Cached installer exited before reporting its result' }
+            $title = [PathInstallerWindow]::Text($h,111)
+            if ($title -in 'Готово','Не удалось обновить') { break }
+            Start-Sleep -Milliseconds 100
+        }
+        $detail = [PathInstallerWindow]::Text($h,112)
+        if ($title -cne $ExpectedHeading) { throw "Cached setup: expected '$ExpectedHeading', got '$title': $detail" }
+        if ($title -ceq 'Не удалось обновить' -and ($detail -notlike '*резервные данные*' -or
+            $detail -notlike '*.native-update-work*')) { throw "Unexplained recovery rejection: $detail" }
+        if (![PathInstallerWindow]::Click([PathInstallerWindow]::GetDlgItem($h,2)) -or
+            !$p.WaitForExit(6000)) { throw 'Could not close the cached setup result' }
+    } finally {
+        if (!$p.HasExited) { $p.Kill(); $p.WaitForExit() }
+        $p.Dispose()
+    }
+}
+
+function Assert-WorkspaceRetryFromInstalledPath {
+    $stage = Join-Path $dir '.native-update-work'
+    $guard = Join-Path $dir '.native-update-owner-v2'
+    $park = Join-Path $dir '.native-update-preserved-v2'
+    foreach ($private in $stage,$guard,$park) {
+        if (Test-Path -LiteralPath $private) { throw "Unexpected test precondition: $private" }
+    }
+    $cache = Join-Path $dir 'data/rebuilt-update/Path-Rebuilt-Preview-Setup.exe'
+    $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($cache))
+    [IO.File]::Copy($Setup,$cache,$false)
+    if ((Get-FileHash -LiteralPath $cache).Hash -cne (Get-FileHash -LiteralPath $Setup).Hash) { throw 'Candidate copy mismatch' }
+
+    $previous = Join-Path $stage 'previous'
+    $null = [IO.Directory]::CreateDirectory($previous)
+    $keep = Join-Path $previous 'untouched.bin'
+    [IO.File]::WriteAllBytes($keep,[byte[]]@(1,7,3))
+    $prior = Get-InstallSnapshot
+    Invoke-CachedUpdate $cache 'Не удалось обновить'
+    if ((Get-InstallSnapshot) -cne $prior -or (Test-Path -LiteralPath $guard) -or
+        (Test-Path -LiteralPath $park)) { throw 'Rejected recovery altered installed or backed-up data' }
+    # Remove *only* test data we planted. Fail if anything else appeared.
+    [IO.File]::Delete($keep); [IO.Directory]::Delete($previous); [IO.Directory]::Delete($stage)
+
+    $incoming = Join-Path $stage 'incoming'
+    $null = [IO.Directory]::CreateDirectory($incoming)
+    [IO.File]::WriteAllBytes((Join-Path $incoming 'interrupted.bin'),[byte[]]@(5,2,9))
+    [IO.File]::WriteAllBytes((Join-Path $stage 'safe-to-park-v2'),[Text.Encoding]::UTF8.GetBytes("native-setup/v2: no pending rollback`n"))
+    Invoke-CachedUpdate $cache 'Готово'
+    $dirs = @(Get-ChildItem -LiteralPath $park -Directory -Force)
+    if ($dirs.Count -ne 1 -or (Test-Path -LiteralPath $stage) -or (Test-Path -LiteralPath $guard)) { throw 'Retry did not finish cleanly' }
+    $saved = Join-Path $dirs[0].FullName 'work/incoming/interrupted.bin'
+    if (([IO.File]::ReadAllBytes($saved) -join ',') -cne '5,2,9') { throw 'Discarded the interrupted input' }
+    Write-Host "Path $BaselineVersion cached setup button: ambiguous rollback refused byte-for-byte; interrupted download retained; retry finished."
+}
+
 $before = Get-FolderRoutes
 $originalChoice = Read-Choice
 $dialogsBefore = Get-DialogRoutes | ConvertTo-Json -Compress
@@ -229,6 +298,7 @@ $known = @{
     '0.3.73' = '7d43118df2eee814a4b2ec330c0e2e70a16efa4e64d85fd4f74e8629e08702cd'
     '0.3.74' = 'ee6b4bf0a7d7782fc8f4ac8e26862b1339980ef85b0ddadebccd25c56d78a120'
     '0.3.75' = 'cb0da5a6bae1975ab33027473b79d458fcc62f6b949147094796307c125429a3'
+    '0.3.76' = 'd3f915944980b272aca05be34d0b5159d2db07a31aeedb356dccc80c61dcfe94'
 }
 $baseline = Join-Path $env:RUNNER_TEMP "Path-$BaselineVersion-fixture.exe"
 Invoke-WebRequest -Uri "https://github.com/native-rs/path/releases/download/v$BaselineVersion/Path-Rebuilt-Preview-Setup-$BaselineVersion.exe" -OutFile $baseline
@@ -239,7 +309,7 @@ if ((Get-FileHash -LiteralPath $baseline).Hash -ne $known[$BaselineVersion]) {
 # Install the candidate before ever running an older installer or opting into any integration.
 # Check immediately: restoring routes before observing them would mask a regression.
 try {
-    if ($BaselineVersion -in '0.3.72','0.3.73','0.3.74','0.3.75') {
+    if ($BaselineVersion -in '0.3.72','0.3.73','0.3.74','0.3.75','0.3.76') {
         & "$PSScriptRoot/check-path-setup-window.ps1" -Setup $Setup -Version $Version
         if (Test-Path $key) { throw 'Cancel on fresh setup created an installation' }
     }
@@ -285,7 +355,7 @@ try {
     $dialogsConfigured = Get-DialogRoutes | ConvertTo-Json -Compress
     if ((Get-FolderRoutes) -ne $before) { throw 'Baseline did not retain the chosen Windows folder handler' }
 
-    if ($BaselineVersion -in '0.3.71','0.3.73','0.3.74','0.3.75') {
+    if ($BaselineVersion -in '0.3.71','0.3.73','0.3.74','0.3.75','0.3.76') {
         # Exercise a previously opted-in standalone Path upgrade; the newer owner intervenes
         # before the upgrade, not just before removal. The .72 case still covers stock routes.
         Invoke-Wait $exe '--register-path-folders'
@@ -293,13 +363,16 @@ try {
     }
     $folderChoiceAtUpgrade = Get-FolderRoutes
     $settingsHash = (Get-FileHash -LiteralPath $settings -Algorithm SHA256).Hash
-    if ($BaselineVersion -in '0.3.72','0.3.73','0.3.74','0.3.75') {
+    if ($BaselineVersion -in '0.3.72','0.3.73','0.3.74','0.3.75','0.3.76') {
         & "$PSScriptRoot/check-path-setup-window.ps1" -Setup $Setup -Version $Version -OldVersion $BaselineVersion
         if ((Get-ItemProperty $key).DisplayVersion -ne $BaselineVersion) { throw 'Cancel did not retain the old version' }
         Assert-RollbackOnLockedUninstaller
     }
-    # Hub knows the setup asset, not the user's custom install directory.
-    Invoke-Wait $Setup '/silent'
+    if ($BaselineVersion -eq '0.3.75') { Assert-WorkspaceRetryFromInstalledPath }
+    else {
+        # Hub knows the setup asset, not the user's custom install directory.
+        Invoke-Wait $Setup '/silent'
+    }
     if ((Get-ItemProperty $key).InstallLocation -ne $dir) { throw 'Upgrade moved the existing installation' }
     $arp = @(Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' |
         Where-Object { $_.DisplayName -eq 'Path' -or $_.PSChildName -eq 'native.Path.Rebuilt.Preview_is1' })
@@ -320,12 +393,12 @@ try {
     if ((Get-FolderRoutes) -ne $folderChoiceAtUpgrade -or (Get-DialogRoutes | ConvertTo-Json -Compress) -ne $dialogsConfigured) {
         throw 'Upgrade changed the user choice for folder or file dialog routing'
     }
-    if ($BaselineVersion -in '0.3.71','0.3.73','0.3.74','0.3.75') { Assert-TestChoice 'In-place upgrade' }
+    if ($BaselineVersion -in '0.3.71','0.3.73','0.3.74','0.3.75','0.3.76') { Assert-TestChoice 'In-place upgrade' }
     Write-Host "$BaselineVersion -> ${Version}: preserved shortcut, settings, chosen folder routes and enabled Open/Save dialog integration."
     python "$PSScriptRoot/check-launch-paths.py" $exe
     if ($LASTEXITCODE) { throw 'Path launch and forwarding smoke failed' }
 } finally { Remove-TestPath }
-if ($BaselineVersion -in '0.3.71','0.3.73','0.3.74','0.3.75') {
+if ($BaselineVersion -in '0.3.71','0.3.73','0.3.74','0.3.75','0.3.76') {
     try { Assert-TestChoice 'Installed uninstaller' } finally { Clear-TestChoice $originalChoice }
 }
 if ((Test-Path -LiteralPath (Join-Path $dir 'current')) -or (Test-Path $key) -or
