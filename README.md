@@ -9,7 +9,7 @@
 
 | Что поставить | Что выбрать в Releases |
 |---|---|
-| Полный Path | На странице **Latest** выбери `Path-Rebuilt-Preview-Setup-<версия>.exe`. [Выпуск 0.3.76](https://github.com/native-rs/path/releases/tag/v0.3.76) обычный; `Preview` сохранено в имени установщика. |
+| Полный Path | На странице **Latest** выбери `Path-Rebuilt-Preview-Setup-<версия>.exe`. [Последний выпуск](https://github.com/native-rs/path/releases/latest) обычный; `Preview` сохранено в имени установщика. |
 | Только просмотр, поиск или анализ места | В [общем выпуске Peek, Find и Disk 0.1.2](https://github.com/native-rs/path/releases/tag/light-v0.3.7) возьми EXE с именем нужного инструмента. У каждого своя контрольная сумма. Полного Path в этом наборе нет; устанавливать Path, Shell или два других инструмента не нужно. |
 
 [Эталон и снимки выпуска в Design](https://github.com/native-rs/design/blob/main/docs/released-ui.md#path) · [Чем отличаются линии сборки](PATH-LINES.md) · [Собрать установщик](#локальная-сборка)
