@@ -253,8 +253,8 @@ impl Render for Panel {
 
 #[cfg(test)]
 mod profile_tests {
-    use super::*;
-    use native_ui::{Accent, Density, Material};
+    use super::{appearance, Tool};
+    use native_ui::{Accent, Density, Material, ThemeMode};
 
     #[test]
     fn one_shared_look_resolves_each_app_independently() {
