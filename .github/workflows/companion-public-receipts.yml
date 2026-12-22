@@ -1,0 +1,14 @@
+name: Check anonymously downloaded companion release
+on:
+  push:
+    branches: ['qa/companions-light038-public-receipts']
+permissions: {contents: read}
+jobs:
+  anonymous-six:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - name: Fetch public release and all six files without tokens; verify the bytes
+        run: python3 tools/companion-public-receipts.py
