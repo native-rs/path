@@ -116,7 +116,8 @@ jobs:
           path: ${{ runner.temp }}/path-local-handoff-ui/**/*.png
           retention-days: 7
           if-no-files-found: warn
-      - name: Upload QA only, without modifying an existing release or tag
+      - name: Upload sealed QA evidence even on later smoke failure; never publish
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: standalone-companions-test-only-${{ github.sha }}

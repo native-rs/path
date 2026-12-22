@@ -17,9 +17,9 @@ $arp = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall'
 $core = Join-Path $env:LOCALAPPDATA 'native/core'
 $flags = Join-Path $env:LOCALAPPDATA 'native/components'
 $receipts = [Collections.Generic.List[object]]::new()
-function H([string]$Path) { (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() }
+function Get-WitnessHash([string]$Path) { (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() }
 function Same([bool]$value, [string]$reason) { if (!$value) { throw $reason } }
-function Run([string]$file) {
+function Invoke-TestSetup([string]$file) {
     $proc = Start-Process -FilePath $file -ArgumentList '/silent' -PassThru
     try { if (!$proc.WaitForExit(90000) -or $proc.ExitCode -ne 0) { throw "Setup/uninstall failed: $file" } }
     finally { $proc.Dispose() }
@@ -47,7 +47,7 @@ $look=Join-Path $core 'look.v1.txt'
 if (Test-Path -LiteralPath $look) {throw 'Already populated shared appearance; refusing to overwrite'}
 [void](New-Item $core,$flags -ItemType Directory -Force)
 [IO.File]::WriteAllText($look,("theme=light","density=compact","accent.peek=green","accent.find=orange","accent.disk=rose" -join [Environment]::NewLine))
-$lookHash=H $look
+$lookHash=Get-WitnessHash $look
 try {
     foreach ($app in $cfg.apps) {
         $r=$app.recipe; $base=$app.upgrade_from
@@ -58,32 +58,32 @@ try {
         $download='https://github.com/native-rs/path/releases/download/light-v0.3.7/'+$base.name
         Invoke-WebRequest -TimeoutSec 120 -Uri $download -OutFile $old
         Invoke-WebRequest -TimeoutSec 60 -Uri ($download+'.sha256') -OutFile ($old+'.sha256')
-        Same ((H $old) -ceq $base.sha256 -and (Get-Item $old).Length -eq $base.size -and (H ($old+'.sha256')) -ceq $base.sidecar_sha256 -and (Get-Item ($old+'.sha256')).Length -eq $base.sidecar_size) 'Released bytes differ from pinned asset or sidecar'
+        Same ((Get-WitnessHash $old) -ceq $base.sha256 -and (Get-Item $old).Length -eq $base.size -and (Get-WitnessHash ($old+'.sha256')) -ceq $base.sidecar_sha256 -and (Get-Item ($old+'.sha256')).Length -eq $base.sidecar_size) 'Released bytes differ from pinned asset or sidecar'
         Same ((Get-Content ($old+'.sha256') -Raw).Trim() -ceq ($base.sha256+'  '+$base.name)) 'Released sidecar content mismatch'
         $hit=@($proof.apps | Where-Object slug -CEQ $app.slug)
         Same ($hit.Count -eq 1 -and $hit[0].setup -ceq ($r.name+'-Preview-Setup-0.1.3-x64.exe')) 'Wrong candidate asset'
         $new=Join-Path $CandidatePackages $hit[0].setup
-        Same ((H $new) -ceq $hit[0].sha256) 'Candidate changed after packaging'
-        Run $old
-        $oldPe=Shape $r $folder $base.version; $before=H $oldPe
+        Same ((Get-WitnessHash $new) -ceq $hit[0].sha256) 'Candidate changed after packaging'
+        Invoke-TestSetup $old
+        $oldPe=Shape $r $folder $base.version; $before=Get-WitnessHash $oldPe
         # Disposable evidence of unknown user data and enabled/disabled routing surviving install.
         $witness=Join-Path $folder ('user-file-'+[Guid]::NewGuid().ToString('N')+'.txt')
         [IO.File]::WriteAllText($witness,'Пользовательские настройки остаются в старой папке.')
         [IO.File]::WriteAllText($route,'disabled by the user')
-        $markerHash=H $route; $dataHash=H $witness
+        $markerHash=Get-WitnessHash $route; $dataHash=Get-WitnessHash $witness
         try {
-            Run $new
-            $newPe=Shape $r $folder $r.version; $after=H $newPe
+            Invoke-TestSetup $new
+            $newPe=Shape $r $folder $r.version; $after=Get-WitnessHash $newPe
             Same ($oldPe -ceq $newPe -and $before -cne $after -and $after -ceq $hit[0].exe_sha256) 'Not an in-place replacement by the sealed PE'
-            Same ((H $witness) -ceq $dataHash -and (H $route) -ceq $markerHash -and (H $look) -ceq $lookHash) 'Upgrade modified user data, route off or profile'
+            Same ((Get-WitnessHash $witness) -ceq $dataHash -and (Get-WitnessHash $route) -ceq $markerHash -and (Get-WitnessHash $look) -ceq $lookHash) 'Upgrade modified user data, route off or profile'
             $record=[ordered]@{ id=$r.id; from=$base.version; to=$r.version; old_setup_sha256=$base.sha256; old_pe_sha256=$before; setup_sha256=$hit[0].sha256; installed_sha256=$after; installed_size=(Get-Item $newPe).Length; same_root=$true; arp_count=1; preserved=@('look','user-file','route-off','Start shortcut'); commit=$SourceCommit; run_id=$env:GITHUB_RUN_ID }
             $receipts.Add($record); Write-Host ('UPGRADE_RECEIPT '+(ConvertTo-Json -InputObject $record -Compress))
         } finally {
             $u=Join-Path $folder 'Uninstall.exe'
-            if (Test-Path -LiteralPath $u -PathType Leaf) { Run $u }
+            if (Test-Path -LiteralPath $u -PathType Leaf) { Invoke-TestSetup $u }
             # Check ownership before removing the disposable test witnesses.
-            Same ((H $witness) -ceq $dataHash) 'Uninstaller deleted unknown user data'
-            if (Test-Path -LiteralPath $route) { Same ((H $route) -ceq $markerHash) 'Changed route flag'; Remove-Item -LiteralPath $route }
+            Same ((Get-WitnessHash $witness) -ceq $dataHash) 'Uninstaller deleted unknown user data'
+            if (Test-Path -LiteralPath $route) { Same ((Get-WitnessHash $route) -ceq $markerHash) 'Changed route flag'; Remove-Item -LiteralPath $route }
             Remove-Item -LiteralPath $witness
             if ((Test-Path -LiteralPath $folder) -and !(Get-ChildItem -LiteralPath $folder -Force)) { [IO.Directory]::Delete($folder) }
             Same (!(Test-Path -LiteralPath $reg) -and !(Test-Path -LiteralPath $oldPe)) 'Owned registration remained'
@@ -91,5 +91,5 @@ try {
     }
 } finally {
     $receipts | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $EvidenceDir 'upgrade-results.json') -Encoding utf8NoBOM
-    if ((Test-Path -LiteralPath $look) -and (H $look) -ceq $lookHash) { Remove-Item -LiteralPath $look }
+    if ((Test-Path -LiteralPath $look) -and (Get-WitnessHash $look) -ceq $lookHash) { Remove-Item -LiteralPath $look }
 }
