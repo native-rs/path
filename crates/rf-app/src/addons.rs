@@ -232,9 +232,14 @@ fn proxy_url(server: &str) -> Option<String> {
     None
 }
 
+/// Resolve the same source for settings and the background fetch without exposing custom paths/URLs.
+pub(crate) fn catalog_location() -> String {
+    std::env::var("RUSTYFILES_ADDONS_MANIFEST").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| MANIFEST_URL.to_string())
+}
+
 /// Reads the list (blocking: call it off the UI thread).
 pub fn fetch_manifest() -> Result<Manifest, String> {
-    let from = std::env::var("RUSTYFILES_ADDONS_MANIFEST").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| MANIFEST_URL.to_string());
+    let from = catalog_location();
     let bytes = if from.starts_with("http://") || from.starts_with("https://") {
         let resp = agent().get(&from).call().map_err(|e| e.to_string())?;
         if resp.status().as_u16() != 200 {

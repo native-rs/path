@@ -330,6 +330,39 @@ try {
     Assert-Saved dock_enabled false
     $null = Until 'Dock worker ended' { !(Owned-Process $script:PathExe '\s--dock\b') } 20
     if (Is-Toggle $dependent) { throw 'Dock-only switch is still interactive while off' }
+    # Read the installed package's actual capabilities. Do not start a helper, elevate,
+    # install an add-on or change a Windows task in this test.
+    $message = { param([string]$Expected)
+        $tree = [System.Windows.Automation.AutomationElement]::FromHandle($script:RF.MainWindowHandle)
+        $cond = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty,$Expected)
+        @($tree.FindAll([System.Windows.Automation.TreeScope]::Descendants,$cond) | Where-Object { !$_.Current.IsOffscreen }).Count -gt 0
+    }
+    $manifestBefore = [Environment]::GetEnvironmentVariable('RUSTYFILES_ADDONS_MANIFEST','Process')
+    try {
+        [Environment]::SetEnvironmentVariable('RUSTYFILES_ADDONS_MANIFEST',$null,'Process')
+        Start-UI '--settings=addons/addons'
+        $null = Until 'Upstream third-party catalog attribution' { & $message "Source: gelenmedya’s third-party GitHub catalog. These are not Native Hub components. Installation is optional; downloads are checked against the catalog’s SHA-256." }
+        $autoAddon = 'Update add-ons automatically'
+        Assert-Toggle $autoAddon 0
+        # An empty/missing custom fixture must not hide the preference, download a tool or be attributed to upstream.
+        $env:RUSTYFILES_ADDONS_MANIFEST = Join-Path $profile 'absent-addon-catalog.json'
+        Start-UI '--settings=addons/addons'
+        $null = Until 'Custom catalog provenance visible' { & $message "A custom add-on catalog is in use, not the Native Hub catalog. Downloads are checked against this catalog’s SHA-256." }
+        Assert-Toggle $autoAddon 0
+        Click-Control $autoAddon
+        Assert-Toggle $autoAddon 1
+        Assert-Saved addons_auto_update true
+        Start-UI '--settings=addons/addons'
+        Assert-Toggle $autoAddon 1
+        Click-Control $autoAddon
+        Assert-Saved addons_auto_update false
+        Shot-Screen (Join-Path $Screenshots 'addon-catalog-unavailable.png')
+    } finally { [Environment]::SetEnvironmentVariable('RUSTYFILES_ADDONS_MANIFEST',$manifestBefore,'Process') }
+    if (Test-Path -LiteralPath (Join-Path $work 'rustyfiles-elevated.exe')) { throw 'Fixture no longer represents the release without the helper; update both branches of the UI check.' }
+    Start-UI '--settings=advanced/admin'
+    $null = Until 'Missing helper explanation with working disk-usage fallback' { & $message "The administrator helper is not included in this Path build. Disk usage stays available." }
+    if (Is-Toggle 'Features that need administrator rights') { throw 'A missing helper is offered as a working toggle' }
+    Shot-Screen (Join-Path $Screenshots 'admin-helper-unavailable.png')
     Write-Host "Path settings smoke: language en -> ru -> en, live theme $lightValue -> $darkValue, density $roomy -> $compact, accent, mouse and keyboard, startup, DirectLook and Dock."
 } catch {
     if ($script:RF -and !$script:RF.HasExited) {
