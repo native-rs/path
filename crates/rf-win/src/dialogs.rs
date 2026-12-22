@@ -167,6 +167,24 @@ pub fn set_sign_in_task(exe: &Path, on: bool) -> std::io::Result<()> {
     }
 }
 
+/// DirectLook has its own startup switch. Never overwrite another installation's Run command.
+pub fn set_directlook_start_with_windows(exe: &Path, on: bool) -> windows::core::Result<()> {
+    use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND};
+    let key = windows_registry::CURRENT_USER.create(RUN_KEY)?;
+    let command = format!("\"{}\" --background", exe.display());
+    match key.get_string("DirectLook") {
+        Ok(existing) if existing != command => {
+            if on { Err(windows::core::Error::from_hresult(ERROR_ALREADY_EXISTS.to_hresult())) } else { Ok(()) }
+        }
+        Ok(_) if on => Ok(()),
+        Ok(_) => key.remove_value("DirectLook"),
+        Err(e) if e.code() == ERROR_FILE_NOT_FOUND.to_hresult() => {
+            if on { key.set_string("DirectLook", command) } else { Ok(()) }
+        }
+        Err(e) => Err(e),
+    }
+}
+
 /// Run value `name` → `"exe" args…` (HKCU, no admin rights).
 pub fn set_start_with_windows_as(name: &str, exe: &Path, args: &[&str], on: bool) -> windows::core::Result<()> {
     let key = windows_registry::CURRENT_USER.create(RUN_KEY)?;

@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::theme::Palette;
@@ -175,9 +176,16 @@ fn switches() -> std::sync::MutexGuard<'static, BTreeMap<String, SwitchMotion>> 
     SWITCHES.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-/// The track and thumb of a switch, over glass. The caller adds the state word beside it. `toggle` runs on a click; a disabled switch
-/// takes none. Keyboard behaviour is the same as the classic switch's (it has none of its own).
+/// Standalone liquid switch (Quick Settings). Settings uses the same visual inside its wider focus/hit target.
 pub fn switch_track(id: ElementId, p: &Palette, on: bool, disabled: bool, toggle: impl Fn(&mut Window, &mut App) + 'static) -> AnyElement {
+    let group: SharedString = format!("liquid-switch-{id}").into();
+    switch_visual(id, p, on, disabled, group.clone()).group(group)
+        .when(!disabled, |track| track.cursor_pointer().tab_index(0).on_click(move |_, window, cx| toggle(window, cx)))
+        .into_any_element()
+}
+
+/// Presentation only. The caller owns focus, the named group, and activation.
+pub(crate) fn switch_visual(id: ElementId, p: &Palette, on: bool, disabled: bool, group: SharedString) -> Stateful<Div> {
     let now = Instant::now();
     let animate = crate::settings::animations();
     let (progress, running) = {
@@ -185,7 +193,6 @@ pub fn switch_track(id: ElementId, p: &Palette, on: bool, disabled: bool, toggle
         let m = all.entry(id.to_string()).or_insert_with(|| SwitchMotion::new(on, now));
         (m.see(on, now, animate), m.running(now, animate))
     };
-    let group: SharedString = format!("liquid-switch-{id}").into();
     let (rest, held) = (switch_thumb(progress, false), switch_thumb(progress, true));
     let mut thumb = div()
         .id(ElementId::from((id.clone(), "thumb")))
@@ -206,11 +213,8 @@ pub fn switch_track(id: ElementId, p: &Palette, on: bool, disabled: bool, toggle
             s
         });
     }
-    let mut track = div()
-        .id(id)
-        .group(group)
-        // Tab reaches the switch, Enter / Space flips it (as the classic one)
-        .tab_index(0)
+    div()
+        .id(ElementId::from((id, "visual")))
         .relative()
         .flex_shrink_0()
         .w(px(SW_W))
@@ -232,11 +236,7 @@ pub fn switch_track(id: ElementId, p: &Palette, on: bool, disabled: bool, toggle
             .left_0()
             .size_full(),
         )
-        .child(thumb);
-    if !disabled {
-        track = track.cursor_pointer().on_click(move |_, window, cx| toggle(window, cx));
-    }
-    track.into_any_element()
+        .child(thumb)
 }
 
 // ---------------------------------------------------------------- the slider
