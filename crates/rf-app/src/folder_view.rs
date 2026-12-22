@@ -10037,7 +10037,11 @@ fn same_root(root: &Path, path: &Path) -> bool {
 }
 
 fn empty_state(p: &Palette, icon: L, title: String, sub: &'static str, compact: bool) -> impl IntoElement {
+    let label = if sub.is_empty() { title.clone() } else { format!("{sub}: {title}") };
     v_flex()
+        .id("folder-content-state")
+        .role(Role::Status)
+        .aria_label(label)
         .flex_1()
         .size_full()
         .items_center()

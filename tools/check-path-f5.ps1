@@ -47,6 +47,11 @@ function HasLabel([string]$name) {
   $q=[System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty,$name)
   $null -ne $u.FindFirst([System.Windows.Automation.TreeScope]::Descendants,$q)
 }
+function HasStatusPrefix([string]$prefix) {
+  $tree=[System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
+  $names=$tree.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition) | ForEach-Object {$_.Current.Name}
+  @($names | Where-Object { $_ -and $_.StartsWith($prefix,[StringComparison]::Ordinal) }).Count -gt 0
+}
 function Go([string]$dir) { [PathAB]::Address($hwnd,$dir); [PathAB]::Enter($hwnd) }
 function UpdatedCount {
   if(!(Test-Path -LiteralPath $logFile)) {return 0}
@@ -114,14 +119,20 @@ try {
         try { $null=[IO.Directory]::GetFiles($small) } catch [System.UnauthorizedAccessException] { $denied=$true }
         if(!$denied){throw 'fixture did not deny listing'}
         [PathAB]::F5($hwnd)
-        $null=WaitFor { HasLabel "Couldn't open folder" } 'F5 error did not appear'
+        # v0.3.77 paints this message but doesn't expose a named UIA status. In both
+        # arms require the old sentinel row to disappear without navigating elsewhere.
+        $null=WaitFor { [PathAB]::Caption($hwnd).Contains('small-folder') -and !(Row 'sentinel') } 'denied F5 still showed the old row or left the folder'
+        if($arm -eq 'candidate') { $null=WaitFor { HasStatusPrefix "Couldn't open folder:" } 'accessible F5 error did not appear' }
       } finally { Set-Acl -LiteralPath $small -AclObject $acl }
       [PathAB]::F5($hwnd)
       $null=WaitFor { Row 'sentinel' } 'F5 did not recover after restoring folder access'
       Go $empty
-      $null=WaitFor { [PathAB]::Caption($hwnd).Contains('empty-folder') -and (HasLabel 'This folder is empty') } 'empty folder was not recognized'
+      $null=WaitFor { [PathAB]::Caption($hwnd).Contains('empty-folder') -and !(Row 'sentinel') } 'empty folder was not recognized'
+      if($arm -eq 'candidate') { $null=WaitFor { HasLabel 'This folder is empty' } 'empty status not exposed' }
+      # Both versions must actually complete F5 (not merely show a pre-existing blank viewport).
+      $emptyBefore=@(Select-String -LiteralPath $logFile -SimpleMatch 'live: update of 0 entries, relisted in').Count
       [PathAB]::F5($hwnd)
-      $null=WaitFor { (HasLabel 'This folder is empty') -and !(Row 'sentinel') } 'empty refresh retained a stale row'
+      $null=WaitFor { (@(Select-String -LiteralPath $logFile -SimpleMatch 'live: update of 0 entries, relisted in').Count -gt $emptyBefore) -and !(Row 'sentinel') } 'empty refresh did not complete cleanly'
       $data.cases += @{arm=$arm; block=$index; passed=@('rapid-F5','same-tab-navigation','denied-listing','restored-access','empty-folder')};Save
     } finally { if($job){$null=$job.StopAndWait(10000);$job.Dispose()}; InvokeSetup (Join-Path $target 'Uninstall.exe') @('/silent') }
   }
