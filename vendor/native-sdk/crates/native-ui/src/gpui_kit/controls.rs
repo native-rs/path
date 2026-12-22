@@ -4,8 +4,8 @@ use super::{Handler, NativeTheme, dip, fill, focus_stop, gpui_rgb, handler, pain
 use crate::{ButtonKind, Control, ICON_FONT, Icon, Interaction, Rgb};
 use gpui::{
     AnyView, App, ClickEvent, Context, Div, ElementId, FocusHandle, IntoElement, KeyDownEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, Render, RenderOnce, SharedString, Stateful,
-    Window, canvas, div, prelude::*, px, svg,
+    MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Render, RenderOnce, SharedString,
+    Stateful, Window, canvas, div, prelude::*, px, svg,
 };
 
 /// Command icon in the text colour `ink`.
@@ -125,12 +125,51 @@ pub(crate) fn pressable(
     element
 }
 
+impl NativeTheme {
+    /// Give an established control the shared focus ring and button semantics without
+    /// altering its resting layout. GPUI's tracked .on_click handles key-up and UIA too.
+    pub fn button_accessibility(
+        &self,
+        element: Stateful<Div>,
+        kind: ButtonKind,
+        id: SharedString,
+        label: SharedString,
+        focus: &FocusHandle,
+    ) -> Stateful<Div> {
+        let color = self
+            .tokens
+            .paint(
+                Control::Button(kind),
+                Interaction {
+                    keyboard_focus: true,
+                    ..Default::default()
+                },
+            )
+            .focus
+            .unwrap_or(self.tokens.colors.focus);
+        let width = px(f32::from(self.tokens.metrics.focus_width));
+        element
+            .track_focus(focus)
+            .role(gpui::Role::Button)
+            .accessibility_id(id)
+            .aria_label(label)
+            .focus_visible(move |style| {
+                style.shadow(vec![
+                    gpui::BoxShadow::new(px(0.), px(0.), gpui_rgb(color).into())
+                        .spread_radius(width)
+                        .inset(),
+                ])
+            })
+    }
+}
+
 /// A button with a label. One per screen is [`Button::primary`].
 #[derive(IntoElement)]
 pub struct Button {
     id: ElementId,
     label: SharedString,
     kind: ButtonKind,
+    compact_row_width: Option<Pixels>,
     icon: Option<Icon>,
     state: Interaction,
     focus: Option<(FocusHandle, bool)>,
@@ -144,6 +183,7 @@ impl Button {
             id: id.into(),
             label: label.into(),
             kind: ButtonKind::Quiet,
+            compact_row_width: None,
             icon: None,
             state: Interaction::default(),
             focus: None,
@@ -185,6 +225,17 @@ impl Button {
         self
     }
 
+    /// Opt in to a fixed-width compact table action. Normal buttons keep the theme height.
+    pub fn compact_row(self) -> Self {
+        self.compact_row_width(px(94.))
+    }
+
+    /// The compact table-row treatment, reserving room for a longer label.
+    pub fn compact_row_width(mut self, width: Pixels) -> Self {
+        self.compact_row_width = Some(width);
+        self
+    }
+
     /// The action is running: the button cannot be pressed again until it ends.
     pub fn busy(mut self, busy: bool) -> Self {
         self.state.busy = busy;
@@ -208,6 +259,7 @@ impl RenderOnce for Button {
         let theme = NativeTheme::get(cx).tokens;
         let control = Control::Button(self.kind);
         let paint = theme.paint(control, self.state);
+        let compact_row = self.compact_row_width.is_some();
         let padding = if self.kind == ButtonKind::Toolbar {
             theme.metrics.gap_sm
         } else {
@@ -222,9 +274,20 @@ impl RenderOnce for Button {
             window,
             cx,
         )
-        .h(dip(theme.metrics.button_height))
+        .h(if compact_row {
+            px(29.)
+        } else {
+            dip(theme.metrics.button_height)
+        })
         .max_w_full()
-        .px(dip(padding))
+        .px(if compact_row { px(8.) } else { dip(padding) })
+        .when_some(self.compact_row_width, |d, width| {
+            d.w(width).justify_center()
+        })
+        .when(
+            compact_row && self.kind == ButtonKind::Quiet && !self.state.disabled,
+            |d| d.bg(gpui_rgb(theme.colors.paper)),
+        )
         .gap(dip(theme.metrics.gap_sm))
         .children(self.icon.map(|icon| icon_in(icon, paint.text, cx)))
         .child(div().min_w_0().truncate().child(self.label))

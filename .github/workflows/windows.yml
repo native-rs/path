@@ -102,7 +102,7 @@ jobs:
           $version = (Get-Content installer/preview-version.txt -Raw).Trim()
           ./tools/check-path-install.ps1 -Setup $setup -Version $version
       - name: Check normal keyboard routes with and without the released companion installers
-        if: ((github.event_name == 'pull_request' && (github.head_ref == 'path/standalone-local-companions' || startsWith(github.head_ref, 'release/path-') || github.head_ref == 'sdk/path-runtime-pins')) || (github.event_name == 'workflow_dispatch' && inputs.check_ui) || github.ref == 'refs/heads/main')
+        if: ((github.event_name == 'pull_request' && (github.head_ref == 'path/standalone-local-companions' || startsWith(github.head_ref, 'release/path-') || startsWith(github.head_ref, 'sdk/path-runtime-'))) || (github.event_name == 'workflow_dispatch' && inputs.check_ui) || github.ref == 'refs/heads/main')
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -123,7 +123,7 @@ jobs:
             if (!$p.WaitForExit(60000) -or $p.ExitCode -ne 0) { throw 'Path uninstall did not complete' }
           }
       - uses: actions/upload-artifact@v4
-        if: always() && ((github.event_name == 'pull_request' && (github.head_ref == 'path/standalone-local-companions' || startsWith(github.head_ref, 'release/path-') || github.head_ref == 'sdk/path-runtime-pins')) || (github.event_name == 'workflow_dispatch' && inputs.check_ui) || github.ref == 'refs/heads/main')
+        if: always() && ((github.event_name == 'pull_request' && (github.head_ref == 'path/standalone-local-companions' || startsWith(github.head_ref, 'release/path-') || startsWith(github.head_ref, 'sdk/path-runtime-'))) || (github.event_name == 'workflow_dispatch' && inputs.check_ui) || github.ref == 'refs/heads/main')
         with:
           name: path-standalone-ui
           path: ${{ runner.temp }}/path-local-handoff-ui/**/*.png
@@ -138,13 +138,13 @@ jobs:
           retention-days: 7
           if-no-files-found: warn
       - name: Check Path sidebar hover and integration settings on the candidate desktop
-        if: (github.event_name == 'pull_request' && (github.head_ref == 'path/0.3.71-windows-integration' || github.head_ref == 'sdk/path-runtime-pins' || startsWith(github.head_ref, 'release/path-'))) || (github.event_name == 'workflow_dispatch' && inputs.check_ui)
+        if: (github.event_name == 'pull_request' && (github.head_ref == 'path/0.3.71-windows-integration' || startsWith(github.head_ref, 'sdk/path-runtime-') || startsWith(github.head_ref, 'release/path-'))) || (github.event_name == 'workflow_dispatch' && inputs.check_ui)
         shell: pwsh
         run: |
           $binary = (Resolve-Path target/x86_64-pc-windows-msvc/fast/Path.exe).Path
           ./tools/check-path-ui.ps1 -Binary $binary -Screenshots "$env:RUNNER_TEMP/path-ui"
       - uses: actions/upload-artifact@v4
-        if: always() && ((github.event_name == 'pull_request' && (github.head_ref == 'path/0.3.71-windows-integration' || github.head_ref == 'sdk/path-runtime-pins' || startsWith(github.head_ref, 'release/path-'))) || (github.event_name == 'workflow_dispatch' && inputs.check_ui))
+        if: always() && ((github.event_name == 'pull_request' && (github.head_ref == 'path/0.3.71-windows-integration' || startsWith(github.head_ref, 'sdk/path-runtime-') || startsWith(github.head_ref, 'release/path-'))) || (github.event_name == 'workflow_dispatch' && inputs.check_ui))
         with:
           name: path-settings-screenshots
           path: ${{ runner.temp }}/path-ui

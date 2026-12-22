@@ -236,3 +236,122 @@ fn stored_profiles_recover_only_unsupported_values() {
     assert_eq!(Profile::from_stored("dark\n").mode, ThemeMode::Dark);
     assert_eq!(Profile::from_stored(&saved.stored()), saved);
 }
+
+#[test]
+fn file_kind_follows_the_extension() {
+    use native_ui::FileKind::{self, *};
+    for (name, folder, kind) in [
+        ("Отчёт.PDF", false, Pdf),
+        ("C:\\Docs.v2\\table.csv", false, Sheet),
+        ("a/b.docx", false, Word),
+        ("archive.tar.gz", false, Text),
+        ("dir.pdf/readme", false, Text),
+        ("Папка.xlsx", true, Folder),
+    ] {
+        assert_eq!(FileKind::of(name, folder), kind, "{name}");
+    }
+    for kind in FileKind::ALL {
+        assert!(kind.svg().starts_with(b"<svg"));
+    }
+}
+
+#[test]
+fn every_program_has_its_own_accent() {
+    let apps = [
+        "hub", "path", "pack", "flow", "clip", "run", "srez", "shell", "ctrl", "shift",
+    ];
+    let accents: std::collections::HashSet<_> =
+        apps.iter().map(|app| Accent::of_app(app)).collect();
+    assert_eq!(accents.len(), apps.len());
+    assert_eq!(Accent::of_app("hub"), Accent::Graphite);
+    assert_eq!(Accent::of_app("pack"), Accent::Orange);
+    assert_eq!(Accent::of_app("unknown"), Accent::Graphite);
+    assert_eq!(Profile::of_app("flow").accent, Accent::Green);
+}
+
+/// The selected row takes the hue of the accent and stays a row: text reads on it and it
+/// is not mistaken for a hovered one.
+#[test]
+fn selected_row_is_tinted_and_reads() {
+    let custom = [0xff0000, 0xffff00, 0x0000ff, 0xffffff, 0x000000]
+        .map(|hex| Accent::Custom(Rgb::from_hex(hex)));
+    for accent in Accent::ALL.iter().copied().chain(custom) {
+        for dark in [false, true] {
+            let theme = Profile {
+                accent,
+                ..Profile::DEFAULT
+            }
+            .theme(dark);
+            let colors = theme.colors;
+            assert!(
+                colors.ink.contrast(colors.selected) >= 7.0,
+                "{accent:?}, dark {dark}: text on the selected row"
+            );
+            assert!(
+                colors.selected.contrast(colors.hover) >= 1.2,
+                "{accent:?}, dark {dark}: the selected row reads as hovered"
+            );
+            assert_eq!(
+                accent == Accent::Graphite,
+                colors.selected == Theme::for_scheme(theme.scheme).colors.selected
+            );
+        }
+    }
+}
+
+#[test]
+fn each_program_keeps_its_own_accent_in_the_shared_profile() {
+    let shared = "theme=dark\naccent=rose\ndensity=compact\n";
+    // Nothing chosen: the program's own colour, the rest is common.
+    let pack = Profile::from_stored_for(shared, "pack");
+    assert_eq!(
+        (pack.mode, pack.accent, pack.density),
+        (ThemeMode::Dark, Accent::Orange, Density::Compact)
+    );
+    let custom = Accent::Custom(Rgb::from_hex(0x3a7d44));
+    let chosen = Profile::with_app_accent(shared, "pack", Some(custom));
+    assert_eq!(Profile::from_stored_for(&chosen, "pack").accent, custom);
+    assert_eq!(
+        Profile::from_stored_for(&chosen, "flow").accent,
+        Accent::Green
+    );
+    assert_eq!(Profile::app_accent(&chosen, "pack"), Some(custom));
+    // Choosing again replaces the line; the common lines stay.
+    let again = Profile::with_app_accent(&chosen, "pack", Some(Accent::Teal));
+    assert_eq!(again.matches("accent.pack=").count(), 1);
+    assert_eq!(
+        Profile::from_stored_for(&again, "pack").accent,
+        Accent::Teal
+    );
+    assert_eq!(Profile::with_app_accent(&again, "pack", None), shared);
+    // A value from a newer release falls back to the program's own colour.
+    assert_eq!(
+        Profile::from_stored_for("accent.pack=neon\n", "pack").accent,
+        Accent::Orange
+    );
+}
+
+#[test]
+fn colour_wheel_maps_hue_and_saturation_both_ways() {
+    for (hue, saturation, hex) in [
+        (0.0, 1.0, 0xff0000),
+        (120.0, 1.0, 0x00ff00),
+        (240.0, 1.0, 0x0000ff),
+        (60.0, 1.0, 0xffff00),
+        (0.0, 0.0, 0xffffff),
+        (360.0, 1.0, 0xff0000),
+        (-120.0, 1.0, 0x0000ff),
+    ] {
+        assert_eq!(Rgb::from_wheel(hue, saturation), Rgb::from_hex(hex));
+    }
+    for hue in (0..360).step_by(5) {
+        for saturation in [0.25, 0.5, 0.75, 1.0] {
+            let (h, s) = Rgb::from_wheel(hue as f32, saturation).wheel();
+            assert!((h - hue as f32).abs() < 1.5, "hue {hue} came back as {h}");
+            assert!((s - saturation).abs() < 0.01);
+        }
+    }
+    // Brightness is not on the wheel: a dark colour sits where its bright form does.
+    let (h, s) = Rgb::from_hex(0x7f0000).wheel();
+    assert_eq!((h, s), (0.0, 1.0));
+}

@@ -1,0 +1,8 @@
+# One user choice, one action
+
+For a button that already has a Windows or standalone implementation, the owner keeps its own explicit preference. An installation (or discovery of the first matching provider) is not consent. The preference names a component, not a program path. No second registry and no resident Shell are required.
+
+1. On the click, call `Catalog::plan_route(caller, capability, selected)`. With no preference, a globally disabled caller/provider, an absent application or a missing declared capability, the result is `Stock(reason)`. No request has been sent. Call the existing Windows/standalone implementation once.
+2. On `Forward(request)`, use the existing Bridge dispatcher or SDK catalog. They recheck the same installation, action and global opt-out. Validating previously discovered state only when drawing a menu is insufficient. Product-specific ownership checks (e.g. comparing an installer receipt) still apply; catalog discovery itself is **not** an attestation of an application binary.
+3. An accepted request is not a cue to open Windows as well. If the broker connection fails after sending or an acknowledgement is lost, do not replay the action. Transfer submission is outside this interface.
+4. The owner of a global hotkey/policy is responsible for releasing and reacquiring **only what that process owns**. The common `.off` marker expresses desired state, not evidence that a running process released a hotkey. Applying a change live requires an explicit positive response bound to the identity of the installed running instance. An older non-acknowledging component must be shown as pending, not “released”; never kill an unrelated process or reset a foreign setting. A fresh start must still honor `.off`.
