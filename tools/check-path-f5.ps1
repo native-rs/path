@@ -130,11 +130,37 @@ try {
       $null=WaitFor { [PathAB]::Caption($hwnd).Contains('empty-folder') -and !(Row 'sentinel') } 'empty folder was not recognized'
       if($arm -eq 'candidate') { $null=WaitFor { HasLabel 'This folder is empty' } 'empty status not exposed' }
       # Both versions must actually complete F5 (not merely show a pre-existing blank viewport).
-      $emptyBefore=@(Select-String -LiteralPath $logFile -SimpleMatch 'live: update of 0 entries, relisted in').Count
+      # An empty listing takes Navigate's terminal trace in both builds: no retained rows to soft-swap.
+      # Establish that initial navigation completed first; then demand a NEW terminal result after F5.
+      $null=WaitFor { (Select-String -LiteralPath $logFile -SimpleMatch 'live: listed 0 entries in ' -Quiet) } 'initial empty enumeration was not finished'
+      $emptyBefore=@(Select-String -LiteralPath $logFile -SimpleMatch 'live: listed 0 entries in ').Count
       [PathAB]::F5($hwnd)
-      $null=WaitFor { (@(Select-String -LiteralPath $logFile -SimpleMatch 'live: update of 0 entries, relisted in').Count -gt $emptyBefore) -and !(Row 'sentinel') } 'empty refresh did not complete cleanly'
-      $data.cases += @{arm=$arm; block=$index; passed=@('rapid-F5','same-tab-navigation','denied-listing','restored-access','empty-folder')};Save
+      $null=WaitFor { (@(Select-String -LiteralPath $logFile -SimpleMatch 'live: listed 0 entries in ').Count -gt $emptyBefore) -and !(Row 'sentinel') } 'empty refresh did not complete cleanly'
+      # The current folder may vanish between F5 and the watcher. Either an explicit error here
+      # or going back to the known parent is valid; showing stale files or a different location isn't.
+      $goneName="deleted-$index"; $gone=Join-Path $root $goneName
+      $null=New-Item -ItemType Directory -Path $gone
+      [IO.File]::WriteAllText((Join-Path $gone 'delete-me.txt'),'owned fixture')
+      Go $gone
+      $null=WaitFor { ([PathAB]::Caption($hwnd).Contains($goneName)) -and (Row 'delete-me') } 'deleted-folder fixture not loaded'
+      [IO.File]::Delete((Join-Path $gone 'delete-me.txt')); [IO.Directory]::Delete($gone)
+      [PathAB]::F5($hwnd)
+      $null=WaitFor {
+        $cap=[PathAB]::Caption($hwnd)
+        $parent=($cap.Contains([IO.Path]::GetFileName($root)) -and [PathAB]::VisibleRowExact($hwnd,'small-folder','small-folder'))
+        $errorHere=($cap.Contains($goneName) -and ($arm -eq 'base' -or (HasStatusPrefix "Couldn't open folder:")))
+        !(Row 'delete-me') -and ($parent -or $errorHere)
+      } 'deleted folder exposed stale rows, lost its parent, or had no error'
+      $data.cases += @{arm=$arm; block=$index; passed=@('rapid-F5','same-tab-navigation','denied-listing','restored-access','empty-folder','deleted-folder')};Save
     } finally { if($job){$null=$job.StopAndWait(10000);$job.Dispose()}; InvokeSetup (Join-Path $target 'Uninstall.exe') @('/silent') }
   }
   if($data.rows.Count -ne 40 -or $data.cases.Count -ne 4){throw 'incomplete A/B sequence'}
+  foreach($label in 'base','candidate') {
+    $rows=@($data.rows | Where-Object { $_.arm -eq $label }); if($rows.Count -ne 20){throw 'incomplete benchmark arm'}
+    foreach($metric in 'observed_ms','job_cpu_ms','private_before','sampled_private_peak','private_growth') {
+      $sorted=@($rows | ForEach-Object { [double]$_[$metric] } | Sort-Object)
+      $median=($sorted[9]+$sorted[10])/2; $p95=$sorted[18]
+      Write-Host ("F5 AB {0} {1}: n=20 p50={2:F2} p95={3:F2}" -f $label,$metric,$median,$p95)
+    }
+  }
 } catch { $data.error=$_.Exception.Message; throw } finally { Save }
