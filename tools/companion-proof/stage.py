@@ -51,7 +51,7 @@ def main(source, destination):
         for n in needed:
             need(z.getinfo(n).file_size <= (32*1024**2 if n.endswith(".exe") else 65536), "oversized entry")
         build=read(z,"companion-outputs/proof.json"); clean=read(z,"companion-clean/results.json"); upgrades=read(z,"companion-upgrades/upgrade-results.json")
-        need(build["path_commit"]==seal["path_source"] and build["sdk_pin"]==seal["sdk"] and build["design_pin"]==seal["design"],"source mismatch")
+        need(build["path_commit"]==seal["path_source"] and build["sdk_pin"]==seal["sdk"] and build["setup_sdk"]==seal["setup_sdk"] and build["runtime_source"]==seal["runtime_source"] and build["design_pin"]==seal["design"],"source mismatch")
         rec={r["id"]:r for r in clean if r.get("step")=="installed-pe-receipt"}
         before={r["id"]:r for r in upgrades}
         need(len(rec)==3 and len(before)==3 and any(r.get("result")=="PASS" for r in clean),"missing install/upgrade proof")
@@ -70,7 +70,7 @@ def main(source, destination):
                 need(len(v)==ln and sha(v)==d and (not ext or v.decode("ascii").splitlines()==[a["sha256"]+"  "+name]),"asset mismatch")
                 (dest/(name+ext)).write_bytes(v)
             out.append(dict(a,release_name=name,baseline_pe_sha256=u["old_pe_sha256"]))
-        evidence={"schema":1,"kind":"review-only","path_source":seal["path_source"],"runtime_sdk":seal["sdk"],"setup_sdk":seal["sdk"],"design":seal["design"],"apps":out,"source_run":seal["run"]}
+        evidence={"schema":1,"kind":"review-only","path_source":seal["path_source"],"runtime_sdk":seal["sdk"],"setup_sdk":seal["setup_sdk"],"design":seal["design"],"apps":out,"source_run":seal["run"]}
         (ev/"build.json").write_text(json.dumps(evidence,indent=2)+"\n")
         (ev/"clean.json").write_text(json.dumps({"clean":clean,"upgrade012":upgrades},indent=2)+"\n")
 

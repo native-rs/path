@@ -1,18 +1,18 @@
 {
-  "path_source": "dd8e0157edaf8fa6535796fcda9de3cb37fd10bc",
-  "run": 50995142802,
-  "job": 157434717665,
-  "artifact": 17520048547,
-  "zip_sha256": "35bf7f90f4aea433499e62dc2592aa5425441627399d2316c84786807ac0c26e",
-  "zip_size": 22248717,
+  "path_source": "8dcf947dfbbf8f2b9254df8222c6c04709ad7701",
+  "run": 50998583960,
+  "job": 157445929231,
+  "artifact": 17522231300,
+  "zip_sha256": "02170629382e40fe2755b5864fad224cea872aa36e8dea420022179d6ce69bd0",
+  "zip_size": 22273673,
   "sdk": "67d01a2783b73f288c7a04e0262c3ce936ded147",
   "design": "e488e7f63f20c4ba1b91cd7e6abf94af548e8d39",
   "apps": [
     {
       "slug": "peek",
-      "sha256": "5953614f2410624bfe7aaf4ea9bb0f9bdc5ba36f9ae9f985da823902f8487993",
-      "size": 8342677,
-      "sidecar_sha256": "ffe31d645bcc3a1e41bb37f24b980598da6b73df364b2f4834f8c2a915702feb",
+      "sha256": "3f0df10627c54c9c3f80deb0eeda25b1031005ffffbc1089a537a4c6beb5e5fc",
+      "size": 8360085,
+      "sidecar_sha256": "0cdd303773ed7b73f6f08144127a88b7ecdece765f3d69e6265fd3be04e9d1f9",
       "sidecar_size": 100,
       "exe_sha256": "5780137cbacd9ecd072d975441e86a4b2bc0aca525a1a95d52595526e4b2a72a",
       "exe_size": 18410496,
@@ -21,9 +21,9 @@
     },
     {
       "slug": "find",
-      "sha256": "d8eb6768cb025699c228f956f4bfa0e64bedbe09926fe3d2436be62fa383000f",
-      "size": 8324482,
-      "sidecar_sha256": "5c1f5bd568ebc9c5d96fc6f7c72ee8c8f57233c7e47ee46e3dfb1eb87dbb248d",
+      "sha256": "4b5e666c03966def3414679dcee3bfa09690f29377b17d7c629d489d645c0a8d",
+      "size": 8341890,
+      "sidecar_sha256": "c0eb96c7afd2025e225e1cf5843370837ccf0bf6d136b2c9827d70200b36a55e",
       "sidecar_size": 100,
       "exe_sha256": "936e2a0b240f80957fc0de606e11efc1592d32fba189ba35515fee4a70300a4f",
       "exe_size": 18398208,
@@ -32,14 +32,16 @@
     },
     {
       "slug": "disk",
-      "sha256": "f8845f1e8c6cddb6b339c73853c59ae54a6a3e3a8734170a64f485a68e3960f5",
-      "size": 8338980,
-      "sidecar_sha256": "46fddc02186fb18c8ac547438dcc39aa1abe98ba4ce6553cc376784dce6690be",
+      "sha256": "0699f8040656d3ae9471ab54155f726d8a2c8402f35ea80870c7c76955ebdc82",
+      "size": 8356388,
+      "sidecar_sha256": "394ea0ce3cbfbd797cb24458748803e27ff5267570fbb4869b07f14fb1f7075d",
       "sidecar_size": 100,
       "exe_sha256": "530bb08f4f30cf95cecc60ce1d699452db3d11161da9e619829c85ac38325a5a",
       "exe_size": 18411008,
       "info_sha256": "727e627e9faa3002020d75caf2c4ef0d78dbca9df5b92b9ce9cc527cfebeef62",
       "info_size": 361
     }
-  ]
+  ],
+  "runtime_source": "dd8e0157edaf8fa6535796fcda9de3cb37fd10bc",
+  "setup_sdk": "3918f7b28b87526802d9d685ae183eee7425b105"
 }

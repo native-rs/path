@@ -1,5 +1,5 @@
 # One hosted VM per condition. Never remove any real installation or launch a registry command.
-param([ValidateSet('normal','locked','modified')][string]$Scenario,[ValidateSet('Peek','Find','Disk')][string]$Name,[ValidateSet('nsis','sdk')][string]$Baseline)
+param([ValidateSet('normal','locked','modified','foreign')][string]$Scenario,[ValidateSet('Peek','Find','Disk')][string]$Name,[ValidateSet('nsis','sdk')][string]$Baseline)
 $ErrorActionPreference='Stop'
 $slug=$Name.ToLowerInvariant()
 $bin="$slug.exe"
@@ -26,7 +26,7 @@ $menu=Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'Microsoft\Win
 $marker=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) "native\components\native.$slug.off"
 $settings=Join-Path ([Environment]::GetFolderPath('ApplicationData')) "native\$slug\qa-settings.json"
 $core=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'native\core\settings.v1.json'
-$rec=[ordered]@{component=$Name; scenario=$Scenario; baseline=$previous; platform='Windows Server hosted x64'; candidate_run=50995142802; replay_run=$env:GITHUB_RUN_ID; candidate_source='dd8e0157edaf8fa6535796fcda9de3cb37fd10bc'; gate='not-reached'}
+$rec=[ordered]@{component=$Name; scenario=$Scenario; baseline=$previous; platform='Windows Server hosted x64'; candidate_run=50998583960; replay_run=$env:GITHUB_RUN_ID; candidate_source='8dcf947dfbbf8f2b9254df8222c6c04709ad7701'; gate='not-reached'}
 function Hash($p) { (Get-FileHash -LiteralPath $p).Hash.ToLowerInvariant() }
 function WaitCode($exe,$flag) {
     $p=Start-Process -FilePath $exe -ArgumentList $flag -PassThru
@@ -53,8 +53,8 @@ try {
     $output=Join-Path $env:RUNNER_TEMP 'candidate'
     $receipt=Get-Content -Raw -LiteralPath (Join-Path $output 'evidence/build.json')|ConvertFrom-Json
     if($receipt.runtime_sdk -cne '67d01a2783b73f288c7a04e0262c3ce936ded147' -or
-       $receipt.setup_sdk -cne '67d01a2783b73f288c7a04e0262c3ce936ded147' -or
-       $receipt.path_source -cne 'dd8e0157edaf8fa6535796fcda9de3cb37fd10bc'){throw 'Unreviewed source pin'}
+       $receipt.setup_sdk -cne '3918f7b28b87526802d9d685ae183eee7425b105' -or
+       $receipt.path_source -cne '8dcf947dfbbf8f2b9254df8222c6c04709ad7701'){throw 'Unreviewed source pin'}
     if ($receipt.design -cne 'e488e7f63f20c4ba1b91cd7e6abf94af548e8d39') { throw 'Wrong Design source' }
     $ap=@($receipt.apps|Where-Object {$_.slug -ceq $slug})
     if($ap.Count -ne 1 -or $ap[0].release_name -cne "$Name-Preview-Setup-0.1.3-x64.exe") {throw 'Expected exactly one Hub-compatible candidate'}
@@ -82,6 +82,11 @@ try {
     if(!(Test-Path $core)) { $null=New-Item -Force -ItemType Directory -Path (Split-Path $core -Parent); [IO.File]::WriteAllText($core,'{"theme":"dark","fixture":"preserve"}') }
     [IO.File]::WriteAllText((Join-Path $dir 'my-note.txt'),'leave this unknown file alone')
     if ($Scenario -eq 'modified') { [IO.File]::AppendAllText((Join-Path $dir 'native.json'), " ") }
+    if ($Scenario -ceq 'foreign') {
+        $collision=Join-Path $dir 'inter-OFL.txt'
+        if ((Test-Path -LiteralPath $collision) -or $Baseline -cne 'nsis') {throw 'Expected new unowned filename in legacy baseline'}
+        [IO.File]::WriteAllText($collision,'personal file, not the package license')
+    }
     $a=Snap
     if($a.values.DisplayVersion[1] -cne $previous -or $a.arpRows.Count -ne 1 -or $a.menu.Count -ne 1 -or $a.installs.Count -ne 1){throw 'Bad old baseline'}
     if ($Baseline -ceq 'nsis') {
@@ -94,11 +99,19 @@ try {
     try {$rec.exit=WaitCode $candidate '/silent'} finally {if($lock){$lock.Dispose()}}
     $b=Snap
     $rec.before=$a; $rec.after=$b
+    $setupLog=Join-Path $env:LOCALAPPDATA ("native/setup/native."+$slug+".log")
+    if(Test-Path -LiteralPath $setupLog) { Get-Content -LiteralPath $setupLog -Encoding utf8 -Tail 4 | ForEach-Object { Write-Host ("Installer: "+$_) } }
     $rec.settings_unchanged=(($a.settings -join ':') -ceq ($b.settings -join ':')) -and ($a.files['my-note.txt'] -ceq $b.files['my-note.txt'])
     $rec.one_identity=($b.arpRows.Count -eq 1 -and $b.arpRows[0] -ceq $arpName -and $b.installs.Count -eq 1 -and $b.installs[0] -ieq (Join-Path $dir $bin) -and $b.menu.Count -eq 1)
     if($Scenario -ne 'normal'){
        $rec.exact_rollback=(($a|ConvertTo-Json -Depth 8 -Compress) -ceq ($b|ConvertTo-Json -Depth 8 -Compress))
        if($rec.exit -eq 0 -or !$rec.exact_rollback) {$rec.gate='FAIL-not-atomic';throw 'NO-GO: failed upgrade must preserve original bytes/ARP'}
+       if ($Scenario -ceq 'locked') {
+           if ((WaitCode $candidate '/silent') -ne 0) {throw 'Releasing the lock did not make the identical installer work'}
+           $retried=Snap
+           if ($retried.values.DisplayVersion[1] -cne '0.1.3' -or $retried.files[$bin] -cne $sealedApp[0].exe_sha256 -or $retried.files['native.json'] -cne $sealedApp[0].info_sha256 -or $retried.arpRows.Count -ne 1 -or $retried.installs.Count -ne 1 -or ($retried.settings -join ':') -cne ($a.settings -join ':') -or $retried.files['my-note.txt'] -cne $a.files['my-note.txt']) {throw 'Retry after release is not an in-place migration'}
+           $rec.unlocked_retry='PASS'
+       }
     } else {
        $rec.actual_pe=$b.files[$bin]; $rec.expected_pe=$ap[0].exe_sha256
        if ($rec.actual_pe -cne $sealedApp[0].exe_sha256 -or (Get-Item (Join-Path $dir $bin)).Length -ne $sealedApp[0].exe_size -or $b.files['native.json'] -cne $sealedApp[0].info_sha256 -or (Get-Item (Join-Path $dir 'native.json')).Length -ne $sealedApp[0].info_size) {throw 'Installed PE or native.json no longer matches first clean install'}
