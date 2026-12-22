@@ -1,0 +1,111 @@
+name: Path cache and idle regression checks
+on:
+  pull_request:
+    paths:
+      - 'crates/rf-app/src/workspace.rs'
+      - 'crates/rf-app/src/image_cache.rs'
+      - 'tools/ui-idle-qa/**'
+      - '.github/workflows/path-ui-idle.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  badge:
+    runs-on: windows-2025
+    timeout-minutes: 70
+    env:
+      CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Test warm hits and cold requests using production cache methods
+        run: python tools/ui-idle-qa/check.py
+      - name: Trace only the candidate watcher in this disposable checkout
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Hosted fixture only' }
+          $src = 'crates/rf-app/src/workspace.rs'
+          $code = [IO.File]::ReadAllText($src)
+          $start = 'self.renderer_badge_watch = Some(cx.spawn(async move |this, cx| {'
+          $tick = 'cx.background_executor().timer(std::time::Duration::from_millis(800)).await;'
+          $sig = $start + [Environment]::NewLine + '                loop {'
+          if (!$code.Contains($sig)) { $sig = $start + [char]10 + '                loop {' }
+          if (!$code.Contains($sig)) { throw 'Candidate watcher not found' }
+          $i = $code.IndexOf($tick, $code.IndexOf($sig))
+          if ($i -lt 0 -or $i - $code.IndexOf($sig) -gt 300) { throw 'Wrong timer hook' }
+          $insert = $i + $tick.Length
+          $code = $code.Insert($insert, [char]10 + '                    log::info!("qa-renderer-badge: tick");')
+          [IO.File]::WriteAllText($src, $code, [Text.UTF8Encoding]::new($false))
+      - name: Build Path only
+        shell: pwsh
+        run: |
+          cargo build --locked --profile fast --target x86_64-pc-windows-msvc -p path-app --bin Path
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Open a real folder and close the window while Path stays alive
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = (Resolve-Path 'target/x86_64-pc-windows-msvc/fast/Path.exe').Path
+          $root = Join-Path $env:RUNNER_TEMP 'badge-fixture'
+          $fixture = Join-Path $root 'Path Badge Fixture'
+          New-Item -ItemType Directory -Path $fixture -Force | Out-Null
+          'fixture' | Set-Content -LiteralPath (Join-Path $fixture 'file.txt')
+          function Count-Ticks([string]$log) {
+            if (!(Test-Path -LiteralPath $log)) { return 0 }
+            return @(Select-String -LiteralPath $log -SimpleMatch 'qa-renderer-badge: tick').Count
+          }
+          foreach ($visible in @($false, $true)) {
+            $profile = Join-Path $root "visible-$visible"
+            New-Item -ItemType Directory -Path $profile -Force | Out-Null
+            $log = Join-Path $profile 'Path.log'
+            $settings = @(
+              'locale = "en"', 'backdrop = "solid"', 'auto_update = false',
+              'catch_explorer_windows = false', 'run_in_background = true',
+              'dock_enabled = false', 'directlook_enabled = false', 'name_index = false',
+              'quick_setup_closed = true', 'show_statusbar = true',
+              "show_perf_info = $($visible.ToString().ToLowerInvariant())"
+            )
+            $settings | Set-Content -LiteralPath (Join-Path $profile 'settings.toml') -Encoding utf8NoBOM
+            $p = Start-Process -FilePath $exe -ArgumentList ('"' + $fixture + '"') -Environment @{
+              PATH_CONFIG_DIR = $profile
+              RUSTYFILES_CONFIG_DIR = $profile
+              RUSTYFILES_MULTI_INSTANCE = '1'
+              RUSTYFILES_NO_INDEX = '1'
+              RUST_LOG = 'info'
+            } -PassThru
+            try {
+              $ready = $false
+              for ($i=0; $i -lt 100; $i++) {
+                $p.Refresh()
+                if ($p.HasExited) { throw 'Path exited during startup' }
+                if ($p.MainWindowHandle -ne [IntPtr]::Zero -and $p.MainWindowTitle.StartsWith('Path Badge Fixture')) { $ready=$true; break }
+                Start-Sleep -Milliseconds 150
+              }
+              if (!$ready) { throw 'Fixture folder window never appeared' }
+              Start-Sleep -Milliseconds 3000
+              $before = Count-Ticks $log
+              if (!$visible -and $before -ne 0) { throw 'Hidden badge kept polling' }
+              if ($visible -and $before -lt 2) { throw 'Visible badge did not poll' }
+              if (!$p.CloseMainWindow()) { throw 'Failed to close the folder normally' }
+              for ($i=0; $i -lt 40; $i++) {
+                $p.Refresh()
+                if ($p.HasExited) { throw 'Background process exited' }
+                if ($p.MainWindowHandle -eq [IntPtr]::Zero) { break }
+                Start-Sleep -Milliseconds 100
+              }
+              if ($p.MainWindowHandle -ne [IntPtr]::Zero) { throw 'Folder window did not close' }
+              $closed = Count-Ticks $log
+              Start-Sleep -Milliseconds 2650
+              $p.Refresh()
+              if ($p.HasExited) { throw 'Endpoint did not keep Path in background' }
+              $after = Count-Ticks $log
+              if ($after -ne $closed) { throw "Closed window's watcher remained: $closed -> $after" }
+              Write-Host "visible=$visible live_ticks=$before after_close=$closed final=$after pid_alive=true"
+            } finally {
+              if (!$p.HasExited) { Stop-Process -Id $p.Id }
+              $p.Dispose()
+            }
+          }
