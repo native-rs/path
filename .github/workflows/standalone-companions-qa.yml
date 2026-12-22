@@ -1,14 +1,13 @@
 name: Build and verify standalone companions (no publish)
 on:
   push:
-    branches: ['qa/companions-independent-packaging-20261218']
-    paths: ['.github/workflows/standalone-companions-qa.yml']
+    branches: ['qa/companions-independent-packaging-20261218', 'candidate/companions-sdk-design-211']
 permissions:
   contents: read
 jobs:
   verify:
     runs-on: windows-2025
-    timeout-minutes: 45
+    timeout-minutes: 65
     env:
       CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
       CARGO_BUILD_JOBS: '2'
@@ -66,6 +65,8 @@ jobs:
           $env:CARGO_TARGET_DIR = "$env:RUNNER_TEMP/companion-target"
           cargo build --manifest-path preview/companions-sdk1/Cargo.toml --locked --profile fast --target x86_64-pc-windows-msvc --bins
           if ($LASTEXITCODE -ne 0) { throw 'Companion build failed' }
+          cargo test --manifest-path preview/companions-sdk1/Cargo.toml --locked --profile fast --target x86_64-pc-windows-msvc --bin Peek
+          if ($LASTEXITCODE -ne 0) { throw 'Companion test suite failed' }
           cargo build --manifest-path checked-sdk/Cargo.toml --locked --release --target x86_64-pc-windows-msvc -p native-setup --bin native-setup
           if ($LASTEXITCODE -ne 0) { throw 'SDK packer build failed' }
       - name: Pack exact outputs, verify payloads, exercise clean install and owned uninstaller
@@ -83,6 +84,34 @@ jobs:
           python tools/companion-packaging/verify-packages.py $out tools/companion-packaging/contract.json $record $env:GITHUB_SHA
           if ($LASTEXITCODE -ne 0) { throw 'Sealed payload verification failed' }
           ./tools/companion-packaging/Check-Clean.ps1 -CandidatePackages $out -ExpectedSourceCommit $env:GITHUB_SHA -EvidenceDir "$env:RUNNER_TEMP/companion-clean" -DisposableVm
+      - name: Open each exact candidate directly and through installed Path; verify absent and disabled fallback
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or !$IsWindows) { throw 'Hosted Windows QA only' }
+          $dir = Join-Path $env:RUNNER_TEMP 'Released Path desktop host'
+          $exe = Join-Path $dir 'current/Path.exe'
+          $setup = Join-Path $env:RUNNER_TEMP 'Path-0.3.77-setup.exe'
+          Invoke-WebRequest -TimeoutSec 120 -Uri 'https://github.com/native-rs/path/releases/download/v0.3.77/Path-Rebuilt-Preview-Setup-0.3.77.exe' -OutFile $setup
+          if ((Get-FileHash $setup).Hash -ine 'b0bd72213028fad84d33053f1251c8caaa9619520529937c3760663068dc9195') { throw 'Wrong Path 0.3.77 setup' }
+          $proc=Start-Process $setup -ArgumentList '/silent',("`"/DIR=$dir`"") -PassThru
+          if (!$proc.WaitForExit(90000) -or $proc.ExitCode -ne 0) { throw 'Release Path failed to install' }
+          try {
+            if ((Get-Item $exe).VersionInfo.ProductVersion -ne '0.3.77') { throw 'Wrong host PE' }
+            & (Join-Path $PSHOME 'pwsh.exe') -NoProfile -File ./tools/companion-packaging/Check-PathRoute.ps1 -Binary $exe -CandidatePackages "$env:RUNNER_TEMP/companion-outputs" -SourceCommit $env:GITHUB_SHA
+            if ($LASTEXITCODE -ne 0) { throw 'Companion handoff/fallback smoke failed' }
+          } finally {
+            $proc=Start-Process (Join-Path $dir 'Uninstall.exe') -ArgumentList '/silent' -PassThru
+            if (!$proc.WaitForExit(90000) -or $proc.ExitCode -ne 0) { throw 'Path cleanup failed' }
+          }
+      - name: Capture actual standalone and routed windows
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: companion-candidate-route-ui-${{ github.sha }}
+          path: ${{ runner.temp }}/path-local-handoff-ui/**/*.png
+          retention-days: 7
+          if-no-files-found: warn
       - name: Upload QA only, without modifying an existing release or tag
         uses: actions/upload-artifact@v4
         with:
