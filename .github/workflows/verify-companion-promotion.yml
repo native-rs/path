@@ -2,7 +2,7 @@ name: Verify independent companion promotion (read only)
 on:
   workflow_dispatch:
   push:
-    branches: [review/independent-companion-promotion, review/companion-012-release-proof]
+    branches: [review/independent-companion-promotion, review/companion-012-release-proof, review/companion-013-release-proof]
     paths: ['distribution/companions/**','.github/workflows/verify-companion-promotion.yml','.github/workflows/promote-companions.yml']
 permissions: {actions: read, contents: read}
 jobs:
@@ -23,7 +23,10 @@ jobs:
           tag=light-v0.3.6
           if [[ "$GITHUB_REF" == refs/heads/review/companion-012-release-proof ]]; then
             tag=light-v0.3.7
+          elif [[ "$GITHUB_REF" == refs/heads/review/companion-013-release-proof ]]; then
+            tag=light-v0.3.8
           fi
+          sha256sum "distribution/companions/$tag.json" "distribution/companions/$tag.notes.md"
           python3 distribution/companions/verify.py "distribution/companions/$tag.json" "$RUNNER_TEMP/verified"
       - name: Retain the exact already-tested files (no rebuild, tag, or publish)
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
