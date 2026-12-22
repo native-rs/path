@@ -532,9 +532,8 @@ impl ImageCache {
         } else {
             key_of(&[&"ext", &&*e.ext, &size])
         };
-        let path = dir.join(&*e.name);
         // Per-file icons (exe/lnk/…) are unbounded in number: keep them in the LRU too.
-        let r = self.lookup(key, || Request::new(key, path, size, Kind::Icon), unique);
+        let r = self.lookup(key, || Request::new(key, dir.join(&*e.name), size, Kind::Icon), unique);
         self.evict_over_budget();
         self.release_evicted(cx);
         r
@@ -785,8 +784,7 @@ impl ImageCache {
         // the old picture until the app was started again, issue 349)
         let generation = FOLDER_ICON_GEN.load(std::sync::atomic::Ordering::Relaxed);
         let key = key_of(&[&"shell", &parsing, &px, &kind, &generation]);
-        let path = std::path::PathBuf::from(parsing);
-        let mut r = self.lookup(key, || Request::new(key, path, px, kind), true);
+        let mut r = self.lookup(key, || Request::new(key, std::path::PathBuf::from(parsing), px, kind), true);
         if r.is_none() && generation > 0 {
             // the picture of before stays while the new one is made: the row does not blink
             let before = key_of(&[&"shell", &parsing, &px, &kind, &(generation - 1)]);
@@ -816,8 +814,7 @@ impl ImageCache {
     /// shell again; `shell_icon` itself keeps one picture for ever.
     pub fn shell_icon_state(&mut self, parsing: &str, px: u32, state: u8, cx: &mut Context<Self>) -> Option<Arc<RenderImage>> {
         let key = key_of(&[&"shell-state", &parsing, &px, &state]);
-        let path = std::path::PathBuf::from(parsing);
-        let r = self.lookup(key, || Request::new(key, path, px, Kind::Thumbnail), true);
+        let r = self.lookup(key, || Request::new(key, std::path::PathBuf::from(parsing), px, Kind::Thumbnail), true);
         self.evict_over_budget();
         self.release_evicted(cx);
         r
