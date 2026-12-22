@@ -1,6 +1,9 @@
 //! English translations: (Turkish source string, English). Generated table; keep keys unique.
 
 pub const EN: &[(&str, &str)] = &[
+    ("DirectLook ayarları ve Windows başlangıcı eşitlenemedi. Windows'un Başlangıç uygulamalarını denetleyin.", "Could not synchronize DirectLook’s settings and startup. Check Windows Startup Apps."),
+    ("Bu Path sürümünde DirectLook yok.", "DirectLook is not included in this Path build."),
+    ("Windows ile başlatmayı değiştiremedik. Önceki durum korunuyor.", "Could not change startup with Windows. The previous setting is unchanged."),
     ("Dosyayı önizle (Peek / Path)", "Preview file (Peek / Path)"),
     ("Klasörde ara (Find / Path)", "Search folder (Find / Path)"),
     ("Klasör boyutlarını incele (Disk / Path)", "Analyze folder sizes (Disk / Path)"),
@@ -1508,9 +1511,9 @@ pub const EN: &[(&str, &str)] = &[
     ("Önizlenmeyecek uzantılar", "Extensions not to preview"),
     ("settings.toml: look_ext_blocklist (ör. \".insv;.iso\")", "settings.toml: look_ext_blocklist (e.g. \".insv;.iso\")"),
     ("DirectLook ayarları", "DirectLook settings"),
-    ("DirectLook'u kullan", "Use DirectLook"),
+    ("DirectLook'u kullan", "Use DirectLook in Path"),
     ("Boşluk ile önizleme. Ayrı bir program olarak çalışır: rustyfiles'ı yavaşlatmaz, biri kapanınca öteki etkilenmez.", "Preview with Space. Runs as a separate program: it doesn't slow rustyfiles down, and if one closes the other is unaffected."),
-    ("DirectLook arka planda çalışır ve Windows başladığında açılır; rustyfiles kapalıyken de. rustyfiles'tan Çıkış onu da kapatır", "DirectLook keeps running in the background and opens when Windows starts, even while rustyfiles is closed. Exit in rustyfiles ends it too"),
+    ("DirectLook arka planda çalışır ve Windows başladığında açılır; rustyfiles kapalıyken de. rustyfiles'tan Çıkış onu da kapatır", "DirectLook keeps running in the background and opens when Windows starts, even while rustyfiles is closed. Turn it off here when it is no longer needed"),
     ("directlook.toml: look_ext_blocklist (ör. \".insv;.iso\")", "directlook.toml: look_ext_blocklist (e.g. \".insv;.iso\")"),
     ("DirectLook", "DirectLook"),
     ("Resimleri DirectLook'ta aç", "Open pictures in DirectLook"),

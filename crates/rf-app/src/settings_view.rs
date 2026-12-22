@@ -96,6 +96,9 @@ struct Ui {
     search_placeholder: &'static str,
     /// One focus handle per HyperGlass slider (made at the first draw, kept so the arrow keys have something to be focused on).
     hg_focus: Vec<FocusHandle>,
+    startup_pending: bool,
+    startup_error: bool,
+    look_start_error: bool,
     /// How wide the Settings pane was at its last paint, logical px (0: not painted yet). The list of pages is drawn as a strip of
     /// icons when the pane is narrow ([`nav_is_strip`]).
     pane_w: f32,
@@ -116,7 +119,7 @@ pub(crate) fn nav_is_strip(pane_w: f32) -> bool {
 
 fn ui(cx: &mut App) -> &mut Ui {
     if !cx.has_global::<Ui>() {
-        cx.set_global(Ui { at: Place::sub(Sub::GeneralLanguage), query_now: String::new(), result_for: None, open: HashSet::new(), search: None, search_placeholder: "", hg_focus: Vec::new(), pane_w: 0.0 });
+        cx.set_global(Ui { at: Place::sub(Sub::GeneralLanguage), query_now: String::new(), result_for: None, open: HashSet::new(), search: None, search_placeholder: "", hg_focus: Vec::new(), startup_pending: false, startup_error: false, look_start_error: false, pane_w: 0.0 });
     }
     cx.global_mut::<Ui>()
 }
@@ -555,57 +558,63 @@ pub fn go_up(cx: &mut App) -> bool {
 
 // ---------------------------------------------------------------- controls
 
-/// A Windows 11 switch with its state word ("Açık"/"Kapalı") on the left. Over glass the track and the thumb are the liquid ones
-/// (`liquid::switch_track`); the word and the click are the same.
+/// Switch used on a setting card. The word and track are one hit area, one Tab stop and one UIA Toggle pattern.
 pub(crate) fn switch(id: impl Into<ElementId>, p: &Palette, on: bool, toggle: impl Fn(&mut Window, &mut App) + 'static) -> AnyElement {
-    let id: ElementId = id.into();
-    let track: AnyElement = if p.liquid {
-        crate::liquid::switch_track(id, p, on, false, toggle)
+    switch_control(id.into(), p, None, on, false, toggle)
+}
+
+pub(crate) fn named_switch(id: impl Into<ElementId>, p: &Palette, label: &'static str, on: bool, toggle: impl Fn(&mut Window, &mut App) + 'static) -> AnyElement {
+    switch_control(id.into(), p, Some(label), on, false, toggle)
+}
+
+pub(crate) fn switch_control(id: ElementId, p: &Palette, label: Option<&'static str>, on: bool, disabled: bool, toggle: impl Fn(&mut Window, &mut App) + 'static) -> AnyElement {
+    let group: SharedString = format!("settings-switch-{id}").into();
+    let state = if on { t!("Açık") } else { t!("Kapalı") };
+    let control = h_flex().id(id.clone()).group(group.clone())
+        .min_h(px(36.)).px_2().gap_3().items_center()
+        .rounded(px(6.)).border_1().border_color(transparent_black());
+    let control = if disabled {
+        // Read-only: don't advertise a Toggle action or capture a Tab stop.
+        control.opacity(0.55)
     } else {
-        // (the sizes and the paint of the switch are the native. design's, the ones Hub's switch has)
+        let control = control.role(Role::Switch).aria_label(label.unwrap_or(state))
+            .aria_toggled(if on { Toggled::True } else { Toggled::False });
+        crate::path_controls::keyboard_stop(control.cursor_pointer(), crate::path_controls::focus_color(p))
+            .on_click(move |_, window, cx| toggle(window, cx))
+    };
+    let visual = if p.liquid {
+        crate::liquid::switch_visual(id, p, on, disabled, group)
+    } else {
         let theme = crate::theme::path_theme(p.dark);
         let m = theme.metrics;
-        let thumb_color: Hsla = if on {
-            p.accent_text
-        } else {
-            let look = theme.paint(native_ui::Control::Switch, native_ui::Interaction { selected: false, ..Default::default() });
-            rgb(look.muted.hex()).into()
-        };
-        let track = h_flex()
-            .id(id)
-            .w(px(f32::from(m.switch_width)))
-            .h(px(f32::from(m.switch_height)))
+        let interaction = native_ui::Interaction { selected: on, disabled, ..Default::default() };
+        let rest = theme.paint(native_ui::Control::Switch, interaction);
+        let hover = theme.paint(native_ui::Control::Switch, native_ui::Interaction { hovered: true, ..interaction });
+        let active = theme.paint(native_ui::Control::Switch, native_ui::Interaction { pressed: true, ..interaction });
+        let thumb = if on { p.accent_text } else { rgb(rest.muted.hex()).into() };
+        let rest_fill = if on { p.accent } else { crate::path_controls::fill(rest.fill) };
+        let hover_fill = if on { p.accent.opacity(0.9) } else { crate::path_controls::fill(hover.fill) };
+        let active_fill = if on { p.accent.opacity(0.8) } else { crate::path_controls::fill(active.fill) };
+        let border: Hsla = if on { p.accent } else { rest.border.map_or(transparent_black(), |c| rgb(c.hex()).into()) };
+        let track = h_flex().id(ElementId::from((id, "visual")))
+            .w(px(f32::from(m.switch_width))).h(px(f32::from(m.switch_height)))
             .px(px(f32::from(m.switch_inset - m.hairline_width)))
-            .items_center()
-            .rounded_full()
+            .items_center().rounded_full().bg(rest_fill)
+            .border(px(f32::from(m.hairline_width))).border_color(border)
             .when(on, |d| d.justify_end())
-            .child(div().size(px(f32::from(m.switch_thumb))).rounded_full().bg(thumb_color))
-            .on_click(move |_, window, cx| toggle(window, cx));
-        if on {
-            let fill = p.accent;
-            let track = track
-                .bg(fill)
-                .border(px(f32::from(m.hairline_width)))
-                .border_color(fill)
-                .cursor_pointer()
-                .hover(move |s| s.bg(fill.opacity(0.9)))
-                .active(move |s| s.bg(fill.opacity(0.8)));
-            crate::path_controls::keyboard_stop(track, p.accent_text).into_any_element()
-        } else {
-            crate::path_controls::painted(track, p, native_ui::Control::Switch, native_ui::Interaction { selected: false, ..Default::default() }).into_any_element()
-        }
+            .child(div().size(px(f32::from(m.switch_thumb))).rounded_full().bg(thumb));
+        track.when(!disabled, |d| d.group_hover(group.clone(), move |s| s.bg(hover_fill)).group_active(group, move |s| s.bg(active_fill)))
     };
-    h_flex()
-        .gap_3()
-        .items_center()
-        .child(div().text_sm().text_color(p.text_secondary).child(if on { t!("Açık") } else { t!("Kapalı") }))
-        .child(track)
-        .into_any_element()
+    control.child(div().text_sm().text_color(p.text_secondary).child(state)).child(visual).into_any_element()
 }
 
 /// Switch bound to a boolean setting.
 pub(crate) fn sw(id: &'static str, p: &Palette, on: bool, set: fn(&mut Settings, bool)) -> AnyElement {
     switch(id, p, on, move |_, cx| settings::update(cx, |s| set(s, !on)))
+}
+
+pub(crate) fn named_sw(id: &'static str, p: &Palette, label: &'static str, on: bool, set: fn(&mut Settings, bool)) -> AnyElement {
+    named_switch(id, p, label, on, move |_, cx| settings::update(cx, |s| set(s, !on)))
 }
 
 /// A button showing the current value; clicking opens the choices in our menu.
@@ -785,6 +794,10 @@ pub(crate) fn beside(control: AnyElement) -> Div {
 }
 
 pub(crate) fn card_body(p: &Palette, icon: L, title: SharedString, desc: Option<SharedString>, control: Option<AnyElement>) -> Div {
+    card_body_with_alert(p, icon, title, desc, control, false)
+}
+
+fn card_body_with_alert(p: &Palette, icon: L, title: SharedString, desc: Option<SharedString>, control: Option<AnyElement>, alert: bool) -> Div {
     note_setting(&title, desc.as_deref());
     let marked = title.clone();
     let m = crate::theme::path_theme(p.dark).metrics;
@@ -810,7 +823,17 @@ pub(crate) fn card_body(p: &Palette, icon: L, title: SharedString, desc: Option<
                         .min_w_0()
                         .gap_0p5()
                         .child(div().text_sm().child(title.clone()))
-                        .children(desc.map(|d| desc_view(p, &title, d))),
+                        .children(desc.map(|d| {
+                            if alert {
+                                // A runtime error is always visible in full and exposed by name to UIA;
+                                // Markdown text on its own does not provide an accessible announcement.
+                                div().id(SharedString::from(format!("settings-alert-{title}")))
+                                    .role(Role::Alert).aria_label(d.clone()).text_xs().text_color(p.text_secondary)
+                                    .child(selectable(format!("settings-alert-text-{title}"), &d)).into_any_element()
+                            } else {
+                                desc_view(p, &title, d)
+                            }
+                        })),
                 ),
         )
         .children(control.map(beside));
@@ -823,8 +846,12 @@ pub(crate) fn shell(p: &Palette) -> Div {
 
 /// One setting row.
 pub(crate) fn card(p: &Palette, icon: L, title: &str, desc: Option<&str>, control: AnyElement) -> AnyElement {
+    card_with_alert(p, icon, title, desc, control, false)
+}
+
+fn card_with_alert(p: &Palette, icon: L, title: &str, desc: Option<&str>, control: AnyElement, alert: bool) -> AnyElement {
     shell(p)
-        .child(card_body(p, icon, title.to_string().into(), desc.map(|d| d.to_string().into()), Some(control)))
+        .child(card_body_with_alert(p, icon, title.to_string().into(), desc.map(|d| d.to_string().into()), Some(control), alert))
         .into_any_element()
 }
 
@@ -2163,12 +2190,15 @@ fn accent_card(p: &Palette, s: &Settings) -> AnyElement {
         swatches = swatches.child(
             div()
                 .id(("accent-choice", i))
+                .role(Role::Button).aria_label(rf_win::accent::to_hex(c))
+                .aria_toggled(if current == Some(c) { Toggled::True } else { Toggled::False })
                 .size(px(24.))
                 .rounded_full()
                 .bg(gpui_kit::rgb(c))
                 .border_2()
                 .border_color(if on { p.text } else { gpui_kit::transparent_black() })
                 .cursor_pointer()
+                .map(|d| crate::path_controls::keyboard_stop(d, crate::path_controls::focus_color(p)))
                 .on_click(move |_, _, cx| settings::update(cx, move |s| s.accent_color = rf_win::accent::to_hex(c))),
         );
     }
@@ -2792,7 +2822,7 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             L::Rows3,
             t!("Sıkışık öğeler"),
             Some(t!("Explorer'ın sıkışık görünümü gibi: ayrıntılar görünümünde satırlar incelir, ızgarada öğeler birbirine ve adlar simgelerine yaklaşır. Her klasörde geçerlidir.")),
-            sw("compact-items", p, s.compact_items, |s, v| s.compact_items = v),
+            named_sw("compact-items", p, t!("Sıkışık öğeler"), s.compact_items, |s, v| s.compact_items = v),
         )),
         (ag(AppearanceGroup::Sidebar), card(
             p,
@@ -4724,38 +4754,45 @@ fn look(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     use crate::settings::{LookBackdrop, LookImageTheme};
     // DirectLook da yazabilir: sayfa her açılışta dosyadan okunur
     let l = LookSettings::load();
+    let installed = crate::look::ipc::exe();
     let enabled = s.directlook_enabled;
+    let available = installed.is_some();
     let mut v = vec![card(
         p,
         L::Eye,
         t!("DirectLook'u kullan"),
-        Some(t!("Boşluk ile önizleme. Ayrı bir program olarak çalışır: rustyfiles'ı yavaşlatmaz, biri kapanınca öteki etkilenmez.")),
-        switch("dl-enabled", p, enabled, move |_, cx| {
+        Some(if available {
+            t!("Boşluk ile önizleme. Ayrı bir program olarak çalışır: rustyfiles'ı yavaşlatmaz, biri kapanınca öteki etkilenmez.")
+        } else { t!("Bu Path sürümünde DirectLook yok.") }),
+        switch_control("dl-enabled".into(), p, Some(t!("DirectLook'u kullan")), enabled && available, !available, move |_, cx| {
             settings::update(cx, |s| s.directlook_enabled = !enabled);
-            if enabled {
-                crate::look::ipc::send(crate::look::ipc::Msg::Quit, false);
-            } else {
+            if !enabled {
                 crate::look::ipc::send(crate::look::ipc::Msg::Wake, true);
+            } else if !LookSettings::load().look_system_wide {
+                crate::look::ipc::send(crate::look::ipc::Msg::Quit, false);
             }
         }),
     )];
     // QuickLook instead (asked on Discord): shown with DirectLook off too, as that is how it is meant to be used
     let ql = s.space_quicklook;
+    let ql_available = crate::quicklook::installed();
     v.push(card(
         p,
         L::ScanEye,
         t!("Boşluk QuickLook'u açsın"),
-        Some(if crate::quicklook::installed() {
+        Some(if ql_available {
             t!("Dosyalar QuickLook'a gönderilir ve açık önizleme seçimi izler. DirectLook'u yukarıdan kapatabilirsiniz.")
         } else {
             t!("QuickLook kurulu değil: Microsoft Store'dan ya da GitHub'dan (QL-Win/QuickLook) kurulabilir.")
         }),
-        switch("space-ql", p, ql, move |_, cx| settings::update(cx, |s| s.space_quicklook = !ql)),
+        switch_control("space-ql".into(), p, Some(t!("Boşluk QuickLook'u açsın")), ql && ql_available, !ql_available,
+            move |_, cx| settings::update(cx, |s| s.space_quicklook = !ql)),
     ));
-    if !enabled {
+    if !available {
         return v;
     }
-    // Opening a picture with a double click: the system's photo viewer was opening instead, and the arrows of the preview window
+    if enabled {
+        // Opening a picture with a double click: the system's photo viewer was opening instead, and the arrows of the preview window
     // are how a folder of pictures gets flipped through (asked for)
     let po = s.look_pictures_open;
     v.push(card(
@@ -4766,24 +4803,53 @@ fn look(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             "Bir resme çift tıklamak ya da Enter onu sistemin fotoğraf görüntüleyicisi yerine önizleme penceresinde gösterir; oklarla klasördeki resimler arasında gezilir."
         )),
         switch("dl-pictures-open", p, po, move |_, cx| settings::update(cx, |s| s.look_pictures_open = !po)),
-    ));
-    v.push(card(
+        ));
+    }
+    let start_error = ui(cx).look_start_error;
+    v.push(card_with_alert(
         p,
         L::Monitor,
         t!("Explorer ve masaüstünde de Boşluk ile önizle"),
-        Some(t!("DirectLook arka planda çalışır ve Windows başladığında açılır; rustyfiles kapalıyken de. rustyfiles'tan Çıkış onu da kapatır")),
-        switch("look-wide", p, l.look_system_wide, {
+        Some(if start_error {
+            t!("DirectLook ayarları ve Windows başlangıcı eşitlenemedi. Windows'un Başlangıç uygulamalarını denetleyin.")
+        } else {
+            t!("DirectLook arka planda çalışır ve Windows başladığında açılır; rustyfiles kapalıyken de. rustyfiles'tan Çıkış onu da kapatır")
+        }),
+        named_switch("look-wide", p, t!("Explorer ve masaüstünde de Boşluk ile önizle"), l.look_system_wide, {
             let on = l.look_system_wide;
             move |_, cx| {
-                look_update(cx, |s| s.look_system_wide = !on);
-                if let Some(exe) = crate::look::ipc::exe() {
-                    if let Err(e) = rf_win::dialogs::set_start_with_windows_as("DirectLook", &exe, &["--background"], !on) {
-                        log::warn!("DirectLook start with Windows: {e}");
+                let Some(exe) = installed.as_ref() else { return };
+                let previous = LookSettings::load();
+                let mut next = previous.clone();
+                next.look_system_wide = !on;
+                let succeeded = match next.try_save() {
+                    Err(e) => { log::warn!("DirectLook settings: {e}"); false }
+                    Ok(()) => match rf_win::dialogs::set_directlook_start_with_windows(exe, !on) {
+                        Err(e) => {
+                            log::warn!("DirectLook start with Windows: {e}");
+                            let mut rollback = LookSettings::load();
+                            rollback.look_system_wide = previous.look_system_wide;
+                            if let Err(e) = rollback.try_save() {
+                                log::warn!("DirectLook could not restore its previous settings: {e}");
+                            }
+                            false
+                        }
+                        Ok(()) => true,
+                    },
+                };
+                ui(cx).look_start_error = !succeeded;
+                cx.set_global(LookSettings::load());
+                if succeeded {
+                    if next.look_system_wide || enabled {
+                        crate::look::ipc::send(crate::look::ipc::Msg::Reload, true);
+                    } else {
+                        crate::look::ipc::send(crate::look::ipc::Msg::Quit, false);
                     }
                 }
-                crate::look::ipc::send(crate::look::ipc::Msg::Wake, true);
+                cx.refresh_windows();
             }
         }),
+        start_error,
     ));
     if l.look_system_wide && !l.look_ignore_quicklook && crate::look::system::quicklook_running() {
         v.push(card(
@@ -4796,6 +4862,9 @@ fn look(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                 window.refresh();
             }),
         ));
+    }
+    if !enabled && !l.look_system_wide {
+        return v;
     }
     let _ = cx;
     v.extend([
@@ -4966,6 +5035,10 @@ mod ext_tests {
 
 fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     let start_on = rf_win::dialogs::starts_with_windows();
+    let (startup_pending, startup_error) = {
+        let u = ui(cx);
+        (u.startup_pending, u.startup_error)
+    };
     let load = hybrid::load_snapshot();
     let pct = |v: Option<f32>| v.map(crate::i18n::pct).unwrap_or_else(|| "—".into());
     let live = format!(
@@ -5020,14 +5093,30 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             p,
             L::Power,
             t!("Windows başladığında rustyfiles'ı aç"),
-            None,
-            switch("start-win", p, start_on, move |window, _| {
-                if let Ok(exe) = std::env::current_exe().map(|e| rf_win::package::launch_path(&e)) {
-                    if let Err(e) = rf_win::dialogs::set_start_with_windows(&exe, !start_on) {
-                        log::warn!("start with Windows: {e}");
+            startup_error.then(|| t!("Windows ile başlatmayı değiştiremedik. Önceki durum korunuyor.")),
+            switch_control("start-win".into(), p, Some(t!("Windows başladığında rustyfiles'ı aç")), start_on, startup_pending, move |_, cx| {
+                if ui(cx).startup_pending { return; }
+                ui(cx).startup_pending = true;
+                ui(cx).startup_error = false;
+                let task = cx.background_spawn(async move {
+                    let exe = match std::env::current_exe() {
+                        Ok(exe) => rf_win::package::launch_path(&exe),
+                        Err(e) => { log::warn!("start with Windows: {e}"); return false; }
+                    };
+                    match rf_win::dialogs::set_start_with_windows(&exe, !start_on) {
+                        Ok(()) => true,
+                        Err(e) => { log::warn!("start with Windows: {e}"); false }
                     }
-                }
-                window.refresh();
+                });
+                cx.spawn(async move |cx| {
+                    let ok = task.await;
+                    cx.update(|cx| {
+                        ui(cx).startup_pending = false;
+                        ui(cx).startup_error = !ok;
+                        cx.refresh_windows();
+                    });
+                }).detach();
+                cx.refresh_windows();
             }),
         ),
         card(
@@ -5035,7 +5124,7 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             L::PanelBottom,
             t!("Pencere kapatılınca arka planda çalışmaya devam et"),
             Some(t!("Yeni pencere anında açılır")),
-            sw("background", p, s.run_in_background, |s, v| s.run_in_background = v),
+            named_sw("background", p, t!("Pencere kapatılınca arka planda çalışmaya devam et"), s.run_in_background, |s, v| s.run_in_background = v),
         ),
     ]);
     part_at(out.len(), Sub::GeneralOps);

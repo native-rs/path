@@ -142,6 +142,29 @@ jobs:
           path: ${{ runner.temp }}/path-setup-screenshots/*.png
           retention-days: 7
           if-no-files-found: warn
+      - name: Check installed Path settings by mouse and keyboard
+        if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.check_ui)
+        shell: pwsh
+        run: |
+          $setup = (Get-Item dist/Path-Rebuilt-Preview-Setup-*.exe).FullName
+          $folder = Join-Path $env:RUNNER_TEMP 'Path settings install'
+          $install = Start-Process $setup -ArgumentList '/silent',("`"/DIR=$folder`"") -PassThru
+          if (!$install.WaitForExit(60000) -or $install.ExitCode -ne 0) { throw 'Settings test installation failed' }
+          try {
+            $binary = Join-Path $folder 'current\Path.exe'
+            & (Join-Path $PSHOME 'pwsh.exe') -NoLogo -NoProfile -STA -File ./tools/check-path-settings.ps1 -Binary $binary -Screenshots "$env:RUNNER_TEMP/path-settings-ui"
+            if ($LASTEXITCODE) { throw "Settings check failed: $LASTEXITCODE" }
+          } finally {
+            $uninstall = Start-Process (Join-Path $folder 'Uninstall.exe') -ArgumentList '/silent' -PassThru
+            if (!$uninstall.WaitForExit(60000) -or $uninstall.ExitCode -ne 0) { throw 'Settings test uninstall failed' }
+          }
+      - uses: actions/upload-artifact@v4
+        if: always() && (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.check_ui))
+        with:
+          name: path-settings-runtime-screenshots
+          path: ${{ runner.temp }}/path-settings-ui/*.png
+          retention-days: 7
+          if-no-files-found: warn
       - name: Check Path sidebar hover and integration settings on the candidate desktop
         if: (github.event_name == 'pull_request' && (github.head_ref == 'path/0.3.71-windows-integration' || github.head_ref == 'sdk/path-runtime-pins' || startsWith(github.head_ref, 'release/path-'))) || (github.event_name == 'workflow_dispatch' && inputs.check_ui)
         shell: pwsh
