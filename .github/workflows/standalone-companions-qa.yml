@@ -4,6 +4,7 @@ on:
     branches: ['candidate/companions-light-038']
 permissions:
   contents: read
+  actions: read
 jobs:
   verify:
     runs-on: windows-2025
@@ -28,11 +29,13 @@ jobs:
           if ($crate.Count -ne 1) { throw 'Unknown crate' }
           $dep = @($crate[0].dependencies | Where-Object name -CEQ 'native-ui')
           $locked = Get-Content preview/companions-sdk1/Cargo.lock -Raw
-          if ($dep.Count -ne 1 -or $dep[0].source -cne "git+https://github.com/native-rs/sdk.git?rev=$($cfg.source.sdk)" -or !$locked.Contains("#$($cfg.source.sdk)")) { throw 'The packaged apps and installer must use the same SDK pin' }
+          if ($dep.Count -ne 1 -or $dep[0].source -cne "git+https://github.com/native-rs/sdk.git?rev=$($cfg.source.sdk)" -or !$locked.Contains("#$($cfg.source.sdk)")) { throw 'Runtime pin does not match the reviewed SDK' }
           $names = @($crate[0].targets | Where-Object { 'bin' -in $_.kind } | ForEach-Object name | Sort-Object)
           if (($names -join ',') -cne 'Disk,Find,Peek') { throw 'Expected exactly the three standalone targets; never a Path package' }
           foreach($app in $cfg.apps) { if($app.recipe.version -cne $crate[0].version) { throw 'Package/PE version mismatch' } }
           if ($cfg.source.design -cnotmatch '^[a-f0-9]{40}$') { throw 'Design must be an immutable git revision' }
+          if ($cfg.source.setup_sdk -cnotmatch '^[a-f0-9]{40}$') { throw 'Unpinned installer source' }
+          "setup_sdk=$($cfg.source.setup_sdk)" | Add-Content $env:GITHUB_OUTPUT
           "sdk=$($cfg.source.sdk)" | Add-Content $env:GITHUB_OUTPUT
           "design=$($cfg.source.design)" | Add-Content $env:GITHUB_OUTPUT
       - uses: actions/checkout@v4
@@ -56,18 +59,30 @@ jobs:
             $s = git -C checked-sdk rev-parse "HEAD:crates/native-ui/tokens/$n"
             if ($LASTEXITCODE -ne 0 -or $s -cne $d) { throw "SDK token differs from design: $n" }
           }
+      - uses: actions/checkout@v4
+        with:
+          repository: native-rs/sdk
+          ref: ${{ steps.pins.outputs.setup_sdk }}
+          path: checked-setup-sdk
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.14'
-      - name: Build three release-profile x64 apps and installer from locked source
+      - name: Verify the original build and recover identical, tested application EXEs
+        env: {GH_TOKEN: ${{ github.token }}}
+        shell: pwsh
+        run: |
+          python tools/companion-repack/stage.py "$env:RUNNER_TEMP/producer.zip" "$env:RUNNER_TEMP/sealed-original"
+          if ($LASTEXITCODE -ne 0) { throw 'Unverified predecessor' }
+          python tools/companion-repack/extract-runtime.py "$env:RUNNER_TEMP/sealed-original" "$env:RUNNER_TEMP/sealed-pes"
+          if ($LASTEXITCODE -ne 0) { throw 'Exact predecessor runtimes could not be recovered' }
+      - name: Test and build only the corrected installer
         shell: pwsh
         run: |
           $env:CARGO_TARGET_DIR = "$env:RUNNER_TEMP/companion-target"
-          cargo build --manifest-path preview/companions-sdk1/Cargo.toml --locked --profile fast --target x86_64-pc-windows-msvc --bins
-          if ($LASTEXITCODE -ne 0) { throw 'Companion build failed' }
-          cargo test --manifest-path preview/companions-sdk1/Cargo.toml --locked --profile fast --target x86_64-pc-windows-msvc --bin Peek
-          if ($LASTEXITCODE -ne 0) { throw 'Companion test suite failed' }
-          cargo build --manifest-path checked-sdk/Cargo.toml --locked --release --target x86_64-pc-windows-msvc -p native-setup --bin native-setup
+          cargo test --manifest-path checked-setup-sdk/Cargo.toml --locked --release --target x86_64-pc-windows-msvc -p native-setup companion_013_accepts_only_the_three_pinned_original_packages
+          if ($LASTEXITCODE -ne 0) { throw 'Installer allowlist test failed' }
+          cargo build --manifest-path checked-setup-sdk/Cargo.toml --locked --release --target x86_64-pc-windows-msvc -p native-setup --bin native-setup
           if ($LASTEXITCODE -ne 0) { throw 'SDK packer build failed' }
       - name: Pack exact outputs, verify payloads, exercise clean install and owned uninstaller
         shell: pwsh
@@ -75,12 +90,12 @@ jobs:
           $ErrorActionPreference = 'Stop'
           if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') { throw 'Disposable hosted Windows runner only' }
           $target = "$env:RUNNER_TEMP/companion-target/x86_64-pc-windows-msvc"
-          $apps = "$target/fast"; $tool = "$target/release/native-setup.exe"
+          $apps = "$env:RUNNER_TEMP/sealed-pes"; $tool = "$target/release/native-setup.exe"
           $bins = [ordered]@{}; foreach($a in 'Peek','Find','Disk') {$bins[$a]=(Get-FileHash "$apps/$a.exe").Hash}
           $record = "$env:RUNNER_TEMP/companion-source-bins.json"
           $bins | ConvertTo-Json | Set-Content $record -Encoding utf8NoBOM
           $out = "$env:RUNNER_TEMP/companion-outputs"
-          ./tools/companion-packaging/Pack-TestOnly.ps1 -SourceRoot $env:GITHUB_WORKSPACE -BinDir $apps -NativeSetup $tool -SdkSourceRoot (Resolve-Path checked-sdk) -NativeSetupSha256 (Get-FileHash $tool).Hash -OutputDir $out -SourceCommit $env:GITHUB_SHA
+          ./tools/companion-packaging/Pack-TestOnly.ps1 -SourceRoot $env:GITHUB_WORKSPACE -BinDir $apps -NativeSetup $tool -SetupSdkSourceRoot (Resolve-Path checked-setup-sdk) -SdkSourceRoot (Resolve-Path checked-sdk) -NativeSetupSha256 (Get-FileHash $tool).Hash -OutputDir $out -SourceCommit $env:GITHUB_SHA
           python tools/companion-packaging/verify-packages.py $out tools/companion-packaging/contract.json $record $env:GITHUB_SHA
           if ($LASTEXITCODE -ne 0) { throw 'Sealed payload verification failed' }
           ./tools/companion-packaging/Check-Clean.ps1 -CandidatePackages $out -ExpectedSourceCommit $env:GITHUB_SHA -EvidenceDir "$env:RUNNER_TEMP/companion-clean" -DisposableVm
@@ -116,8 +131,7 @@ jobs:
           path: ${{ runner.temp }}/path-local-handoff-ui/**/*.png
           retention-days: 7
           if-no-files-found: warn
-      - name: Upload sealed QA evidence even on later smoke failure; never publish
-        if: always()
+      - name: Upload QA only, without modifying an existing release or tag
         uses: actions/upload-artifact@v4
         with:
           name: standalone-companions-test-only-${{ github.sha }}

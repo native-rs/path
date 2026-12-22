@@ -29,13 +29,18 @@ def main(folder, contract_path, build_proof, source_commit):
     require(len(proof["apps"]) == len(expected_names), "incomplete proof")
     require(proof["path_commit"] == source_commit and re.fullmatch(r"[a-f0-9]{40}", source_commit), "wrong review commit")
     require(proof["sdk_pin"] == contract["source"]["sdk"], "wrong SDK")
+    require(proof["setup_sdk"] == contract["source"]["setup_sdk"] and proof["runtime_source"] == contract["source"]["runtime_source"],"wrong installer or original payload revision")
     require(proof["design_pin"] == contract["source"]["design"], "wrong Design")
     require(proof["contract_sha256"] == digest(contract_path.read_bytes()), "wrong contract digest")
+    original_body=json.loads((contract_path.parent.parent/"companion-repack"/"sealed.json").read_text())
+    old={x["slug"]:x for x in original_body["apps"]}
+    require(original_body["path_source"]==proof["runtime_source"] and original_body["sdk"]==proof["sdk_pin"] and original_body["design"]==proof["design_pin"],"runtime receipt provenance was replaced")
     produced = {p.name for p in folder.glob("*.exe")}
     expected = set()
     for app in contract["apps"]:
         r = app["recipe"]; slug = app["slug"]
         entry, = [e for e in proof["apps"] if e["slug"] == slug]
+        require(entry["exe_sha256"]==old[slug]["exe_sha256"] and entry["info_sha256"]==old[slug]["info_sha256"], "only the installer, not an installed app or metadata, may change")
         name = f"{r['name']}-Preview-Setup-{r['version']}-x64.exe"
         expected.add(name)
         require(entry["setup"] == name, "candidate installer basename must match its release receipt")

@@ -5,6 +5,7 @@ param(
     [Parameter(Mandatory)][string]$BinDir,     # Windows x64 binaries built from SourceRoot.
     [Parameter(Mandatory)][string]$NativeSetup,
     [Parameter(Mandatory)][string]$SdkSourceRoot,
+    [Parameter(Mandatory)][string]$SetupSdkSourceRoot,
     [Parameter(Mandatory)][ValidatePattern('^[0-9A-Fa-f]{64}$')][string]$NativeSetupSha256,
     [Parameter(Mandatory)][string]$OutputDir,
     [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{40}$')][string]$SourceCommit
@@ -22,6 +23,10 @@ $sdkSha = & git -C $SdkSourceRoot rev-parse HEAD
 if ($LASTEXITCODE -ne 0 -or $sdkSha -cne $contract.source.sdk) { throw 'Wrong SDK commit.' }
 $sdkDirty = & git -C $SdkSourceRoot status --porcelain --untracked-files=no
 if ($LASTEXITCODE -ne 0 -or $sdkDirty) { throw 'Tracked SDK files are not clean.' }
+$setupSha = & git -C $SetupSdkSourceRoot rev-parse HEAD
+if ($LASTEXITCODE -ne 0 -or $setupSha -cne $contract.source.setup_sdk) { throw 'Wrong installer SDK revision' }
+$setupDirty = & git -C $SetupSdkSourceRoot status --porcelain --untracked-files=no
+if ($LASTEXITCODE -ne 0 -or $setupDirty) { throw 'Installer SDK tree is dirty' }
 $setup = (Get-Item -LiteralPath $NativeSetup).FullName
 if ((Get-FileHash -LiteralPath $setup).Hash -ine $NativeSetupSha256) { throw 'Wrong SDK installer build.' }
 $out = (New-Item -ItemType Directory -Path $OutputDir).FullName
@@ -102,7 +107,7 @@ $results = @(
     }
 )
 [ordered]@{
-    schema = 1; path_commit = $sha; sdk_pin = $contract.source.sdk; design_pin = $contract.source.design
+    schema = 1; path_commit = $sha; sdk_pin = $contract.source.sdk; setup_sdk = $setupSha; runtime_source = $contract.source.runtime_source; design_pin = $contract.source.design
     setup_sha256 = $NativeSetupSha256.ToLowerInvariant(); contract_sha256 = Get-Hash $contractFile
     apps = $results
 } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $out 'proof.json') -Encoding utf8NoBOM

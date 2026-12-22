@@ -4,7 +4,9 @@
     "sdk": "67d01a2783b73f288c7a04e0262c3ce936ded147",
     "design": "e488e7f63f20c4ba1b91cd7e6abf94af548e8d39",
     "previous_release": "https://github.com/native-rs/path/releases/tag/v0.3.5",
-    "upgrade_baseline": "light-v0.3.7"
+    "upgrade_baseline": "light-v0.3.7",
+    "setup_sdk": "3918f7b28b87526802d9d685ae183eee7425b105",
+    "runtime_source": "dd8e0157edaf8fa6535796fcda9de3cb37fd10bc"
   },
   "apps": [
     {

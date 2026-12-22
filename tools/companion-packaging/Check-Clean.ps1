@@ -140,7 +140,7 @@ function Check-Removal([string]$Folder, [string]$Exe, [string]$Arp, [string]$Lin
 
 # Check all three sealed candidate inputs and that none of the components is present before any installation.
 Assert-Pass ($contract.schema -eq 1 -and $proof.schema -eq 1 -and $proof.apps.Count -eq 3) 'Invalid QA proof'
-Assert-Pass ($proof.contract_sha256 -ceq (Hash $contractFile) -and $proof.sdk_pin -ceq $contract.source.sdk -and
+Assert-Pass ($proof.contract_sha256 -ceq (Hash $contractFile) -and $proof.sdk_pin -ceq $contract.source.sdk -and $proof.setup_sdk -ceq $contract.source.setup_sdk -and
     $proof.design_pin -ceq $contract.source.design -and $proof.path_commit -ceq $ExpectedSourceCommit) 'Candidate contract/source mismatch'
 $hostProcesses = @(Get-Process -Name 'Path','Hub','Peek','Find','Disk' -ErrorAction SilentlyContinue)
 Assert-Pass ($hostProcesses.Count -eq 0) 'Path, Hub or a companion is already running'
