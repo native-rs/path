@@ -63,10 +63,31 @@ jobs:
         shell: pwsh
         run: |
           $dest=Join-Path $env:RUNNER_TEMP 'native fully installed pair';$bin=Join-Path $dest 'current/Path.exe'
-          $p=Start-Process $env:FULL_SETUP -ArgumentList '/silent',("`"/DIR=$dest`"") -PassThru
-          if(!$p.WaitForExit(90000) -or $p.ExitCode){throw 'Path failed to install'}
+          $old=Join-Path $env:RUNNER_TEMP released-0.3.77.exe
+          Invoke-WebRequest 'https://github.com/native-rs/path/releases/download/v0.3.77/Path-Rebuilt-Preview-Setup-0.3.77.exe' -OutFile $old -MaximumRetryCount 3
+          if((Get-FileHash $old).Hash -ine 'b0bd72213028fad84d33053f1251c8caaa9619520529937c3760663068dc9195'){throw 'Incorrect .77 public installer'}
+          function Save-InstalledReceipt($stage,$version){
+            $pe=Get-Item -LiteralPath $bin
+            if($pe.VersionInfo.ProductVersion -cne $version){throw "Incorrect installed host PE at $stage"}
+            $programs=[Environment]::GetFolderPath([Environment+SpecialFolder]::Programs)
+            $shell=New-Object -ComObject WScript.Shell
+            $links=@(Get-ChildItem -LiteralPath $programs -Filter '*.lnk' -Recurse -File | Where-Object {
+              $l=$shell.CreateShortcut($_.FullName)
+              $l.TargetPath -ieq $pe.FullName
+            })
+            if($links.Count -ne 1){throw "Expected exactly one Start shortcut for the verified installed executable at $stage (found $($links.Count))"}
+            $shortcut=[IO.Path]::GetRelativePath($programs,$links[0].FullName)
+            $receipt=[ordered]@{stage=$stage;version=$version;pe=$pe.Name;size=[long]$pe.Length;sha256=(Get-FileHash $pe.FullName).Hash.ToLowerInvariant();programs_relative_lnk=$shortcut;target=$shell.CreateShortcut($links[0].FullName).TargetPath}
+            $receipt | ConvertTo-Json -Compress | Write-Host
+            $receipt | ConvertTo-Json | Set-Content (Join-Path $env:RUNNER_TEMP ("path-installed-receipt-"+$version+".json"))
+          }
+          $p=Start-Process $old -ArgumentList '/silent',("`"/DIR=$dest`"") -PassThru
+          if(!$p.WaitForExit(90000) -or $p.ExitCode){throw 'Public Path .77 failed to install'}
           try {
-            if((Get-Item $bin).VersionInfo.ProductVersion -cne '0.3.78'){throw 'Incorrect installed host PE'}
+            Save-InstalledReceipt 'fresh published' '0.3.77'
+            $p=Start-Process $env:FULL_SETUP -ArgumentList '/silent' -PassThru
+            if(!$p.WaitForExit(90000) -or $p.ExitCode){throw '.77 → .78 in-place failed'}
+            Save-InstalledReceipt 'actual in-place candidate' '0.3.78'
             & (Join-Path $PSHOME 'pwsh.exe') -NoProfile -File .trio-script/tools/companion-packaging/Check-PathRoute.ps1 -Binary $bin -CandidatePackages $env:TRIO_DIR -SourceCommit '8dcf947dfbbf8f2b9254df8222c6c04709ad7701'
             if($LASTEXITCODE){throw 'Direct/hand-off/disabled/missing cases did not all succeed'}
           } finally {
@@ -77,6 +98,8 @@ jobs:
         if: always()
         with:
           name: installed-full-path-and-new-companions
-          path: ${{ runner.temp }}/path-local-handoff-ui/**/*.png
+          path: |
+            ${{ runner.temp }}/path-local-handoff-ui/**/*.png
+            ${{ runner.temp }}/path-installed-receipt-*.json
           retention-days: 7
           if-no-files-found: warn
