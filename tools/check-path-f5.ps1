@@ -13,7 +13,7 @@ $root=Join-Path $env:RUNNER_TEMP ("path-f5-" + [Guid]::NewGuid().ToString('N'))
 $big=Join-Path $root 'gate-large'
 $small=Join-Path $root 'small-folder'
 $empty=Join-Path $root 'empty-folder'
-$target=Join-Path $root 'owned-install'
+$key='HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\native.Path.Rebuilt.Preview_is1'
 $null=New-Item -ItemType Directory -Force $big,$small,$empty
 if (([IO.DriveInfo]::new([IO.Path]::GetPathRoot($big))).DriveFormat -ne 'NTFS') { throw 'NTFS fixture required' }
 [PathAB]::MakeFiles($big,100000)
@@ -39,7 +39,8 @@ function WaitFor([scriptblock]$condition,[string]$failure) {
 }
 function InvokeSetup([string]$exe,[string[]]$arguments) {
   $p=Start-Process -FilePath $exe -ArgumentList $arguments -PassThru
-  if (!$p.WaitForExit(90000) -or $p.ExitCode -ne 0) { throw "Setup/uninstall failed: $exe" }
+  if (!$p.WaitForExit(90000)) { throw "Setup/uninstall timed out: $exe" }
+  if ($p.ExitCode -ne 0) { throw "Setup/uninstall failed with exit $($p.ExitCode): $exe [$arguments]" }
 }
 function Row([string]$name) { [PathAB]::VisibleRowExact($hwnd,$name+'.txt',$name) }
 function HasLabel([string]$name) {
@@ -61,6 +62,10 @@ try {
   $index=0
   foreach ($arm in @('base','candidate','candidate','base')) {
     $index++
+    # The uninstaller intentionally keeps user data. Never make one arm install into
+    # the previous arm's preserved settings (or bypass the installer's ownership check).
+    $target=Join-Path $root ("owned-install-"+$index)
+    if ((Test-Path -LiteralPath $target) -or (Test-Path $key)) { throw 'ABBA arm did not start with a clean install root/registration' }
     $setup=if($arm -eq 'base') {$BaselineSetup} else {$CandidateSetup}
     InvokeSetup $setup @('/silent',('"/DIR={0}"' -f $target))
     $exe=(Resolve-Path -LiteralPath (Join-Path $target 'current/Path.exe')).Path
@@ -152,7 +157,11 @@ try {
         !(Row 'delete-me') -and ($parent -or $errorHere)
       } 'deleted folder exposed stale rows, lost its parent, or had no error'
       $data.cases += @{arm=$arm; block=$index; passed=@('rapid-F5','same-tab-navigation','denied-listing','restored-access','empty-folder','deleted-folder')};Save
-    } finally { if($job){$null=$job.StopAndWait(10000);$job.Dispose()}; InvokeSetup (Join-Path $target 'Uninstall.exe') @('/silent') }
+    } finally {
+      if($job){$null=$job.StopAndWait(10000);$job.Dispose()}
+      InvokeSetup (Join-Path $target 'Uninstall.exe') @('/silent')
+      $null=WaitFor { !(Test-Path $key) -and !(Test-Path -LiteralPath $exe) } 'previous install registration/payload survived uninstall'
+    }
   }
   if($data.rows.Count -ne 40 -or $data.cases.Count -ne 4){throw 'incomplete A/B sequence'}
   foreach($label in 'base','candidate') {
