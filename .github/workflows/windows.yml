@@ -102,7 +102,7 @@ jobs:
           $version = (Get-Content installer/preview-version.txt -Raw).Trim()
           ./tools/check-path-install.ps1 -Setup $setup -Version $version
       - name: Check normal keyboard routes with and without the released companion installers
-        if: ((github.event_name == 'pull_request' && (github.head_ref == 'path/standalone-local-companions' || startsWith(github.head_ref, 'release/path-') || github.head_ref == 'sdk/path-runtime-pins')) || (github.event_name == 'workflow_dispatch' && inputs.check_ui) || github.ref == 'refs/heads/main')
+        if: ((github.event_name == 'pull_request' && (github.head_ref == 'path/standalone-local-companions' || github.head_ref == 'ui/rebase-path-tabs-columns-0377' || startsWith(github.head_ref, 'release/path-') || github.head_ref == 'sdk/path-runtime-pins')) || (github.event_name == 'workflow_dispatch' && inputs.check_ui) || github.ref == 'refs/heads/main')
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -114,6 +114,11 @@ jobs:
           try {
             $exe = Join-Path $folder 'current\Path.exe'
             if ((Get-Item $exe).VersionInfo.ProductVersion -ne $version) { throw 'Wrong installed Path executable' }
+            $screens = Join-Path $env:RUNNER_TEMP 'path-local-handoff-ui/grid'
+            foreach ($script in 'check-path-titlebar.ps1','check-path-columns.ps1') {
+              & (Join-Path $PSHOME 'pwsh.exe') -NoProfile -File (Join-Path ./tools $script) -Binary $exe -Screenshots $screens
+              if ($LASTEXITCODE) { throw "Installed Path UI regression: $script" }
+            }
             foreach ($companionVersion in '0.1.1','0.1.2') {
               & (Join-Path $PSHOME 'pwsh.exe') -NoProfile -File ./tools/check-path-companion-ui.ps1 -Binary $exe -CompanionVersion $companionVersion
               if ($LASTEXITCODE) { throw "Installed Path routes or painted map failed with companions $companionVersion" }
@@ -123,7 +128,7 @@ jobs:
             if (!$p.WaitForExit(60000) -or $p.ExitCode -ne 0) { throw 'Path uninstall did not complete' }
           }
       - uses: actions/upload-artifact@v4
-        if: always() && ((github.event_name == 'pull_request' && (github.head_ref == 'path/standalone-local-companions' || startsWith(github.head_ref, 'release/path-') || github.head_ref == 'sdk/path-runtime-pins')) || (github.event_name == 'workflow_dispatch' && inputs.check_ui) || github.ref == 'refs/heads/main')
+        if: always() && ((github.event_name == 'pull_request' && (github.head_ref == 'path/standalone-local-companions' || github.head_ref == 'ui/rebase-path-tabs-columns-0377' || startsWith(github.head_ref, 'release/path-') || github.head_ref == 'sdk/path-runtime-pins')) || (github.event_name == 'workflow_dispatch' && inputs.check_ui) || github.ref == 'refs/heads/main')
         with:
           name: path-standalone-ui
           path: ${{ runner.temp }}/path-local-handoff-ui/**/*.png
