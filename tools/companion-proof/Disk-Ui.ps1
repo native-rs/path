@@ -2,7 +2,7 @@
 param([Parameter(Mandatory)][string]$ArtifactDir,[Parameter(Mandatory)][string]$EvidenceDir,[Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{64}$')][string]$ExpectedHash)
 $ErrorActionPreference = 'Stop'
 if (!$IsWindows -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
-    $env:GITHUB_REF -cne 'refs/heads/qa/companion-012-final-proof' -or
+    $env:GITHUB_REF -cne 'refs/heads/qa/companion-013-runtime-surface' -or
     $env:GITHUB_EVENT_NAME -cne 'push' -or ![Environment]::UserInteractive) {
     throw 'Only the disposable hosted interactive QA desktop may receive input.'
 }
@@ -20,7 +20,7 @@ foreach ($name in 'Disk') {
     $f = Get-Item -LiteralPath (Join-Path $bin "$name.exe")
     if (($f.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
         ($f.VersionInfo.ProductName -cne "native. $name") -or
-        ($f.VersionInfo.ProductVersion -cne '0.1.2') -or
+        ($f.VersionInfo.ProductVersion -cne '0.1.3') -or
         ((Get-FileHash -LiteralPath $f.FullName).Hash -cne $ExpectedHash.ToUpperInvariant())) { throw "Binary mismatch: $name" }
 }
 [void](New-Item -Path $evidence -ItemType Directory)
