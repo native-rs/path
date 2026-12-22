@@ -11,10 +11,14 @@ use parking_lot::Mutex;
 
 use crate::t;
 
-/// Whether the switch is shown in Settings: not before a feature uses the helper (an on switch that unlocks nothing would only
-/// ask for administrator rights for nothing). Debug builds show it all the same, for trying the set-up itself. True since Disk usage
-/// reads a hard disk's file table through the helper (#1155).
-pub const OFFERED: bool = true;
+// Refresh only with the existing off-thread registration check, never on a paint.
+static PRESENT: AtomicBool = AtomicBool::new(false);
+static ORPHAN_TASK: Mutex<Option<String>> = Mutex::new(None);
+
+pub fn available() -> bool { PRESENT.load(Ordering::Relaxed) }
+
+/// Name only; a missing executable must not cause Path to start another program or change Windows tasks.
+pub fn orphan_task() -> Option<String> { ORPHAN_TASK.lock().clone() }
 
 /// Whether the helper's task is there for this user.
 pub static ON: AtomicBool = AtomicBool::new(false);
@@ -31,7 +35,11 @@ static BUSY: AtomicBool = AtomicBool::new(false);
 
 /// Reads whether the switch is on (off the interface's thread: it asks the task service).
 pub fn refresh_state() {
-    let on = rf_elevate::win::user_sid().is_some_and(|sid| rf_elevate::win::task_exists(&sid));
+    let present = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|dir| dir.join(rf_elevate::EXE_NAME))).is_some_and(|p| p.is_file());
+    let sid = rf_elevate::win::user_sid();
+    let on = sid.as_deref().is_some_and(rf_elevate::win::task_exists);
+    *ORPHAN_TASK.lock() = if on && !present { sid.as_deref().map(rf_elevate::task_name) } else { None };
+    PRESENT.store(present, Ordering::Relaxed);
     ON.store(on, Ordering::Relaxed);
 }
 

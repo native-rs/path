@@ -8,7 +8,8 @@ publish.workspace = true
 
 [features]
 inter = []
-gpui = ["dep:gpui", "dep:unicode-segmentation"]
+# Ready-made controls draw with Inter, so the faces come with them.
+gpui = ["dep:gpui", "dep:unicode-segmentation", "inter"]
 
 [dependencies]
 # Pinned: ready-made controls are built against exactly this GPUI.
@@ -17,6 +18,9 @@ unicode-segmentation = { version = "1", optional = true }
 
 [target.'cfg(windows)'.dev-dependencies]
 gpui_platform = "=0.3.0"
+
+[dev-dependencies]
+native-window-chrome = { path = "../native-window-chrome" }
 
 [build-dependencies]
 serde_json.workspace = true

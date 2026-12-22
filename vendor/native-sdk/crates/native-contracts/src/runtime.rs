@@ -54,6 +54,13 @@ pub const COMPONENTS: &[Component] = &[
         actions: &["hub.open"],
     },
     Component {
+        id: "native.shell",
+        name: "Shell",
+        exe: "Shell.exe",
+        default_dir: "native/Shell",
+        actions: &[],
+    },
+    Component {
         id: "native.run",
         name: "Run",
         exe: "Run.exe",
@@ -142,28 +149,68 @@ impl Catalog {
             self.extension(id).is_some_and(|a| a.enabled)
         }
     }
-    pub fn set_enabled(&self, id: &str, enabled: bool) -> io::Result<()> {
+    /// Read persisted integration intent for a known component, not whether its process actually
+    /// owns a Windows binding. Missing means enabled; invalid/unreadable never means disabled.
+    /// Use this on an explicit toggle or at provider startup, not in list/paint polling.
+    pub fn read_integration_enabled(&self, id: &str) -> io::Result<bool> {
+        AppId::parse(id).map_err(|_| invalid())?;
         if component(id).is_none() && self.extension(id).is_none() {
             return Err(invalid());
         }
-        let path = self
-            .root
-            .join("native/components")
-            .join(format!("{id}.off"));
-        if enabled {
-            match fs::remove_file(path) {
-                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-                r => r,
+        let parent = self.root.join("native");
+        let registry = parent.join("components");
+        for (path, directory) in [
+            (parent, true),
+            (registry.clone(), true),
+            (registry.join(format!("{id}.off")), false),
+        ] {
+            let metadata = match fs::symlink_metadata(&path) {
+                Ok(metadata) => metadata,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(true),
+                Err(e) => return Err(e),
+            };
+            #[cfg(windows)]
+            let redirected = {
+                use std::os::windows::fs::MetadataExt;
+                metadata.file_attributes() & 0x400 != 0 // FILE_ATTRIBUTE_REPARSE_POINT
+            };
+            #[cfg(not(windows))]
+            let redirected = metadata.file_type().is_symlink();
+            if redirected
+                || (directory && !metadata.is_dir())
+                || (!directory && !metadata.is_file())
+            {
+                return Err(io::ErrorKind::InvalidData.into());
             }
-        } else {
-            fs::create_dir_all(path.parent().unwrap())?;
-            fs::File::create_new(path).map(|_| ()).or_else(|e| {
-                if e.kind() == io::ErrorKind::AlreadyExists {
-                    Ok(())
-                } else {
-                    Err(e)
+        }
+        Ok(false)
+    }
+
+    pub fn set_enabled(&self, id: &str, enabled: bool) -> io::Result<()> {
+        if self.read_integration_enabled(id)? != enabled {
+            let path = self
+                .root
+                .join("native/components")
+                .join(format!("{id}.off"));
+            if enabled {
+                match fs::remove_file(path) {
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+                    r => r?,
                 }
-            })
+            } else {
+                fs::create_dir_all(path.parent().unwrap())?;
+                match fs::File::create_new(path) {
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
+                    r => drop(r?),
+                }
+            }
+        }
+        if self.read_integration_enabled(id)? == enabled {
+            Ok(())
+        } else {
+            Err(io::Error::other(
+                "integration preference changed concurrently",
+            ))
         }
     }
     /// Installers write one UTF-8 absolute executable path per component.
@@ -205,6 +252,11 @@ impl Catalog {
         self.snapshot().apps
     }
     pub fn resolve(&self, id: &str, action: Option<&str>) -> io::Result<PathBuf> {
+        // Hub lists Shell for discovery only. The session button verifies its
+        // installed identity; neither a broker Launch nor a shortcut may skip it.
+        if id == "native.shell" {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
         let app = self.find(id).ok_or(io::ErrorKind::NotFound)?;
         if !app.enabled {
             return Err(io::ErrorKind::PermissionDenied.into());

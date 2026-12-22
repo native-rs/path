@@ -5155,6 +5155,7 @@ name = "native-bridge"
 version = "0.1.0"
 dependencies = [
  "native-contracts",
+ "native-window-chrome",
  "serde_json",
  "thiserror 2.0.21",
  "windows-sys 0.59.0",
@@ -5183,6 +5184,13 @@ name = "native-ui"
 version = "1.0.0"
 dependencies = [
  "serde_json",
+]
+
+[[package]]
+name = "native-window-chrome"
+version = "0.1.0"
+dependencies = [
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5956,7 +5964,7 @@ checksum = "35fb2e5f958ec131621fdd531e9fc186ed768cbe395337403ae56c17a74c68ec"
 
 [[package]]
 name = "path-app"
-version = "0.3.77"
+version = "0.3.78"
 dependencies = [
  "embed-resource",
  "native-contracts",

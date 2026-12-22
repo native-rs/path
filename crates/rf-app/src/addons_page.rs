@@ -429,13 +429,25 @@ pub fn page(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
     if state(cx).manifest.is_none() {
         load(cx);
     }
+    // Never echo a local path, token or URL from a custom manifest into the UI.
+    let source_note = if addons::catalog_location() == addons::MANIFEST_URL {
+        t!("Eklentilerin kaynağı: gelenmedya'nın üçüncü taraf GitHub kataloğu. native./Hub bileşenleri değiller. Kurulum isteğe bağlıdır; indirilen dosyanın SHA-256 değeri katalogla karşılaştırılır.")
+    } else {
+        t!("Özel eklenti kataloğu kullanılıyor. Bu bir native./Hub kataloğu değil. İndirilen dosyanın SHA-256 değeri bu katalogla karşılaştırılır.")
+    };
     let mut out: Vec<AnyElement> = vec![
-        div()
-            .text_sm()
-            .text_color(p.text_secondary)
-            .child(t!("Eklentiler rustyfiles'a ayrı programlar olarak eklenir: yalnızca siz kurunca indirilir, rustyfiles'ın listesindeki parmak iziyle (SHA-256) denetlenir ve istediğiniz zaman kaldırılır."))
-            .into_any_element(),
+        div().id("addon-catalog-source").role(Role::Status).aria_label(source_note)
+            .text_sm().text_color(p.text_secondary).child(source_note).into_any_element(),
     ];
+    // The preference remains available when the catalog is loading or offline.
+    let auto = cx.global::<crate::settings::Settings>().addons_auto_update;
+    out.push(card(
+        p,
+        L::RefreshCw,
+        t!("Eklentileri kendiliğinden güncelle"),
+        Some(t!("Yeni sürüm çıkınca kendiliğinden kurulur; HyperDownload bir şey indiriyorsa indirme bitene kadar bekler. Kapalıyken yeni sürüm durum çubuğunda haber verilir.")),
+        crate::settings_view::named_switch("addons-auto-update", p, t!("Eklentileri kendiliğinden güncelle"), auto, move |_, cx| crate::settings::update(cx, |s| s.addons_auto_update = !auto)),
+    ));
     let st = state(cx);
     let manifest = match &st.manifest {
         None => {
@@ -452,14 +464,6 @@ pub fn page(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
         }
         Some(Ok(m)) => m.clone(),
     };
-    let auto = cx.global::<crate::settings::Settings>().addons_auto_update;
-    out.push(card(
-        p,
-        L::RefreshCw,
-        t!("Eklentileri kendiliğinden güncelle"),
-        Some(t!("Yeni sürüm çıkınca kendiliğinden kurulur; HyperDownload bir şey indiriyorsa indirme bitene kadar bekler. Kapalıyken yeni sürüm durum çubuğunda haber verilir.")),
-        crate::settings_view::switch("addons-auto-update", p, auto, move |_, cx| crate::settings::update(cx, |s| s.addons_auto_update = !auto)),
-    ));
     out.push(section(p, t!("Kullanılabilir")));
     if manifest.addons.is_empty() {
         out.push(div().text_sm().text_color(p.text_secondary).child(t!("Şu an kurulabilecek bir eklenti yok.")).into_any_element());

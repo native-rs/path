@@ -75,10 +75,21 @@ fn main() {
 /// The parts of the look a person may choose: accents, the compact density, window materials.
 fn emit_profile(out: &mut String, tokens: &Value) {
     let accents = section(tokens, "accents");
-    let names: Vec<&String> = accents.keys().collect();
-    assert_eq!(
-        names,
-        ["graphite", "green", "orange", "rose"],
+    // The order of `Accent::ALL`; the tokens themselves are read in alphabetical order.
+    let names = [
+        "graphite",
+        "green",
+        "orange",
+        "rose",
+        "amber",
+        "berry",
+        "teal",
+        "olive",
+        "terracotta",
+        "pine",
+    ];
+    assert!(
+        accents.len() == names.len() && names.iter().all(|name| accents.contains_key(*name)),
         "Accent lists exactly the accents of this Design release"
     );
     for scheme in ["light", "dark"] {
@@ -96,6 +107,22 @@ fn emit_profile(out: &mut String, tokens: &Value) {
         }
         out.push_str("];\n");
     }
+    let apps = section(tokens, "apps");
+    writeln!(
+        out,
+        "pub(crate) const APP_ACCENTS: [(&str, usize); {}] = [",
+        apps.len()
+    )
+    .unwrap();
+    for (app, accent) in apps {
+        let accent = accent.as_str().expect("accent name");
+        let index = names
+            .iter()
+            .position(|name| *name == accent)
+            .unwrap_or_else(|| panic!("{app}: unknown accent {accent}"));
+        writeln!(out, "({app:?}, {index}),").unwrap();
+    }
+    out.push_str("];\n");
     let density = section(tokens, "density");
     assert_eq!(density["default"], "comfortable");
     out.push_str("pub(crate) const fn compact(mut m: Metrics) -> Metrics {\n");
@@ -217,6 +244,11 @@ fn emit_theme(out: &mut String, const_name: &str, palette_key: &str, tokens: &Va
         &wash[&format!("{palette_key}_hover_opacity")],
     );
     float_field(out, "disabled_opacity", &wash["disabled_opacity"]);
+    float_field(
+        out,
+        "accent_opacity",
+        &wash[&format!("{palette_key}_accent_opacity")],
+    );
     out.push_str("},\n};\n");
 }
 

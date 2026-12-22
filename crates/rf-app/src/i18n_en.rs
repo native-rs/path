@@ -1,6 +1,10 @@
 //! English translations: (Turkish source string, English). Generated table; keep keys unique.
 
 pub const EN: &[(&str, &str)] = &[
+    ("Eklentilerin kaynağı: gelenmedya'nın üçüncü taraf GitHub kataloğu. native./Hub bileşenleri değiller. Kurulum isteğe bağlıdır; indirilen dosyanın SHA-256 değeri katalogla karşılaştırılır.", "Source: gelenmedya’s third-party GitHub catalog. These are not Native Hub components. Installation is optional; downloads are checked against the catalog’s SHA-256."),
+    ("Özel eklenti kataloğu kullanılıyor. Bu bir native./Hub kataloğu değil. İndirilen dosyanın SHA-256 değeri bu katalogla karşılaştırılır.", "A custom add-on catalog is in use, not the Native Hub catalog. Downloads are checked against this catalog’s SHA-256."),
+    ("Bu Path sürümünde yönetici yardımcısı yok. Disk kullanımı kullanılabilir.", "The administrator helper is not included in this Path build. Disk usage stays available."),
+    ("Önceki kurulumun görevi kayıtlı fakat yardımcı program yok. Devre dışı bırakmak için Windows Görev Zamanlayıcı’yı açın:", "A previous installation has a registered task, but the helper is missing. To disable it, open Windows Task Scheduler:"),
     ("DirectLook ayarları ve Windows başlangıcı eşitlenemedi. Windows'un Başlangıç uygulamalarını denetleyin.", "Could not synchronize DirectLook’s settings and startup. Check Windows Startup Apps."),
     ("Bu Path sürümünde DirectLook yok.", "DirectLook is not included in this Path build."),
     ("Windows ile başlatmayı değiştiremedik. Önceki durum korunuyor.", "Could not change startup with Windows. The previous setting is unchanged."),

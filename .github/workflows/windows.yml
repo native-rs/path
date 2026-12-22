@@ -17,7 +17,7 @@ permissions:
   contents: read
 
 env:
-  NATIVE_SETUP_REV: 9fe4fcb6b25018fabf661e8b20c9361c0b020dc1
+  NATIVE_SETUP_REV: 67d01a2783b73f288c7a04e0262c3ce936ded147
 
 jobs:
   update-tests:
@@ -63,7 +63,7 @@ jobs:
         run: rustup target add x86_64-pc-windows-msvc i686-pc-windows-msvc
       - name: Verify shared Bridge runtime, provider discovery and local host on Windows
         shell: pwsh
-        run: cargo test --locked --manifest-path vendor/native-bridge/Cargo.toml --lib --test bridge --test host --test providers -- --test-threads=1
+        run: cargo test --locked --manifest-path vendor/native-bridge/Cargo.toml --lib --test bridge --test host --test providers --test integration_binding_windows --test sdk_contracts -- --test-threads=1
       - name: Exercise the canonical shared filesystem code on Windows
         run: cargo test --locked --manifest-path vendor/native-sdk/Cargo.toml -p native-fs --lib --test files
       - name: Test Path contracts and file operations
@@ -102,7 +102,7 @@ jobs:
           $version = (Get-Content installer/preview-version.txt -Raw).Trim()
           ./tools/check-path-install.ps1 -Setup $setup -Version $version
       - name: Check normal keyboard routes with and without the released companion installers
-        if: ((github.event_name == 'pull_request' && (github.head_ref == 'path/standalone-local-companions' || github.head_ref == 'ui/rebase-path-tabs-columns-0377' || startsWith(github.head_ref, 'release/path-') || github.head_ref == 'sdk/path-runtime-pins')) || (github.event_name == 'workflow_dispatch' && inputs.check_ui) || github.ref == 'refs/heads/main')
+        if: ((github.event_name == 'pull_request' && (github.head_ref == 'path/standalone-local-companions' || github.head_ref == 'ui/rebase-path-tabs-columns-0377' || startsWith(github.head_ref, 'release/path-') || startsWith(github.head_ref, 'sdk/path-runtime-'))) || (github.event_name == 'workflow_dispatch' && inputs.check_ui) || github.ref == 'refs/heads/main')
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -128,7 +128,7 @@ jobs:
             if (!$p.WaitForExit(60000) -or $p.ExitCode -ne 0) { throw 'Path uninstall did not complete' }
           }
       - uses: actions/upload-artifact@v4
-        if: always() && ((github.event_name == 'pull_request' && (github.head_ref == 'path/standalone-local-companions' || github.head_ref == 'ui/rebase-path-tabs-columns-0377' || startsWith(github.head_ref, 'release/path-') || github.head_ref == 'sdk/path-runtime-pins')) || (github.event_name == 'workflow_dispatch' && inputs.check_ui) || github.ref == 'refs/heads/main')
+        if: always() && ((github.event_name == 'pull_request' && (github.head_ref == 'path/standalone-local-companions' || github.head_ref == 'ui/rebase-path-tabs-columns-0377' || startsWith(github.head_ref, 'release/path-') || startsWith(github.head_ref, 'sdk/path-runtime-'))) || (github.event_name == 'workflow_dispatch' && inputs.check_ui) || github.ref == 'refs/heads/main')
         with:
           name: path-standalone-ui
           path: ${{ runner.temp }}/path-local-handoff-ui/**/*.png
@@ -143,7 +143,7 @@ jobs:
           retention-days: 7
           if-no-files-found: warn
       - name: Check installed Path settings by mouse and keyboard
-        if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.check_ui)
+        if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.check_ui) || github.ref == 'refs/heads/main'
         shell: pwsh
         run: |
           $setup = (Get-Item dist/Path-Rebuilt-Preview-Setup-*.exe).FullName
@@ -166,17 +166,59 @@ jobs:
           retention-days: 7
           if-no-files-found: warn
       - name: Check Path sidebar hover and integration settings on the candidate desktop
-        if: (github.event_name == 'pull_request' && (github.head_ref == 'path/0.3.71-windows-integration' || github.head_ref == 'sdk/path-runtime-pins' || startsWith(github.head_ref, 'release/path-'))) || (github.event_name == 'workflow_dispatch' && inputs.check_ui)
+        if: (github.event_name == 'pull_request' && (github.head_ref == 'path/0.3.71-windows-integration' || startsWith(github.head_ref, 'sdk/path-runtime-') || startsWith(github.head_ref, 'release/path-'))) || (github.event_name == 'workflow_dispatch' && inputs.check_ui)
         shell: pwsh
         run: |
           $binary = (Resolve-Path target/x86_64-pc-windows-msvc/fast/Path.exe).Path
           ./tools/check-path-ui.ps1 -Binary $binary -Screenshots "$env:RUNNER_TEMP/path-ui"
       - uses: actions/upload-artifact@v4
-        if: always() && ((github.event_name == 'pull_request' && (github.head_ref == 'path/0.3.71-windows-integration' || github.head_ref == 'sdk/path-runtime-pins' || startsWith(github.head_ref, 'release/path-'))) || (github.event_name == 'workflow_dispatch' && inputs.check_ui))
+        if: always() && ((github.event_name == 'pull_request' && (github.head_ref == 'path/0.3.71-windows-integration' || startsWith(github.head_ref, 'sdk/path-runtime-') || startsWith(github.head_ref, 'release/path-'))) || (github.event_name == 'workflow_dispatch' && inputs.check_ui))
         with:
           name: path-settings-screenshots
           path: ${{ runner.temp }}/path-ui
           if-no-files-found: ignore
+
+  refresh-acceptance:
+    if: (github.event_name == 'pull_request' && (github.head_ref == 'perf/f5-owned-result-0377' || startsWith(github.head_ref, 'release/path-'))) || (github.event_name == 'workflow_dispatch' && inputs.check_ui) || github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 1d431eae40c0be52f0a70a1fd1fdd568c76f3d3e
+          path: .f5-driver
+          sparse-checkout: tools/path-f5
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: path-windows-x64
+          path: candidate-f5
+      - name: Exercise UI F5 against the actual 0.3.77 installer on the same NTFS fixture
+        shell: pwsh
+        run: |
+          $base = Join-Path $env:RUNNER_TEMP baseline-f5.exe
+          Invoke-WebRequest 'https://github.com/native-rs/path/releases/download/v0.3.77/Path-Rebuilt-Preview-Setup-0.3.77.exe' -OutFile $base -MaximumRetryCount 3
+          if ((Get-FileHash $base).Hash -ine 'b0bd72213028fad84d33053f1251c8caaa9619520529937c3760663068dc9195') { throw 'Unexpected published .77 bytes' }
+          $items = @(Get-ChildItem candidate-f5 -Filter '*.exe')
+          if ($items.Count -ne 1) { throw 'Expected one candidate setup' }
+          $candidate = $items[0].FullName
+          $line = (Get-Content -Raw ($candidate+'.sha256')).TrimEnd()
+          if ($line -cne ((Get-FileHash $candidate).Hash.ToLowerInvariant()+'  '+$items[0].Name)) { throw 'Candidate receipt mismatch' }
+          if ((Get-FileHash $candidate).Hash -eq (Get-FileHash $base).Hash) { throw 'Two identical builds' }
+          powershell.exe -STA -NoProfile -File tools/check-path-f5.ps1 -BaselineSetup $base -CandidateSetup $candidate -Probe .f5-driver/tools/path-f5/PathAB.cs -Report "$env:RUNNER_TEMP/path-f5.json"
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: path-f5-ab-and-behavior
+          path: ${{ runner.temp }}/path-f5.json
+          retention-days: 7
 
   hub-selector:
     needs: build
@@ -189,6 +231,8 @@ jobs:
             hub_rev: '60b709cdd03449eb925634fd465f3dfab2ac831b'
           - hub_version: '0.6.12'
             hub_rev: '9ac4dbedaa47999aed4353c8c42ba763c0b096a1'
+          - hub_version: '0.6.14'
+            hub_rev: '2bb65d77b4a263356e3af1228b842482e7f99aac'
     steps:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
@@ -208,7 +252,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          for pair in 'v0.3.76 old' 'light-v0.3.7 trio'; do
+          for pair in 'v0.3.77 old' 'light-v0.3.7 trio'; do
             read -r tag name <<< "$pair"
             file="$RUNNER_TEMP/$name.json"
             gh api --hostname github.com "repos/native-rs/path/releases/tags/$tag" > "$file"
@@ -218,7 +262,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          export PATH_RC_VERSION=$(cat installer/preview-version.txt) PATH_BASELINE_VERSION=0.3.76
+          export PATH_RC_VERSION=$(cat installer/preview-version.txt) PATH_BASELINE_VERSION=0.3.77
           name="Path-Rebuilt-Preview-Setup-${PATH_RC_VERSION}.exe"
           export PATH_RC_SHA256=$(sha256sum "packaged/$name" | cut -d' ' -f1)
           test "$(cat "packaged/$name.sha256")" = "$PATH_RC_SHA256  $name"
@@ -234,7 +278,7 @@ jobs:
           grep -Fq '1 passed; 0 failed' "$RUNNER_TEMP/hub-selector.log"
 
   preview:
-    needs: [build, update-tests, hub-selector]
+    needs: [build, update-tests, hub-selector, refresh-acceptance]
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:

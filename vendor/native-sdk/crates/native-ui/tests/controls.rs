@@ -197,3 +197,14 @@ fn selection_remains_distinct_from_hover() {
         assert!(theme.colors.action.contrast(theme.colors.selected) >= 3.0);
     }
 }
+
+#[test]
+fn design_outer_window_token_matches_chrome_role() {
+    // This is the ordinary top-level window role. Do not copy it to a
+    // capture overlay, flyout or focus indicator.
+    let metrics = Theme::for_scheme(ColorScheme::Light).metrics;
+    assert_eq!(
+        metrics.window_radius,
+        native_window_chrome::PATH_WINDOW_RADIUS_DIP
+    );
+}
