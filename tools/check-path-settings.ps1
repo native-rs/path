@@ -278,14 +278,15 @@ try {
     New-ItemProperty $runKey -Name DirectLook -PropertyType String -Value $witness -ErrorAction Stop | Out-Null
     try {
         Click-Control $dlGlobal
+        Assert-Toggle $dlGlobal 0
+        if ((Run-Value 'DirectLook') -cne $witness) { throw 'Foreign startup entry was changed' }
+        if ((Get-Content (Join-Path $profile 'directlook.toml') -Raw) -notmatch '(?m)^look_system_wide\s*=\s*false\s*$') { throw 'System-wide preference was not rolled back' }
+        Write-Host 'Foreign Run value preserved; global toggle is off and the preference rolled back.'
         $null = Until 'ownership conflict is explained in the settings window' {
             $root = [System.Windows.Automation.AutomationElement]::FromHandle($script:RF.MainWindowHandle)
             $p = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty, "Could not synchronize DirectLook’s settings and startup. Check Windows Startup Apps.")
             $null -ne $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $p)
         }
-        Assert-Toggle $dlGlobal 0
-        if ((Run-Value 'DirectLook') -cne $witness) { throw 'Foreign startup entry was changed' }
-        if ((Get-Content (Join-Path $profile 'directlook.toml') -Raw) -notmatch '(?m)^look_system_wide\s*=\s*false\s*$') { throw 'System-wide preference was not rolled back' }
     } finally {
         if ((Run-Value 'DirectLook') -ceq $witness) { Remove-ItemProperty $runKey -Name DirectLook }
     }

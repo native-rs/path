@@ -794,6 +794,10 @@ pub(crate) fn beside(control: AnyElement) -> Div {
 }
 
 pub(crate) fn card_body(p: &Palette, icon: L, title: SharedString, desc: Option<SharedString>, control: Option<AnyElement>) -> Div {
+    card_body_with_alert(p, icon, title, desc, control, false)
+}
+
+fn card_body_with_alert(p: &Palette, icon: L, title: SharedString, desc: Option<SharedString>, control: Option<AnyElement>, alert: bool) -> Div {
     note_setting(&title, desc.as_deref());
     let marked = title.clone();
     let m = crate::theme::path_theme(p.dark).metrics;
@@ -819,7 +823,17 @@ pub(crate) fn card_body(p: &Palette, icon: L, title: SharedString, desc: Option<
                         .min_w_0()
                         .gap_0p5()
                         .child(div().text_sm().child(title.clone()))
-                        .children(desc.map(|d| desc_view(p, &title, d))),
+                        .children(desc.map(|d| {
+                            if alert {
+                                // A runtime error is always visible in full and exposed by name to UIA;
+                                // Markdown text on its own does not provide an accessible announcement.
+                                div().id(SharedString::from(format!("settings-alert-{title}")))
+                                    .role(Role::Alert).aria_label(d.clone()).text_xs().text_color(p.text_secondary)
+                                    .child(selectable(format!("settings-alert-text-{title}"), &d)).into_any_element()
+                            } else {
+                                desc_view(p, &title, d)
+                            }
+                        })),
                 ),
         )
         .children(control.map(beside));
@@ -832,8 +846,12 @@ pub(crate) fn shell(p: &Palette) -> Div {
 
 /// One setting row.
 pub(crate) fn card(p: &Palette, icon: L, title: &str, desc: Option<&str>, control: AnyElement) -> AnyElement {
+    card_with_alert(p, icon, title, desc, control, false)
+}
+
+fn card_with_alert(p: &Palette, icon: L, title: &str, desc: Option<&str>, control: AnyElement, alert: bool) -> AnyElement {
     shell(p)
-        .child(card_body(p, icon, title.to_string().into(), desc.map(|d| d.to_string().into()), Some(control)))
+        .child(card_body_with_alert(p, icon, title.to_string().into(), desc.map(|d| d.to_string().into()), Some(control), alert))
         .into_any_element()
 }
 
@@ -4787,11 +4805,12 @@ fn look(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         switch("dl-pictures-open", p, po, move |_, cx| settings::update(cx, |s| s.look_pictures_open = !po)),
         ));
     }
-    v.push(card(
+    let start_error = ui(cx).look_start_error;
+    v.push(card_with_alert(
         p,
         L::Monitor,
         t!("Explorer ve masaüstünde de Boşluk ile önizle"),
-        Some(if ui(cx).look_start_error {
+        Some(if start_error {
             t!("DirectLook ayarları ve Windows başlangıcı eşitlenemedi. Windows'un Başlangıç uygulamalarını denetleyin.")
         } else {
             t!("DirectLook arka planda çalışır ve Windows başladığında açılır; rustyfiles kapalıyken de. rustyfiles'tan Çıkış onu da kapatır")
@@ -4830,6 +4849,7 @@ fn look(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                 cx.refresh_windows();
             }
         }),
+        start_error,
     ));
     if l.look_system_wide && !l.look_ignore_quicklook && crate::look::system::quicklook_running() {
         v.push(card(
