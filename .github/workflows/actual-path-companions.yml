@@ -1,0 +1,82 @@
+name: Installed Path 0.3.78 with the exact next Peek, Find and Disk (no publish)
+on:
+  push:
+    branches: ['qa/path-0378-sealed-companions']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  installed:
+    runs-on: windows-2025
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 8dcf947dfbbf8f2b9254df8222c6c04709ad7701
+          path: .trio-script
+          sparse-checkout: tools
+          persist-credentials: false
+      - name: Fetch and verify two fixed same-repository build archives
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          function Get-VerifiedArchive($run,$id,$sha,$commit,$folder){
+            $r=gh api "repos/native-rs/path/actions/runs/$run/artifacts" | ConvertFrom-Json
+            if ($LASTEXITCODE) {throw 'Cannot check run metadata'}
+            $a=$r.artifacts | Where-Object { $_.id -eq $id }
+            if ($a.workflow_run.head_sha -cne $commit -or $a.workflow_run.head_repository_id -ne 1491167192 -or $a.digest -cne "sha256:$sha") { throw "Wrong artifact/source for $folder" }
+            gh api "repos/native-rs/path/actions/artifacts/$id/zip" > "$folder.zip"
+            if($LASTEXITCODE -or (Get-FileHash "$folder.zip").Hash -ine $sha){throw "Wrong archive bytes for $folder"}
+            Expand-Archive "$folder.zip" -DestinationPath $folder
+          }
+          Get-VerifiedArchive 50995479468 17521843664 '15f0981ad0c8a847413516cdf53a6d35821b10fb80e1984fb022c1c1fa7858ec' 'afa172d28cdedfcc84fd9bef94332158fa890959' 'full'
+          Get-VerifiedArchive 50998583960 17522231300 '02170629382e40fe2755b5864fad224cea872aa36e8dea420022179d6ce69bd0' '8dcf947dfbbf8f2b9254df8222c6c04709ad7701' 'trio'
+          $items=@(Get-ChildItem full -File -Recurse)
+          $full=$items|Where-Object Name -ceq 'Path-Rebuilt-Preview-Setup-0.3.78.exe'
+          if ($items.Count -ne 2 -or !$full){throw 'Expected exactly the full installer and its checksum'}
+          $hash=(Get-FileHash $full.FullName).Hash.ToLowerInvariant()
+          if ((Get-Content -Raw -LiteralPath ($full.FullName+'.sha256')).TrimEnd() -cne ($hash+'  '+$full.Name)){throw 'Invalid full installer sidecar'}
+          $proof=Get-ChildItem trio -File -Recurse -Filter proof.json
+          if (@($proof).Count -ne 1){throw 'Missing the sealed installation evidence'}
+          $dir=$proof.Directory.FullName
+          $records=(Get-Content $proof.FullName -Raw|ConvertFrom-Json)
+          if ($records.path_commit -cne '8dcf947dfbbf8f2b9254df8222c6c04709ad7701') { throw 'Wrong companion proof' }
+          $expected=@{
+            'peek'=@('3f0df10627c54c9c3f80deb0eeda25b1031005ffffbc1089a537a4c6beb5e5fc',8360085,'0cdd303773ed7b73f6f08144127a88b7ecdece765f3d69e6265fd3be04e9d1f9',100)
+            'find'=@('4b5e666c03966def3414679dcee3bfa09690f29377b17d7c629d489d645c0a8d',8341890,'c0eb96c7afd2025e225e1cf5843370837ccf0bf6d136b2c9827d70200b36a55e',100)
+            'disk'=@('0699f8040656d3ae9471ab54155f726d8a2c8402f35ea80870c7c76955ebdc82',8356388,'394ea0ce3cbfbd797cb24458748803e27ff5267570fbb4869b07f14fb1f7075d',100)
+          }
+          foreach($slug in $expected.Keys){
+            $e=$expected[$slug];$title=(Get-Culture).TextInfo.ToTitleCase($slug);$n="$title-Preview-Setup-0.1.3-x64.exe"
+            $setup=Get-Item (Join-Path $dir $n);$side=Get-Item ($setup.FullName+'.sha256')
+            if($setup.Length -ne $e[1] -or $side.Length -ne $e[3] -or (Get-FileHash $setup.FullName).Hash -ine $e[0] -or (Get-FileHash $side.FullName).Hash -ine $e[2]){throw "Incorrect $slug setup/sidecar"}
+          }
+          Write-Host "FULL_SETUP_RECEIPT total=$($full.Length) sha256=$hash"
+          "FULL_SETUP=$($full.FullName)" >> $env:GITHUB_ENV
+          "TRIO_DIR=$dir" >> $env:GITHUB_ENV
+      - name: Install Path and use the shared command palette (no Shell or Hub running)
+        shell: pwsh
+        run: |
+          $dest=Join-Path $env:RUNNER_TEMP 'native fully installed pair';$bin=Join-Path $dest 'current/Path.exe'
+          $p=Start-Process $env:FULL_SETUP -ArgumentList '/silent',("`"/DIR=$dest`"") -PassThru
+          if(!$p.WaitForExit(90000) -or $p.ExitCode){throw 'Path failed to install'}
+          try {
+            if((Get-Item $bin).VersionInfo.ProductVersion -cne '0.3.78'){throw 'Incorrect installed host PE'}
+            & (Join-Path $PSHOME 'pwsh.exe') -NoProfile -File .trio-script/tools/companion-packaging/Check-PathRoute.ps1 -Binary $bin -CandidatePackages $env:TRIO_DIR -SourceCommit '8dcf947dfbbf8f2b9254df8222c6c04709ad7701'
+            if($LASTEXITCODE){throw 'Direct/hand-off/disabled/missing cases did not all succeed'}
+          } finally {
+            $u=Start-Process (Join-Path $dest 'Uninstall.exe') -ArgumentList '/silent' -PassThru
+            if(!$u.WaitForExit(90000) -or $u.ExitCode){throw 'Path failed to remove'}
+          }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: installed-full-path-and-new-companions
+          path: ${{ runner.temp }}/path-local-handoff-ui/**/*.png
+          retention-days: 7
+          if-no-files-found: warn
