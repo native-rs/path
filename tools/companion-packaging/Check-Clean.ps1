@@ -177,6 +177,20 @@ try {
 
         Run-Setup $new '/silent'
         [void](Check-Install $app $proofApp $false $folder $arp $link)
+        # Read the installed PE from disk, not a zip entry, mock or pre-packaging bin.
+        $pe = Get-Item -LiteralPath (Join-Path $folder $recipe.exe)
+        $setup = Get-Item -LiteralPath $new
+        $sidecar = Get-Item -LiteralPath ($new + '.sha256')
+        $receipt = [ordered]@{
+            step = 'installed-pe-receipt'; id = $recipe.id; version = $recipe.version
+            commit = $ExpectedSourceCommit; run_id = $env:GITHUB_RUN_ID; run_attempt = $env:GITHUB_RUN_ATTEMPT
+            setup = $setup.Name; setup_size = $setup.Length; setup_sha256 = Hash $setup.FullName
+            sidecar = $sidecar.Name; sidecar_size = $sidecar.Length; sidecar_sha256 = Hash $sidecar.FullName
+            installed_exe = $pe.Name; installed_size = $pe.Length; installed_sha256 = Hash $pe.FullName
+        }
+        Assert-Pass ($receipt.installed_sha256 -ceq $proofApp.exe_sha256 -and $receipt.setup_sha256 -ceq $proofApp.sha256) 'Bytes changed after packaging or install'
+        $records.Add($receipt)
+        Write-Host ("INSTALLED_RECEIPT " + (ConvertTo-Json -InputObject $receipt -Compress))
         Assert-Pass ((Snapshot-Host) -ceq $hostBefore) "Install changed non-owned host integration for $($recipe.id)"
         Check-StandaloneWindow (Join-Path $folder $recipe.exe) $fixture "$($recipe.name): clean"
         Check-Removal $folder $recipe.exe $arp $link
