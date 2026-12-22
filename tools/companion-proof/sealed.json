@@ -1,0 +1,45 @@
+{
+  "path_source": "dd8e0157edaf8fa6535796fcda9de3cb37fd10bc",
+  "run": 50995142802,
+  "job": 157434717665,
+  "artifact": 17520048547,
+  "zip_sha256": "35bf7f90f4aea433499e62dc2592aa5425441627399d2316c84786807ac0c26e",
+  "zip_size": 22248717,
+  "sdk": "67d01a2783b73f288c7a04e0262c3ce936ded147",
+  "design": "e488e7f63f20c4ba1b91cd7e6abf94af548e8d39",
+  "apps": [
+    {
+      "slug": "peek",
+      "sha256": "5953614f2410624bfe7aaf4ea9bb0f9bdc5ba36f9ae9f985da823902f8487993",
+      "size": 8342677,
+      "sidecar_sha256": "ffe31d645bcc3a1e41bb37f24b980598da6b73df364b2f4834f8c2a915702feb",
+      "sidecar_size": 100,
+      "exe_sha256": "5780137cbacd9ecd072d975441e86a4b2bc0aca525a1a95d52595526e4b2a72a",
+      "exe_size": 18410496,
+      "info_sha256": "964708a403b4ea31f49e46403b16d4a76c02321e348c7675a13eb9d72d22803b",
+      "info_size": 372
+    },
+    {
+      "slug": "find",
+      "sha256": "d8eb6768cb025699c228f956f4bfa0e64bedbe09926fe3d2436be62fa383000f",
+      "size": 8324482,
+      "sidecar_sha256": "5c1f5bd568ebc9c5d96fc6f7c72ee8c8f57233c7e47ee46e3dfb1eb87dbb248d",
+      "sidecar_size": 100,
+      "exe_sha256": "936e2a0b240f80957fc0de606e11efc1592d32fba189ba35515fee4a70300a4f",
+      "exe_size": 18398208,
+      "info_sha256": "0f6362d4abdb40c1ae2654f2303f418f1dfed137c3d80a728b58ceea0879de04",
+      "info_size": 347
+    },
+    {
+      "slug": "disk",
+      "sha256": "f8845f1e8c6cddb6b339c73853c59ae54a6a3e3a8734170a64f485a68e3960f5",
+      "size": 8338980,
+      "sidecar_sha256": "46fddc02186fb18c8ac547438dcc39aa1abe98ba4ce6553cc376784dce6690be",
+      "sidecar_size": 100,
+      "exe_sha256": "530bb08f4f30cf95cecc60ce1d699452db3d11161da9e619829c85ac38325a5a",
+      "exe_size": 18411008,
+      "info_sha256": "727e627e9faa3002020d75caf2c4ef0d78dbca9df5b92b9ce9cc527cfebeef62",
+      "info_size": 361
+    }
+  ]
+}
