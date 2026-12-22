@@ -1,0 +1,91 @@
+// Stubs for the shell and GPUI only. check.py supplies the methods from the build under test.
+use std::{alloc::{GlobalAlloc, Layout, System}, collections::HashMap, hash::{Hash, Hasher}, marker::PhantomData, path::{Path, PathBuf}, sync::{Arc, atomic::{AtomicBool, AtomicUsize, AtomicU32, Ordering::SeqCst}}};
+struct Meter;
+static ON: AtomicBool = AtomicBool::new(false);
+static CALLS: AtomicUsize = AtomicUsize::new(0);
+static BYTES: AtomicUsize = AtomicUsize::new(0);
+#[global_allocator] static ALLOC: Meter = Meter;
+fn count(n: usize) {
+    if ON.load(SeqCst) { CALLS.fetch_add(1,SeqCst); BYTES.fetch_add(n,SeqCst); }
+}
+unsafe impl GlobalAlloc for Meter {
+    unsafe fn alloc(&self,l:Layout)->*mut u8 { count(l.size()); unsafe {System.alloc(l)} }
+    unsafe fn alloc_zeroed(&self,l:Layout)->*mut u8 { count(l.size()); unsafe {System.alloc_zeroed(l)} }
+    unsafe fn realloc(&self,p:*mut u8,l:Layout,n:usize)->*mut u8 { count(n); unsafe {System.realloc(p,l,n)} }
+    unsafe fn dealloc(&self,p:*mut u8,l:Layout) { unsafe {System.dealloc(p,l)} }
+}
+fn measure(f: impl FnOnce()) -> (usize,usize) {
+    CALLS.store(0,SeqCst); BYTES.store(0,SeqCst); ON.store(true,SeqCst);
+    f(); ON.store(false,SeqCst); (CALLS.load(SeqCst),BYTES.load(SeqCst))
+}
+#[derive(Clone,Copy,Debug,Hash,Eq,PartialEq)]
+enum Kind { Icon, Thumbnail, NamespaceIcon }
+#[derive(Clone,Debug,Eq,PartialEq)]
+struct Request { key:u64,path:PathBuf,px:u32,kind:Kind }
+impl Request {
+    fn new(key:u64,path:PathBuf,px:u32,kind:Kind) -> Self { Self{key,path,px,kind} }
+}
+static FOLDER_ICON_GEN: AtomicU32 = AtomicU32::new(0);
+struct Entry { name:String,ext:String,is_dir:bool,unique:bool,modified_ms:i64,attrs:u32 }
+impl Entry { fn is_dir(&self)->bool { self.is_dir } }
+fn shell_own_picture(e:&Entry) -> bool { e.unique }
+mod themes { pub fn icon_file(_:bool,_:&str,_:bool) -> Option<std::path::PathBuf> { None } }
+mod rf_win { pub mod ftp { pub fn is_ftp(_: &std::path::Path)->bool { false } } }
+type RenderImage = usize;
+struct Context<T>(PhantomData<T>);
+enum Slot { Ready(Arc<RenderImage>),Pending,Failed }
+#[derive(Default)] struct Pool(Vec<Request>);
+impl Pool { fn request(&mut self, r:Request) { self.0.push(r); } }
+#[derive(Default)]
+struct ImageCache { pool:Pool, map:HashMap<u64,Slot>,thumb_use:HashMap<u64,(u64,usize)>,tick:u64,thumb_cost:usize,thumb_ready:usize }
+fn cost(n:usize) -> usize { n.max(16*1024) }
+fn shared_icon(_:u64)->Option<Arc<RenderImage>> { None }
+fn shared_thumb(_:u64)->Option<(Arc<RenderImage>,usize)> { None }
+impl ImageCache {
+    fn evict_over_budget(&mut self) {}
+    fn release_evicted(&mut self,_:&mut Context<Self>) {}
+    fn theme_icon(&mut self,_:PathBuf,_:u32,_:&mut Context<Self>)->Option<Arc<RenderImage>> { unreachable!() }
+    fn type_icon(&mut self,_:&Entry,_:u32)->Option<Arc<RenderImage>> { unreachable!() }
+    fn populate(&mut self) {
+        for r in &self.pool.0 { self.map.insert(r.key, Slot::Ready(Arc::new(1))); }
+    }
+}
+/*KEYS*/
+impl ImageCache {
+/*METHODS*/
+}
+
+fn main() {
+    fn entry(name:&str,ext:&str,dir:bool,unique:bool)->Entry { Entry{name:name.into(),ext:ext.into(),is_dir:dir,unique,modified_ms:900,attrs:0x12} }
+    let entries=[entry("архив.7z","7z",false,false),entry("build.exe","exe",false,true),entry("Folder","",true,false),entry("Pinned","",true,true)];
+    let dir=Path::new("C:/QA/Экспорт");
+    let unc=r"\\server\Share\русский текст";
+    let bin=r"::{645FF040-5081-101B-9F08-00AA002F954E}";
+    let mut c=ImageCache::default();
+    let mut cx=Context(PhantomData);
+    for e in &entries { assert!(c.native_icon(dir,e,32,&mut cx).is_none()); }
+    assert!(c.shell_picture(unc,48,Kind::NamespaceIcon,&mut cx).is_none());
+    for state in [0,1] { assert!(c.shell_icon_state(bin,32,state,&mut cx).is_none()); }
+    assert_eq!(c.pool.0.len(),7);
+    for (i,e) in entries.iter().enumerate() { assert_eq!(c.pool.0[i].path,dir.join(&e.name)); assert_eq!(c.pool.0[i].px,32); }
+    assert_eq!(c.pool.0[4].path,PathBuf::from(unc)); assert_eq!(c.pool.0[4].px,48);
+    assert_eq!(c.pool.0[5].path,PathBuf::from(bin)); assert_ne!(c.pool.0[5].key,c.pool.0[6].key);
+    assert!(c.shell_picture(unc,48,Kind::NamespaceIcon,&mut cx).is_none()); // pending
+    c.populate();
+    let allocations=measure(|| {
+        for _ in 0..1000 {
+            for e in &entries { assert!(std::hint::black_box(c.native_icon(dir,e,32,&mut cx)).is_some()); }
+            assert!(std::hint::black_box(c.shell_picture(unc,48,Kind::NamespaceIcon,&mut cx)).is_some());
+            for state in [0,1] { assert!(std::hint::black_box(c.shell_icon_state(bin,32,state,&mut cx)).is_some()); }
+        }
+    });
+    assert_eq!(allocations,(0,0)); assert_eq!(c.pool.0.len(),7);
+    c.map.insert(c.pool.0[5].key,Slot::Failed);
+    assert!(c.shell_icon_state(bin,32,0,&mut cx).is_none());
+    assert_eq!(c.pool.0.len(),7);
+    FOLDER_ICON_GEN.store(1,SeqCst);
+    assert!(c.shell_picture(unc,48,Kind::NamespaceIcon,&mut cx).is_some()); // F5 shows prior icon while fetching new one
+    assert_eq!(c.pool.0.len(),8);
+    assert_ne!(c.pool.0[4].key,c.pool.0[7].key);
+    println!("7000 warm cache hits: zero request allocations; cold path, pending, failure and F5 verified");
+}
