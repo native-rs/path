@@ -240,8 +240,17 @@ pub(crate) fn catalog_location() -> String {
 /// Reads the list (blocking: call it off the UI thread).
 pub fn fetch_manifest() -> Result<Manifest, String> {
     let from = catalog_location();
+    let result = read_catalog_at(&from);
+    // Library/OS errors may contain the entire URL or private local path. Keep the
+    // source-specific diagnostic for the public fixed endpoint, not for user overrides.
+    if from == MANIFEST_URL { result } else {
+        result.map_err(|_| crate::t!("Özel eklenti kataloğu okunamadı. Kataloğun adresini ve erişim iznini kontrol edip yeniden deneyin.").to_string())
+    }
+}
+
+fn read_catalog_at(from: &str) -> Result<Manifest, String> {
     let bytes = if from.starts_with("http://") || from.starts_with("https://") {
-        let resp = agent().get(&from).call().map_err(|e| e.to_string())?;
+        let resp = agent().get(from).call().map_err(|e| e.to_string())?;
         if resp.status().as_u16() != 200 {
             return Err(format!("HTTP {}", resp.status().as_u16()));
         }
@@ -249,7 +258,7 @@ pub fn fetch_manifest() -> Result<Manifest, String> {
         resp.into_body().into_reader().take(1 << 20).read_to_end(&mut v).map_err(|e| e.to_string())?;
         v
     } else {
-        std::fs::read(&from).map_err(|e| format!("{from}: {e}"))?
+        std::fs::read(from).map_err(|e| e.to_string())?
     };
     serde_json::from_slice(&bytes).map_err(|e| e.to_string())
 }

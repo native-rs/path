@@ -456,10 +456,11 @@ pub fn page(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
         }
         Some(Err(e)) => {
             let e = e.clone();
-            out.push(card(p, L::CircleAlert, t!("Eklenti listesi okunamadı"), Some(&e), button("addons-retry", p, t!("Yeniden dene"), |_, cx| {
+            out.push(div().id("addon-catalog-error").w_full().role(Role::Group).aria_label(e.clone())
+                .child(card(p, L::CircleAlert, t!("Eklenti listesi okunamadı"), Some(&e), button("addons-retry", p, t!("Yeniden dene"), |_, cx| {
                 state(cx).manifest = None;
                 load(cx);
-            })));
+            }))).into_any_element());
             return out;
         }
         Some(Ok(m)) => m.clone(),

@@ -2,6 +2,7 @@
 
 pub const EN: &[(&str, &str)] = &[
     ("Eklentilerin kaynağı: gelenmedya'nın üçüncü taraf GitHub kataloğu. native./Hub bileşenleri değiller. Kurulum isteğe bağlıdır; indirilen dosyanın SHA-256 değeri katalogla karşılaştırılır.", "Source: gelenmedya’s third-party GitHub catalog. These are not Native Hub components. Installation is optional; downloads are checked against the catalog’s SHA-256."),
+    ("Özel eklenti kataloğu okunamadı. Kataloğun adresini ve erişim iznini kontrol edip yeniden deneyin.", "The custom add-on catalog could not be read. Check its location and permissions, then try again."),
     ("Özel eklenti kataloğu kullanılıyor. Bu bir native./Hub kataloğu değil. İndirilen dosyanın SHA-256 değeri bu katalogla karşılaştırılır.", "A custom add-on catalog is in use, not the Native Hub catalog. Downloads are checked against this catalog’s SHA-256."),
     ("Bu Path sürümünde yönetici yardımcısı yok. Disk kullanımı kullanılabilir.", "The administrator helper is not included in this Path build. Disk usage stays available."),
     ("Önceki kurulumun görevi kayıtlı fakat yardımcı program yok. Devre dışı bırakmak için Windows Görev Zamanlayıcı’yı açın:", "A previous installation has a registered task, but the helper is missing. To disable it, open Windows Task Scheduler:"),
