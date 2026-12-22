@@ -14,21 +14,21 @@ def get_json(url):
     with request(url) as r:
         return json.load(r)
 m=json.loads(Path("distribution/companions/light-v0.3.8.json").read_bytes())
-root="https://api.github.com/repos/native-rs/path/"
-release=get_json(root+"releases/tags/"+m["tag"])
-latest=get_json(root+"releases/latest")
+# Public download URLs are also the links users open. Do not rely on the shared
+# CI egress IP having an anonymous REST quota. The separate release publisher has
+# verified release type, the immutable tag and the entire exact six-asset set.
+project="https://github.com/native-rs/path/releases"
 check(m["tag"]=="light-v0.3.8" and m["version"]=="0.1.3","unexpected companion version")
-check(release["tag_name"]==m["tag"] and not release["draft"] and not release["prerelease"],"not normal publicly visible release")
-check(get_json(root+"commits/"+m["tag"])["sha"]==m["path_commit"],"release source moved")
-check(latest["tag_name"]==m["expected_full_latest"] and get_json(root+"commits/"+latest["tag_name"])["sha"]==m["expected_full_commit"],"full Path Latest changed")
-a={x["name"]:x for x in release["assets"]}
-check(len(release["assets"])==len(a)==6 and set(a)==set(m["assets"]),"unexpected release files")
+with request(project+"/tag/"+m["tag"]) as response:
+    check(response.status==200 and response.geturl().rstrip("/")==project+"/tag/"+m["tag"],"tag is not publicly visible")
+with request(project+"/latest") as response:
+    full_public=response.geturl().rstrip("/")
+    check(full_public==project+"/tag/"+m["expected_full_latest"],"full Path Latest changed")
 for name, spec in sorted(m["assets"].items()):
     url="https://github.com/native-rs/path/releases/download/"+m["tag"]+"/"+name
-    check(a[name]["browser_download_url"]==url and a[name]["size"]==spec["bytes"] and a[name]["digest"]=="sha256:"+spec["sha256"],"wrong asset record")
     with request(url) as r: body=r.read(spec["bytes"]+1)
     check(len(body)==spec["bytes"] and hashlib.sha256(body).hexdigest()==spec["sha256"],"wrong public bytes: "+name)
     if name.endswith(".sha256"):
         exe=name[:-7]; check(body.decode("ascii").splitlines()==[m["assets"][exe]["sha256"]+"  "+exe],"wrong sidecar")
     print("PUBLIC",name,spec["bytes"],spec["sha256"])
-print("Latest remains",latest["tag_name"])
+print("Public full Path Latest:",full_public)
