@@ -19,6 +19,10 @@ public static class PathInstallerWindow {
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hwnd,IntPtr hdc,uint flags);
     public static bool Click(IntPtr hwnd) { IntPtr r; return SendMessageTimeout(hwnd,0xF5,IntPtr.Zero,IntPtr.Zero,2,2000,out r)!=IntPtr.Zero; }
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hwnd,uint msg,IntPtr w,IntPtr l);
+    [StructLayout(LayoutKind.Sequential)] struct HighContrast { public uint Size, Flags; public IntPtr Scheme; }
+    [DllImport("user32.dll",CharSet=CharSet.Unicode,SetLastError=true)] [return:MarshalAs(UnmanagedType.Bool)] static extern bool SystemParametersInfo(uint action,uint size,ref HighContrast value,uint flags);
+    // Match canonical SDK: when contrast is unknown, defer to system frame preferences.
+    public static bool UseSystemFrame() { var hc=new HighContrast(); hc.Size=(uint)Marshal.SizeOf(typeof(HighContrast)); return !SystemParametersInfo(0x42,hc.Size,ref hc,0) || (hc.Flags & 1u)!=0; }
     [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hwnd,uint attr,out int value,uint bytes);
 }
 '@
@@ -52,10 +56,16 @@ try {
         ![PathInstallerWindow]::Click($cb) -or [PathInstallerWindow]::Check($cb) -ne 0) { throw 'Launch checkbox is not operable' }
     [int]$corner = -1
     $hr = [PathInstallerWindow]::DwmGetWindowAttribute($h,33,[ref]$corner,4)
-    if ($hr -eq 0 -and $corner -eq 3) { $cornerEvidence = 'DWM reports small radius' }
+    # SDK 67d01a27 native-window-chrome: the Path role is 8 DIP / DWMWCP_ROUND (2),
+    # not DWMWCP_ROUNDSMALL (3). High or unknown contrast must defer to Windows.
+    $systemFrame = [PathInstallerWindow]::UseSystemFrame()
+    $expectedCorner = if ($systemFrame) { 0 } else { 2 }
+    if ($hr -eq 0 -and $corner -eq $expectedCorner) {
+        $cornerEvidence = if ($systemFrame) { 'DWM reports system preference (high/unknown contrast)' } else { 'DWM reports Path rounded preference (2)' }
+    }
     elseif ($hr -eq -2147024809 -and (Get-CimInstance Win32_OperatingSystem).ProductType -ne 1) {
         $cornerEvidence = 'DWM does not expose a corner preference on this server'
-    } else { throw "Unexpected DWM corner preference: hr=$hr value=$corner" }
+    } else { throw "Unexpected DWM corner preference: hr=$hr value=$corner expected=$expectedCorner (system frame=$systemFrame)" }
     $r = New-Object PathInstallerWindow+Rect
     if (![PathInstallerWindow]::GetWindowRect($h,[ref]$r)) { throw 'No bounds for the setup window' }
     $w=$r.Right-$r.Left; $height=$r.Bottom-$r.Top
