@@ -69,7 +69,8 @@ jobs:
         with:
           python-version: '3.14'
       - name: Verify the original build and recover identical, tested application EXEs
-        env: {GH_TOKEN: ${{ github.token }}}
+        env:
+          GH_TOKEN: ${{ github.token }}
         shell: pwsh
         run: |
           python tools/companion-repack/stage.py "$env:RUNNER_TEMP/producer.zip" "$env:RUNNER_TEMP/sealed-original"
