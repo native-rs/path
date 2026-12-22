@@ -1,0 +1,55 @@
+name: Recheck the exact packaged F5 candidate on Windows (never publish)
+on:
+  push:
+    branches: ['qa/path-f5-ab-actual-0377']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  refresh:
+    runs-on: windows-2025
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Fetch and verify this repository's exact existing package
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $r = gh api repos/native-rs/path/actions/runs/50990327831/artifacts | ConvertFrom-Json
+          $a = $r.artifacts | Where-Object { $_.id -eq 17519761897 -and $_.name -ceq 'path-windows-x64' }
+          if ($a.workflow_run.head_sha -cne '5bcbee5d4865079ccfc579f1b9651018bfc74ced' -or $a.workflow_run.head_repository_id -ne 1491167192) { throw 'Wrong build parent/repository' }
+          gh api repos/native-rs/path/actions/artifacts/17519761897/zip > package.zip
+          if ($LASTEXITCODE -or (Get-FileHash package.zip).Hash.ToLowerInvariant() -cne 'e2699b170ba5dac98693999e0ee18f787cf9907c0d5208e33181bbd02eec023a') { throw 'Wrong build artifact bytes' }
+          Expand-Archive package.zip -DestinationPath package
+          $files=@(Get-ChildItem package -Recurse -File)
+          if ($files.Count -ne 2) { throw 'Unexpected installer artifact' }
+          $exe=$files|Where-Object Name -ceq 'Path-Rebuilt-Preview-Setup-0.3.77.exe'
+          $sha=(Get-FileHash $exe.FullName).Hash.ToLowerInvariant()
+          if ((Get-Content -Raw -LiteralPath ($exe.FullName+'.sha256')).TrimEnd() -cne ($sha+'  '+$exe.Name)) { throw 'Incorrect setup receipt' }
+          "VERIFIED_SETUP=$($exe.FullName)" >> $env:GITHUB_ENV
+          Write-Host "Verified .77 F5 candidate installer $($exe.Length) bytes SHA-256 $sha"
+      - uses: actions/checkout@v4
+        with:
+          ref: 1d431eae40c0be52f0a70a1fd1fdd568c76f3d3e
+          path: .f5-driver
+          sparse-checkout: tools/path-f5
+          persist-credentials: false
+      - name: Measure four actual installations on the same filesystem fixture
+        shell: pwsh
+        run: |
+          $base=Join-Path $env:RUNNER_TEMP baseline-f5.exe
+          Invoke-WebRequest 'https://github.com/native-rs/path/releases/download/v0.3.77/Path-Rebuilt-Preview-Setup-0.3.77.exe' -OutFile $base -MaximumRetryCount 3
+          if ((Get-FileHash $base).Hash -ine 'b0bd72213028fad84d33053f1251c8caaa9619520529937c3760663068dc9195') { throw 'Incorrect public .77' }
+          powershell.exe -STA -NoProfile -File tools/check-path-f5.ps1 -BaselineSetup $base -CandidateSetup $env:VERIFIED_SETUP -Probe .f5-driver/tools/path-f5/PathAB.cs -Report "$env:RUNNER_TEMP/path-f5.json"
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: path-f5-ab-and-behavior
+          path: ${{ runner.temp }}/path-f5.json
+          retention-days: 7
+          if-no-files-found: warn
