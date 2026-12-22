@@ -36,9 +36,9 @@ def main(folder, contract_path, build_proof, source_commit):
     for app in contract["apps"]:
         r = app["recipe"]; slug = app["slug"]
         entry, = [e for e in proof["apps"] if e["slug"] == slug]
-        name = f"{r['name']}-QA-Setup-{r['version']}-x64.exe"
+        name = f"{r['name']}-Preview-Setup-{r['version']}-x64.exe"
         expected.add(name)
-        require(entry["setup"] == name, "setup must not match a live release asset")
+        require(entry["setup"] == name, "candidate installer basename must match its release receipt")
         data = (folder/name).read_bytes()
         n, mlen, signature, magic = struct.unpack("<QI32s8s", data[-52:])
         require(magic == b"NATIVE\x01\x00" and 0 < mlen < 4*1024*1024 and 0 < n < len(data)-mlen-52, "invalid SDK trailer")

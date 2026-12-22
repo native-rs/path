@@ -4,7 +4,7 @@ param(
     [Parameter(Mandatory)][string]$CandidatePackages,
     [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{40}$')][string]$SourceCommit
 )
-$CompanionVersion='0.1.2'
+$CompanionVersion='0.1.3'
 $ErrorActionPreference='Stop'
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or !$IsWindows) { throw 'Disposable Windows runner only' }
 Add-Type -AssemblyName System.Windows.Forms,System.Drawing,UIAutomationClient,UIAutomationTypes
@@ -170,7 +170,7 @@ try {
     foreach($t in $products){Act $t 'absent'}
     foreach($t in $products){
         $entry=@($proof.apps | Where-Object { $_.slug -ceq $t.ToLowerInvariant() })
-        if($entry.Count -ne 1 -or $entry[0].setup -cne "$t-QA-Setup-$CompanionVersion-x64.exe") {throw "Unexpected candidate identity: $t"}
+        if($entry.Count -ne 1 -or $entry[0].setup -cne "$t-Preview-Setup-$CompanionVersion-x64.exe") {throw "Unexpected candidate identity: $t"}
         $setup=Join-Path $CandidatePackages $entry[0].setup
         if ((Get-FileHash -LiteralPath $setup).Hash -ine $entry[0].sha256) {throw "Candidate installer digest mismatch: $t"}
         Wizard $setup
@@ -182,5 +182,7 @@ try {
         New-Item $flags -ItemType Directory -Force | Out-Null
         New-Item (FlagOf $t) -ItemType File | Out-Null
         try { Act $t 'disabled' } finally { Remove-Item -LiteralPath (FlagOf $t) }
+        Act $t 'enabled'
+        Write-Host "$t re-enabled: real standalone foreground provider reacquired"
     }
 } finally { foreach($t in $owned.Keys){ EndExternal $t; Wizard $owned[$t] } }

@@ -85,8 +85,8 @@ $results = @(
         $metadata | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $nativeMetadata -Encoding utf8NoBOM
         $manifest = Join-Path $stageRoot "$($app.slug).setup.json"
         $recipe | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $manifest -Encoding utf8NoBOM
-        # Keep test assets distinguishable, so they cannot be selected by production Hub.
-        $file = "$($recipe.name)-QA-Setup-$($recipe.version)-x64.exe"
+        # Seal with final asset basenames. Only the read-only workflow artifact is written, never Releases.
+        $file = "$($recipe.name)-Preview-Setup-$($recipe.version)-x64.exe"
         $output = Join-Path $out $file
         $p = Start-Process -FilePath $setup -Wait -PassThru -ArgumentList @(
             'pack','--manifest',("`"$manifest`""),'--payload',("`"$payload`""),

@@ -3,7 +3,8 @@
   "source": {
     "sdk": "67d01a2783b73f288c7a04e0262c3ce936ded147",
     "design": "e488e7f63f20c4ba1b91cd7e6abf94af548e8d39",
-    "previous_release": "https://github.com/native-rs/path/releases/tag/v0.3.5"
+    "previous_release": "https://github.com/native-rs/path/releases/tag/v0.3.5",
+    "upgrade_baseline": "light-v0.3.7"
   },
   "apps": [
     {
@@ -13,7 +14,7 @@
       "recipe": {
         "id": "native.peek",
         "name": "Peek",
-        "version": "0.1.2",
+        "version": "0.1.3",
         "summary": "Предпросмотр файлов",
         "exe": "peek.exe",
         "dir": "native/apps/peek",
@@ -25,6 +26,14 @@
         "registry": [],
         "keys": [],
         "obsolete": []
+      },
+      "upgrade_from": {
+        "version": "0.1.2",
+        "name": "Peek-Preview-Setup-0.1.2-x64.exe",
+        "size": 7900739,
+        "sha256": "b54fca5b5ba1bf9a2646c91d7d4a56906e37a1d6669280a485377708c2d1b316",
+        "sidecar_size": 100,
+        "sidecar_sha256": "124d18a59d14ef579d8a80efccda46282af240a1b65abcb3548bf3f03d431ea3"
       }
     },
     {
@@ -34,7 +43,7 @@
       "recipe": {
         "id": "native.find",
         "name": "Find",
-        "version": "0.1.2",
+        "version": "0.1.3",
         "summary": "Поиск файлов",
         "exe": "find.exe",
         "dir": "native/apps/find",
@@ -46,6 +55,14 @@
         "registry": [],
         "keys": [],
         "obsolete": []
+      },
+      "upgrade_from": {
+        "version": "0.1.2",
+        "name": "Find-Preview-Setup-0.1.2-x64.exe",
+        "size": 7884600,
+        "sha256": "13cdadf59c6dd019990254e9e7f9817e26c753a062292851bd18b2af72ca5b4b",
+        "sidecar_size": 100,
+        "sidecar_sha256": "1a9cf9855fe19b45afe0a800d3a7e7c8554189288e4968d08201270738c88524"
       }
     },
     {
@@ -55,7 +72,7 @@
       "recipe": {
         "id": "native.disk",
         "name": "Disk",
-        "version": "0.1.2",
+        "version": "0.1.3",
         "summary": "Анализ дисков",
         "exe": "disk.exe",
         "dir": "native/apps/disk",
@@ -67,6 +84,14 @@
         "registry": [],
         "keys": [],
         "obsolete": []
+      },
+      "upgrade_from": {
+        "version": "0.1.2",
+        "name": "Disk-Preview-Setup-0.1.2-x64.exe",
+        "size": 7897699,
+        "sha256": "efcf8123a64029f65d3c8cc9f34d51d4f299f5a659422dedb729361b9bdd03ea",
+        "sidecar_size": 100,
+        "sidecar_sha256": "8c69a829567e5f69a3405f731f0d2ee4efdc3cef0203ae21590f6b586a02ef01"
       }
     }
   ]

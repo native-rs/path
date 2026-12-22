@@ -156,7 +156,7 @@ foreach ($app in $contract.apps) {
     Assert-Pass (!(Test-Path -LiteralPath $folder) -and !(Test-Path -LiteralPath $arp) -and
         !(Test-Path -LiteralPath $link) -and !(Test-Path -LiteralPath (Join-Path $menu "$($recipe.name).lnk"))) "Profile already contains $($recipe.id)"
     $hit = @($proof.apps | Where-Object slug -CEQ $app.slug)
-    Assert-Pass ($hit.Count -eq 1 -and $hit[0].setup -ceq "$($recipe.name)-QA-Setup-$($recipe.version)-x64.exe") 'Bad candidate asset name'
+    Assert-Pass ($hit.Count -eq 1 -and $hit[0].setup -ceq "$($recipe.name)-Preview-Setup-$($recipe.version)-x64.exe") 'Bad candidate asset name'
     Assert-Pass ((Hash (Join-Path $CandidatePackages $hit[0].setup)) -ceq $hit[0].sha256) 'Candidate checksum mismatch'
 }
 $base = (New-Item -ItemType Directory -Path $EvidenceDir).FullName
@@ -179,6 +179,7 @@ try {
         [void](Check-Install $app $proofApp $false $folder $arp $link)
         # Read the installed PE from disk, not a zip entry, mock or pre-packaging bin.
         $pe = Get-Item -LiteralPath (Join-Path $folder $recipe.exe)
+        $metadata = Get-Item -LiteralPath (Join-Path $folder 'native.json')
         $setup = Get-Item -LiteralPath $new
         $sidecar = Get-Item -LiteralPath ($new + '.sha256')
         $receipt = [ordered]@{
@@ -187,8 +188,9 @@ try {
             setup = $setup.Name; setup_size = $setup.Length; setup_sha256 = Hash $setup.FullName
             sidecar = $sidecar.Name; sidecar_size = $sidecar.Length; sidecar_sha256 = Hash $sidecar.FullName
             installed_exe = $pe.Name; installed_size = $pe.Length; installed_sha256 = Hash $pe.FullName
+            installed_manifest = $metadata.Name; installed_manifest_size = $metadata.Length; installed_manifest_sha256 = Hash $metadata.FullName
         }
-        Assert-Pass ($receipt.installed_sha256 -ceq $proofApp.exe_sha256 -and $receipt.setup_sha256 -ceq $proofApp.sha256) 'Bytes changed after packaging or install'
+        Assert-Pass ($receipt.installed_sha256 -ceq $proofApp.exe_sha256 -and $receipt.setup_sha256 -ceq $proofApp.sha256 -and $receipt.installed_manifest_sha256 -ceq $proofApp.info_sha256) 'Bytes changed after packaging or install'
         $records.Add($receipt)
         Write-Host ("INSTALLED_RECEIPT " + (ConvertTo-Json -InputObject $receipt -Compress))
         Assert-Pass ((Snapshot-Host) -ceq $hostBefore) "Install changed non-owned host integration for $($recipe.id)"

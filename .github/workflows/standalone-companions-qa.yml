@@ -1,7 +1,7 @@
 name: Build and verify standalone companions (no publish)
 on:
   push:
-    branches: ['qa/companions-independent-packaging-20261218', 'candidate/companions-sdk-design-211']
+    branches: ['candidate/companions-light-038']
 permissions:
   contents: read
 jobs:
@@ -84,6 +84,10 @@ jobs:
           python tools/companion-packaging/verify-packages.py $out tools/companion-packaging/contract.json $record $env:GITHUB_SHA
           if ($LASTEXITCODE -ne 0) { throw 'Sealed payload verification failed' }
           ./tools/companion-packaging/Check-Clean.ps1 -CandidatePackages $out -ExpectedSourceCommit $env:GITHUB_SHA -EvidenceDir "$env:RUNNER_TEMP/companion-clean" -DisposableVm
+      - name: Upgrade each exact public 0.1.2 installation to the sealed 0.1.3 in-place
+        shell: pwsh
+        run: |
+          ./tools/companion-packaging/Check-UpgradeFrom012.ps1 -CandidatePackages "$env:RUNNER_TEMP/companion-outputs" -EvidenceDir "$env:RUNNER_TEMP/companion-upgrades" -SourceCommit $env:GITHUB_SHA
       - name: Open each exact candidate directly and through installed Path; verify absent and disabled fallback
         shell: pwsh
         run: |
@@ -121,5 +125,6 @@ jobs:
             ${{ runner.temp }}/companion-outputs/*.sha256
             ${{ runner.temp }}/companion-outputs/proof.json
             ${{ runner.temp }}/companion-clean/results.json
+            ${{ runner.temp }}/companion-upgrades/upgrade-results.json
           if-no-files-found: error
           retention-days: 7
