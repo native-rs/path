@@ -47,6 +47,7 @@ pub fn mark(size: f32, cx: &App) -> Div {
 #[derive(IntoElement)]
 pub struct Frame {
     name: SharedString,
+    flat_icon: Option<AnyElement>,
     tabs: Option<Tabs>,
     address: Option<AnyElement>,
     sidebar: Option<Navigation>,
@@ -63,6 +64,7 @@ impl Frame {
     pub fn new(name: impl Into<SharedString>) -> Self {
         Self {
             name: name.into(),
+            flat_icon: None,
             tabs: None,
             address: None,
             sidebar: None,
@@ -73,6 +75,12 @@ impl Frame {
             dialog: None,
             on_key: None,
         }
+    }
+
+    /// Flat window with an app mark and a compact sidebar. Traditional frames stay unchanged.
+    pub fn flat_sidebar_frame(mut self, icon: impl IntoElement) -> Self {
+        self.flat_icon = Some(icon.into_any_element());
+        self
     }
 
     /// Tabs stand in the title bar.
@@ -165,7 +173,12 @@ impl RenderOnce for Frame {
         let width = f32::from(window.viewport_size().width);
         let rail = width < f32::from(m.sidebar_rail_below);
         let modal = self.dialog.is_some();
-        let frame_fill = theme.frame_fill();
+        let flat = self.flat_icon.is_some();
+        let frame_fill = if flat {
+            gpui_rgb(c.canvas)
+        } else {
+            theme.frame_fill()
+        };
 
         let size_icon = if window.is_maximized() {
             Icon::WindowRestore
@@ -189,6 +202,8 @@ impl RenderOnce for Frame {
                     .pr(dip(m.gap_md))
                     .window_control_area(WindowControlArea::Drag)
                     .font_weight(gpui::FontWeight(f32::from(t.typography.weight_semibold)))
+                    .when(flat, |d| d.gap(px(9.)))
+                    .children(self.flat_icon)
                     .child(self.name),
             )
             .children(
@@ -205,32 +220,41 @@ impl RenderOnce for Frame {
             )
             .child(caption_button(
                 "native-min",
-                Icon::WindowMinimize,
+                if flat {
+                    Icon::Subtract
+                } else {
+                    Icon::WindowMinimize
+                },
                 WindowControlArea::Min,
                 cx,
             ))
             .child(caption_button(
                 "native-max",
-                size_icon,
+                if flat { Icon::Square } else { size_icon },
                 WindowControlArea::Max,
                 cx,
             ))
             .child(caption_button(
                 "native-close",
-                Icon::WindowClose,
+                if flat {
+                    Icon::Dismiss
+                } else {
+                    Icon::WindowClose
+                },
                 WindowControlArea::Close,
                 cx,
             ));
 
         let address = self.address.map(|address| {
             div()
-                .h(dip(m.address_height))
+                .h(if flat { px(42.) } else { dip(m.address_height) })
                 .w_full()
                 .flex()
                 .flex_none()
                 .items_center()
                 .gap(dip(m.gap_sm))
                 .px(dip(m.gap_md))
+                .when(flat, |d| d.border_b_1().border_color(gpui_rgb(c.rule)))
                 .child(address)
         });
 
@@ -240,8 +264,13 @@ impl RenderOnce for Frame {
                 .flex()
                 .flex_col()
                 .flex_none()
-                .w(dip(if rail { m.rail_width } else { m.sidebar_width }))
+                .w(if flat && !rail {
+                    px(202.)
+                } else {
+                    dip(if rail { m.rail_width } else { m.sidebar_width })
+                })
                 .p(dip(m.gap_sm))
+                .when(flat, |d| d.pt(px(18.)).px(px(10.)).pb(px(10.)))
                 .child(
                     div()
                         .id("native-sidebar-scroll")
@@ -264,7 +293,8 @@ impl RenderOnce for Frame {
             .border_t_1()
             .border_color(gpui_rgb(c.rule))
             .when(has_sidebar, |s| {
-                s.border_l_1().rounded_tl(dip(m.window_radius))
+                s.border_l_1()
+                    .when(!flat, |d| d.rounded_tl(dip(m.window_radius)))
             })
             .overflow_hidden()
             .children(self.commands)
@@ -280,7 +310,7 @@ impl RenderOnce for Frame {
 
         let status = self.status.map(|(left, right)| {
             div()
-                .h(dip(m.compact_height))
+                .h(if flat { px(32.) } else { dip(m.compact_height) })
                 .w_full()
                 .flex()
                 .flex_none()

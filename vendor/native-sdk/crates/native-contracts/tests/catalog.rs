@@ -72,3 +72,44 @@ fn new_actions_round_trip() {
         .is_err()
     );
 }
+
+#[test]
+fn shell_registration_is_for_discovery_only() {
+    use std::io::ErrorKind;
+    let root =
+        std::env::temp_dir().join(request("native.hub", Action::Hello {}).unwrap().request_id);
+    let catalog = Catalog::new(root.clone()).unwrap();
+    let exe = root.join("Programs/native/Shell/Shell.exe");
+    fs::create_dir_all(exe.parent().unwrap()).unwrap();
+    fs::write(&exe, []).unwrap();
+    let dir = root.join("native/components");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("native.shell.path"), exe.to_str().unwrap()).unwrap();
+    assert!(
+        catalog
+            .list()
+            .iter()
+            .any(|app| app.id == "native.shell" && app.actions.is_empty())
+    );
+    for enabled in [true, false] {
+        catalog.set_enabled("native.shell", enabled).unwrap();
+        assert_eq!(catalog.find("native.shell").unwrap().enabled, enabled);
+        assert_eq!(
+            catalog.resolve("native.shell", None).unwrap_err().kind(),
+            ErrorKind::PermissionDenied
+        );
+        assert_eq!(
+            catalog
+                .resolve("native.shell", Some("run.open"))
+                .unwrap_err()
+                .kind(),
+            ErrorKind::PermissionDenied
+        );
+        let req = activate("native.hub", "native.shell").unwrap();
+        assert_eq!(
+            catalog.dispatch(&req).unwrap_err().kind(),
+            ErrorKind::PermissionDenied
+        );
+    }
+    fs::remove_dir_all(root).unwrap();
+}

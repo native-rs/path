@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "revision": "2.9.0",
+  "revision": "2.11.0",
   "release": "1.0.0",
   "style": "native-flat",
   "light": {
@@ -115,7 +115,103 @@
         "action_pressed": "#D38D9B",
         "action_text": "#1A1A1A"
       }
+    },
+    "amber": {
+      "light": {
+        "action": "#7A5A00",
+        "action_hover": "#876A1A",
+        "action_pressed": "#684C00",
+        "action_text": "#FFFFFF"
+      },
+      "dark": {
+        "action": "#E6C36A",
+        "action_hover": "#ECD28F",
+        "action_pressed": "#CAAC5D",
+        "action_text": "#1A1A1A"
+      }
+    },
+    "berry": {
+      "light": {
+        "action": "#96306F",
+        "action_hover": "#A0457D",
+        "action_pressed": "#80295E",
+        "action_text": "#FFFFFF"
+      },
+      "dark": {
+        "action": "#EBA3CF",
+        "action_hover": "#F0BADB",
+        "action_pressed": "#CF8FB6",
+        "action_text": "#1A1A1A"
+      }
+    },
+    "teal": {
+      "light": {
+        "action": "#0E6B6B",
+        "action_hover": "#267A7A",
+        "action_pressed": "#0C5B5B",
+        "action_text": "#FFFFFF"
+      },
+      "dark": {
+        "action": "#7CD0CC",
+        "action_hover": "#9DDCD9",
+        "action_pressed": "#6DB7B4",
+        "action_text": "#1A1A1A"
+      }
+    },
+    "olive": {
+      "light": {
+        "action": "#566318",
+        "action_hover": "#67732F",
+        "action_pressed": "#495414",
+        "action_text": "#FFFFFF"
+      },
+      "dark": {
+        "action": "#C3D07A",
+        "action_hover": "#D2DC9B",
+        "action_pressed": "#ACB76B",
+        "action_text": "#1A1A1A"
+      }
+    },
+    "terracotta": {
+      "light": {
+        "action": "#A33A1E",
+        "action_hover": "#AC4E34",
+        "action_pressed": "#8B311A",
+        "action_text": "#FFFFFF"
+      },
+      "dark": {
+        "action": "#F2A58E",
+        "action_hover": "#F5BCAA",
+        "action_pressed": "#D5917D",
+        "action_text": "#1A1A1A"
+      }
+    },
+    "pine": {
+      "light": {
+        "action": "#2F5D62",
+        "action_hover": "#446D72",
+        "action_pressed": "#284F53",
+        "action_text": "#FFFFFF"
+      },
+      "dark": {
+        "action": "#9CCBD0",
+        "action_hover": "#B5D8DC",
+        "action_pressed": "#89B3B7",
+        "action_text": "#1A1A1A"
+      }
     }
+  },
+  "apps": {
+    "hub": "graphite",
+    "path": "amber",
+    "pack": "orange",
+    "flow": "green",
+    "clip": "berry",
+    "run": "rose",
+    "srez": "teal",
+    "shell": "olive",
+    "ctrl": "terracotta",
+    "shift": "pine"
   },
   "backdrop": {
     "default": "mica_alt",
@@ -136,7 +232,9 @@
     "light_hover_opacity": 0.05,
     "dark_tint": "#FFFFFF",
     "dark_hover_opacity": 0.04,
-    "disabled_opacity": 0.55
+    "disabled_opacity": 0.55,
+    "light_accent_opacity": 0.13,
+    "dark_accent_opacity": 0.16
   },
   "metrics": {
     "gap_xs": 4,
@@ -204,11 +302,17 @@
     "window_min_height": 240,
     "sidebar_rail_below": 720,
     "command_labels_below": 560,
-    "settings_stack_below": 480
+    "settings_stack_below": 480,
+    "app_mark_size": 22,
+    "app_mark_radius": 5,
+    "meter_width": 36,
+    "meter_height": 4,
+    "color_wheel_size": 168,
+    "color_wheel_thumb": 14
   },
   "type": {
-    "family": "Segoe UI Variable",
-    "fallback": "Segoe UI, Inter, sans-serif",
+    "family": "Inter",
+    "fallback": "Segoe UI Variable, Segoe UI, sans-serif",
     "caption_size": 11,
     "secondary_size": 12,
     "body_size": 13,

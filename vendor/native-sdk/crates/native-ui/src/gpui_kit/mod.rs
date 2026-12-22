@@ -8,6 +8,8 @@
 //! A part the catalog does not have (a table, a chart, a canvas) is drawn by the program
 //! itself with [`custom`], from the same [`NativeTheme`] and [`Icon`](crate::Icon)s.
 
+mod choice;
+mod color;
 mod controls;
 mod dialog;
 mod frame;
@@ -19,6 +21,8 @@ mod settings;
 mod states;
 mod window;
 
+pub use choice::{Checkbox, Select};
+pub use color::{AccentPicker, ColorWheel};
 pub use controls::{
     Badge, Button, IconButton, Keys, Progress, Slider, Switch, group, icon, icon_in,
 };
@@ -155,8 +159,21 @@ fn system_dark(appearance: WindowAppearance) -> bool {
     )
 }
 
-/// Call once, before the first window: registers the theme and the keys of text fields.
+/// Call once, before the first window: registers the theme, the Inter faces and the keys
+/// of text fields.
 pub fn init(profile: Profile, cx: &mut App) {
+    cx.text_system()
+        .add_fonts(
+            [
+                crate::INTER_REGULAR,
+                crate::INTER_MEDIUM,
+                crate::INTER_SEMIBOLD,
+                crate::INTER_BOLD,
+            ]
+            .map(std::borrow::Cow::Borrowed)
+            .to_vec(),
+        )
+        .expect("bundled Inter faces");
     let dark = system_dark(cx.window_appearance());
     cx.set_global(NativeTheme::resolve(profile, dark));
     input::bind_keys(cx);
@@ -168,6 +185,17 @@ pub(crate) fn fill(fill: Fill) -> Rgba {
         Fill::Solid(color) => gpui_rgb(color),
         Fill::Wash { tint, opacity } => gpui_rgba(tint, (opacity * 255.0).round() as u8),
     }
+}
+
+/// The type mark of a file without a Shell icon, `size` DIP square. A list of real files and
+/// folders shows the icons Windows gives instead.
+pub fn file_mark(kind: crate::FileKind, size: f32) -> gpui::Img {
+    use gpui::{Image, ImageFormat, img};
+    use std::sync::{Arc, OnceLock};
+    static MARKS: [OnceLock<Arc<Image>>; 5] = [const { OnceLock::new() }; 5];
+    let mark = MARKS[kind as usize]
+        .get_or_init(|| Arc::new(Image::from_bytes(ImageFormat::Svg, kind.svg().to_vec())));
+    img(mark.clone()).size(px(size)).flex_shrink_0()
 }
 
 /// Puts a [`Paint`] on an element: fill, text colour, border or keyboard ring, opacity.

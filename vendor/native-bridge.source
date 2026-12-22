@@ -1,3 +1,4 @@
 repository=https://github.com/native-rs/bridge
-revision=02d2e315e5e993c6aafe591433028340d6611a57
-archive_sha256=e659e1255c4c8b2026dd9ca3f27441f67e28903a733904d638e7f2fdfddaf72e
+revision=80cc2c43728a94cc52830760ac437de21b75ff17
+crates=native-bridge
+checks=vendor/native-source-pins.json

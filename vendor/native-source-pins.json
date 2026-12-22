@@ -1,24 +1,26 @@
 {
   "schema": 1,
   "origins": {
-    "native-rs/sdk": "464e45acd02f2d439414db23b2709c9f49af5260",
-    "native-rs/design": "2ad196d9a4d106831f4df29f02643071a7b9f803",
-    "native-rs/bridge": "bf3383b65124828ca213c6b1b1e4d79484c463a4"
+    "native-rs/sdk": "67d01a2783b73f288c7a04e0262c3ce936ded147",
+    "native-rs/design": "e488e7f63f20c4ba1b91cd7e6abf94af548e8d39",
+    "native-rs/bridge": "80cc2c43728a94cc52830760ac437de21b75ff17"
   },
   "committed_git_objects": {
-    "vendor/native-sdk/crates/native-ui": "c18ee7c08d291bb85de4dc24d5ecdc399e6792e2",
+    "vendor/native-sdk/crates/native-ui": "3abb55fe20fed8e94fe677d28d1b3e1446f88ad8",
     "vendor/native-sdk/crates/native-contracts/examples": "5bd82b86dc78db3007768a79e6bb1f22a99e114f",
-    "vendor/native-sdk/crates/native-contracts/src": "5a974bb573e4412546ef9c09ee021ebaf1c2b058",
-    "vendor/native-sdk/crates/native-contracts/tests": "5e7b00ece943267cfc5dd29ef4ccdaf888d8d9ed",
-    "vendor/native-bridge/src": "00f2494ee4eea34e6864905bc5f521dffef50823",
-    "vendor/native-bridge/tests": "322ad63b578f7370ab02b51e63db7153ebd99206",
-    "vendor/native-bridge/Cargo.lock": "8c7c1ed74e2c99d76e65aca219f7edc52d766b62",
+    "vendor/native-sdk/crates/native-contracts/src": "11db289db46520d9b37014ab9fd87dba45d552d6",
+    "vendor/native-sdk/crates/native-contracts/tests": "1ccfe8aaa3abe042d5fb63c80d0bc41954b7e073",
+    "vendor/native-bridge/src": "bdc3efdbab1bca45a462ac58304187457c142058",
+    "vendor/native-bridge/tests": "5d8727ec539af4e44fe83eae923cbd2cecd1d18f",
+    "vendor/native-bridge/Cargo.lock": "e92af2a45c74c4c6a94c2607c9f6da2fbecf59c7",
     "vendor/native-sdk/crates/native-ui/tokens/desktop.v1.json": "02a19959e0b2f845378c32bdda088676d9332b23",
-    "vendor/native-sdk/crates/native-ui/tokens/native-ui.v2.json": "90811b316646eb0a6f28973005c4b66286fa0baf",
-    "vendor/native-sdk/crates/native-fs": "634b2c64e6a6b39a908b5bb6a52a8319e1a2174e"
+    "vendor/native-sdk/crates/native-ui/tokens/native-ui.v2.json": "1a0e63e8730f576804fbacda558d5f6c513cbbf5",
+    "vendor/native-sdk/crates/native-fs": "634b2c64e6a6b39a908b5bb6a52a8319e1a2174e",
+    "vendor/native-sdk/crates/native-window-chrome": "ad7b260e7bad8f029d0fa9f4f721894fcd707cc9"
   },
   "exceptions": {
-    "vendor/native-bridge/Cargo.toml": "Exactly upstream except native-contracts path points to the sibling SDK. Both use the same local runtime and wire types.",
-    "installer": "Built separately from native-rs/sdk@9fe4fcb6b25018fabf661e8b20c9361c0b020dc1. Not downgraded to the SDK runtime revision."
+    "vendor/native-bridge/Cargo.toml": "The only adaptations are sibling paths for native-contracts and native-window-chrome (same canonical SDK); no nested or git duplicate runtime.",
+    "vendor/native-bridge/Cargo.lock": "Upstream b5f37fe43432ec49e35541385995d20728ae48f2 without the native-window-chrome git source line (same package, local path).",
+    "installer": "Built from canonical native-rs/sdk@67d01a2783b73f288c7a04e0262c3ce936ded147, including the guarded workspace retry/rollback shipped in 0.3.77."
   }
 }

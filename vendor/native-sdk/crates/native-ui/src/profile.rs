@@ -24,6 +24,12 @@ pub enum Accent {
     Green,
     Orange,
     Rose,
+    Amber,
+    Berry,
+    Teal,
+    Olive,
+    Terracotta,
+    Pine,
     /// Any colour. It is made lighter or darker until it reads on the surface of the theme
     /// in use, so one choice works in both themes.
     Custom(Rgb),
@@ -94,7 +100,9 @@ macro_rules! names {
 }
 
 names!(ThemeMode, "theme", System => "system", Light => "light", Dark => "dark");
-names!(Accent, "accent", Graphite => "graphite", Green => "green", Orange => "orange", Rose => "rose");
+names!(Accent, "accent", Graphite => "graphite", Green => "green", Orange => "orange", Rose => "rose",
+    Amber => "amber", Berry => "berry", Teal => "teal", Olive => "olive",
+    Terracotta => "terracotta", Pine => "pine");
 names!(Density, "density", Comfortable => "comfortable", Compact => "compact");
 names!(Material, "material", MicaAlt => "mica_alt", Mica => "mica", Solid => "solid");
 
@@ -149,17 +157,46 @@ impl Accent {
             ColorScheme::Dark => &crate::ACCENTS_DARK,
         };
         match self {
-            Self::Graphite => table[0],
-            Self::Green => table[1],
-            Self::Orange => table[2],
-            Self::Rose => table[3],
             Self::Custom(color) => custom(color, scheme),
+            // `ALL` is in the order of the Design tokens; the build checks it.
+            named => table[Self::ALL.iter().position(|a| *a == named).unwrap_or(0)],
         }
+    }
+
+    /// The accent Design gives a program (`apps` in the tokens), by its lower-case name:
+    /// `"pack"`, `"flow"`. A program Design does not know gets graphite.
+    pub fn of_app(app: &str) -> Self {
+        crate::APP_ACCENTS
+            .iter()
+            .find(|(name, _)| *name == app)
+            .map_or(Self::Graphite, |(_, index)| Self::ALL[*index])
+    }
+
+    /// The fill of a selected row: `selected` of the theme mixed with the accent, so the
+    /// row keeps its depth and takes the hue. Graphite is `selected` itself.
+    pub fn selected(self, scheme: ColorScheme) -> Rgb {
+        let theme = Theme::for_scheme(scheme);
+        let base = theme.colors;
+        if self == Self::Graphite {
+            return base.selected;
+        }
+        let action = self.colors(scheme).action;
+        // A very bright colour of the person's own takes a smaller share, until text reads.
+        (0..=8)
+            .map(|step| {
+                let share = theme.wash.accent_opacity * (8 - step) as f32 / 8.0;
+                base.selected.mix(action, share)
+            })
+            .find(|row| base.ink.contrast(*row) >= SELECTED_CONTRAST)
+            .unwrap_or(base.selected)
     }
 }
 
 /// Text on an accent and an accent on a surface both keep this contrast (WCAG AA for text).
 pub const ACCENT_CONTRAST: f64 = 4.5;
+
+/// Text on a selected row keeps this contrast (WCAG AAA).
+pub const SELECTED_CONTRAST: f64 = 7.0;
 
 fn custom(color: Rgb, scheme: ColorScheme) -> AccentColors {
     let base = Theme::for_scheme(scheme).colors;
@@ -211,12 +248,59 @@ impl Profile {
         theme.colors.action_hover = accent.action_hover;
         theme.colors.action_pressed = accent.action_pressed;
         theme.colors.action_text = accent.action_text;
+        theme.colors.selected = self.accent.selected(scheme);
         if self.density == Density::Compact {
             theme.metrics = crate::compact(theme.metrics);
         }
         theme.density = self.density;
         theme.material = self.material;
         theme
+    }
+
+    /// The profile of a fresh installation of the program `app`: [`Profile::DEFAULT`] with
+    /// the accent Design gives that program.
+    pub fn of_app(app: &str) -> Self {
+        Self {
+            accent: Accent::of_app(app),
+            ..Self::DEFAULT
+        }
+    }
+
+    /// What the program `app` draws with, read from the profile all native. programs share.
+    /// The accent is the person's own choice for this program (`accent.<app>=`), else the
+    /// accent Design gives the program; the rest is common to every program.
+    pub fn from_stored_for(text: &str, app: &str) -> Self {
+        let mut profile = Self::from_stored(text);
+        profile.accent = Self::app_accent(text, app).unwrap_or_else(|| Accent::of_app(app));
+        profile
+    }
+
+    /// The accent the person chose for `app` in the shared profile, if any.
+    pub fn app_accent(text: &str, app: &str) -> Option<Accent> {
+        text.lines().rev().find_map(|line| {
+            let (key, value) = line.split_once('=')?;
+            (key.trim().strip_prefix("accent.")? == app)
+                .then(|| value.trim().parse().ok())
+                .flatten()
+        })
+    }
+
+    /// The shared profile `text` with the accent of `app` set, or returned to the program's
+    /// own colour with `None`. Every other line is kept as it is.
+    pub fn with_app_accent(text: &str, app: &str, accent: Option<Accent>) -> String {
+        let mut out: String = text
+            .lines()
+            .filter(|line| {
+                line.split_once('=')
+                    .and_then(|(key, _)| key.trim().strip_prefix("accent."))
+                    != Some(app)
+            })
+            .flat_map(|line| [line, "\n"])
+            .collect();
+        if let Some(accent) = accent {
+            out.push_str(&format!("accent.{app}={}\n", accent.stored()));
+        }
+        out
     }
 
     /// Reads the four `key=value` lines written by [`Profile::stored`]. A missing key keeps

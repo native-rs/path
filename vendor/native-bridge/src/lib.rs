@@ -8,6 +8,7 @@ pub mod autostart;
 pub mod host;
 pub mod hotkey;
 pub mod instance;
+pub mod integration_binding;
 pub mod ipc;
 pub mod message_window;
 pub mod theme;

@@ -105,9 +105,9 @@ mod win {
         }
     }
 
-    fn logon_sid() -> io::Result<String> {
+    pub(crate) fn process_logon_sid(process: HANDLE) -> io::Result<String> {
         let mut token: HANDLE = null_mut();
-        if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+        if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) } == 0 {
             return Err(io::Error::last_os_error());
         }
         // SAFETY: OpenProcessToken returned a new, owned handle.
@@ -148,7 +148,10 @@ mod win {
 
     fn pipe_security() -> io::Result<LocalAllocation<std::ffi::c_void>> {
         // A logon SID is unique to this sign-in, even for the same account in another session.
-        let sddl = wide(&format!("D:P(A;;GRGW;;;{})", logon_sid()?));
+        let sddl = wide(&format!(
+            "D:P(A;;GRGW;;;{})",
+            process_logon_sid(unsafe { GetCurrentProcess() })?
+        ));
         let mut descriptor = null_mut();
         if unsafe {
             ConvertStringSecurityDescriptorToSecurityDescriptorW(
@@ -330,5 +333,7 @@ mod win {
     }
 }
 
+#[cfg(windows)]
+pub(crate) use win::process_logon_sid;
 #[cfg(windows)]
 pub use win::{PipeListener, connect_pipe};
