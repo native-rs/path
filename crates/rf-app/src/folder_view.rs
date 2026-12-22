@@ -654,6 +654,8 @@ fn view_from_sorted(entries: &[Entry], sorted: Arc<Vec<u32>>, filter: &Filter, s
 
 enum Msg {
     Batch(Vec<Entry>),
+    /// Terminal message for explicit local refresh. Rows and their matching sort travel together.
+    RefreshReady(Vec<Entry>, Option<View>),
     /// Final sorted view computed on the listing thread (keeps big sorts off the UI thread).
     View(View),
     /// Search hits: entries plus their parent folders.
@@ -2901,6 +2903,7 @@ impl FolderView {
             .spawn(move || {
                 let tx2 = tx.clone();
                 let mut all: Vec<Entry> = Vec::new();
+                let mut owned_refresh = false;
                 let r = match crate::archive_view::split(&path) {
                     // inside an archive: list its entries like a folder
                     // a protected archive asks for its password first (zip lists without one,
@@ -2919,18 +2922,37 @@ impl FolderView {
                                 None => format!("{e:#}"),
                             }),
                     },
-                    None => rf_win::list_dir(&path, 512, &|| cancel.load(Ordering::Relaxed), &mut |b| {
-                        all.extend(b.iter().cloned());
-                        let _ = tx2.unbounded_send(Msg::Batch(b));
-                    })
-                    .map_err(|e| e.to_string()),
+                    None => {
+                        owned_refresh = mode == LoadMode::Refresh && !rf_win::localized::is_network(&path);
+                        rf_win::list_dir(&path, 512, &|| cancel.load(Ordering::Relaxed), &mut |b| {
+                            if owned_refresh {
+                                all.extend(b);
+                            } else {
+                                all.extend(b.iter().cloned());
+                                let _ = tx2.unbounded_send(Msg::Batch(b));
+                            }
+                        }).map_err(|e| e.to_string())
+                    }
                 };
                 // (a sort by tag or path is made from ranks the view makes after the listing: a by-name view
                 // made here would be thrown away)
-                if r.is_ok() && !cancel.load(Ordering::Relaxed) && !spec.1.key.needs_ranks() {
-                    let _ = tx.unbounded_send(Msg::View(compute_view(&all, &spec.0, spec.1, spec.3, spec.2, None)));
+                if owned_refresh {
+                    if cancel.load(Ordering::Relaxed) { return; } // load_inner has superseded this generation
+                    let terminal = match r {
+                        Ok(_) => {
+                            let view = (!spec.1.key.needs_ranks())
+                                .then(|| compute_view(&all, &spec.0, spec.1, spec.3, spec.2, None));
+                            Msg::RefreshReady(all, view)
+                        }
+                        Err(error) => Msg::Done(Err(error)),
+                    };
+                    let _ = tx.unbounded_send(terminal);
+                } else {
+                    if r.is_ok() && !cancel.load(Ordering::Relaxed) && !spec.1.key.needs_ranks() {
+                        let _ = tx.unbounded_send(Msg::View(compute_view(&all, &spec.0, spec.1, spec.3, spec.2, None)));
+                    }
+                    let _ = tx.unbounded_send(Msg::Done(r));
                 }
-                let _ = tx.unbounded_send(Msg::Done(r.map_err(|e| e.to_string())));
             })
             .ok();
         }
@@ -2963,6 +2985,8 @@ impl FolderView {
         let mut view = None;
         for m in msgs {
             match m {
+                // A refresh is only consumed by apply_soft with a pending listing.
+                Msg::RefreshReady(..) => {},
                 Msg::View(v) => view = Some(v),
                 Msg::Batch(b) => {
                     self.entries.extend(b);
@@ -3189,6 +3213,13 @@ impl FolderView {
         let mut view = None;
         for m in msgs {
             match m {
+                Msg::RefreshReady(entries, sorted) => {
+                    if let Some(pending) = self.soft_pending.as_mut() {
+                        pending.entries = entries;
+                        view = sorted;
+                        done = true;
+                    }
+                }
                 Msg::View(v) => view = Some(v),
                 Msg::Batch(b) => {
                     if let Some(pending) = self.soft_pending.as_mut() {
