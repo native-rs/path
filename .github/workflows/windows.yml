@@ -178,6 +178,48 @@ jobs:
           path: ${{ runner.temp }}/path-ui
           if-no-files-found: ignore
 
+  refresh-acceptance:
+    if: (github.event_name == 'pull_request' && github.head_ref == 'perf/f5-owned-result-0377') || (github.event_name == 'workflow_dispatch' && inputs.check_ui)
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 1d431eae40c0be52f0a70a1fd1fdd568c76f3d3e
+          path: .f5-driver
+          sparse-checkout: tools/path-f5
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: path-windows-x64
+          path: candidate-f5
+      - name: Exercise UI F5 against the actual 0.3.77 installer on the same NTFS fixture
+        shell: pwsh
+        run: |
+          $base = Join-Path $env:RUNNER_TEMP baseline-f5.exe
+          Invoke-WebRequest 'https://github.com/native-rs/path/releases/download/v0.3.77/Path-Rebuilt-Preview-Setup-0.3.77.exe' -OutFile $base -MaximumRetryCount 3
+          if ((Get-FileHash $base).Hash -ine 'b0bd72213028fad84d33053f1251c8caaa9619520529937c3760663068dc9195') { throw 'Unexpected published .77 bytes' }
+          $items = @(Get-ChildItem candidate-f5 -Filter '*.exe')
+          if ($items.Count -ne 1) { throw 'Expected one candidate setup' }
+          $candidate = $items[0].FullName
+          $line = (Get-Content -Raw ($candidate+'.sha256')).TrimEnd()
+          if ($line -cne ((Get-FileHash $candidate).Hash.ToLowerInvariant()+'  '+$items[0].Name)) { throw 'Candidate receipt mismatch' }
+          if ((Get-FileHash $candidate).Hash -eq (Get-FileHash $base).Hash) { throw 'Two identical builds' }
+          powershell.exe -STA -NoProfile -File tools/check-path-f5.ps1 -BaselineSetup $base -CandidateSetup $candidate -Probe .f5-driver/tools/path-f5/PathAB.cs -Report "$env:RUNNER_TEMP/path-f5.json"
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: path-f5-ab-and-behavior
+          path: ${{ runner.temp }}/path-f5.json
+          retention-days: 7
+
   hub-selector:
     needs: build
     runs-on: ubuntu-latest
