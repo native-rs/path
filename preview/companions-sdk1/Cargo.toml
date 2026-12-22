@@ -18,8 +18,8 @@ name = "Disk"
 path = "../crates/path-app/src/bin/Disk.rs"
 
 [dependencies]
-native-ui = { git = "https://github.com/native-rs/sdk.git", rev = "464e45acd02f2d439414db23b2709c9f49af5260", features = ["gpui"] }
-native-contracts = { git = "https://github.com/native-rs/sdk.git", rev = "464e45acd02f2d439414db23b2709c9f49af5260" }
+native-ui = { git = "https://github.com/native-rs/sdk.git", rev = "67d01a2783b73f288c7a04e0262c3ce936ded147", features = ["gpui"] }
+native-contracts = { git = "https://github.com/native-rs/sdk.git", rev = "67d01a2783b73f288c7a04e0262c3ce936ded147" }
 gpui = "=0.3.0"
 gpui_platform = "=0.3.0"
 async-channel = "2"

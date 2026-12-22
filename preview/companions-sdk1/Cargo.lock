@@ -2718,7 +2718,7 @@ dependencies = [
 [[package]]
 name = "native-contracts"
 version = "0.1.0"
-source = "git+https://github.com/native-rs/sdk.git?rev=464e45acd02f2d439414db23b2709c9f49af5260#464e45acd02f2d439414db23b2709c9f49af5260"
+source = "git+https://github.com/native-rs/sdk.git?rev=67d01a2783b73f288c7a04e0262c3ce936ded147#67d01a2783b73f288c7a04e0262c3ce936ded147"
 dependencies = [
  "serde",
  "serde_json",
@@ -2742,7 +2742,7 @@ dependencies = [
 [[package]]
 name = "native-ui"
 version = "1.0.0"
-source = "git+https://github.com/native-rs/sdk.git?rev=464e45acd02f2d439414db23b2709c9f49af5260#464e45acd02f2d439414db23b2709c9f49af5260"
+source = "git+https://github.com/native-rs/sdk.git?rev=67d01a2783b73f288c7a04e0262c3ce936ded147#67d01a2783b73f288c7a04e0262c3ce936ded147"
 dependencies = [
  "gpui",
  "serde_json",

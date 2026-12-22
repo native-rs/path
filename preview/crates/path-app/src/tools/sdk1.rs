@@ -9,6 +9,23 @@ use native_ui::{
 };
 use std::{path::Path, sync::Arc};
 
+/// Use the same appearance on a direct launch and a Path handoff. Old Core may
+/// store only the theme; it must not discard density, material or this app's accent.
+fn appearance(tool: Tool, stored: &str, legacy_mode: ThemeMode) -> Profile {
+    let (id, _, _) = tool.details();
+    let mut profile = Profile::from_stored_for(stored, id.trim_start_matches("native."));
+    let has_theme = stored.trim().parse::<ThemeMode>().is_ok()
+        || stored.lines().any(|line| {
+            line.split_once('=').is_some_and(|(key, value)| {
+                key.trim() == "theme" && value.trim().parse::<ThemeMode>().is_ok()
+            })
+        });
+    if !has_theme {
+        profile.mode = legacy_mode;
+    }
+    profile
+}
+
 pub fn run(tool: Tool) {
     let path = start_path(tool).unwrap_or_else(|_| std::process::exit(2));
     gpui_platform::application().run(move |cx| {
@@ -18,13 +35,7 @@ pub fn run(tool: Tool) {
             Theme::Light => ThemeMode::Light,
             Theme::Dark => ThemeMode::Dark,
         };
-        init(
-            Profile {
-                mode: theme,
-                ..Profile::default()
-            },
-            cx,
-        );
+        init(appearance(tool, &native_ui::look(), theme), cx);
         open_window(
             WindowSpec::new(tool.details().1, 820., 584.).min_size(620., 365.),
             cx,
@@ -237,5 +248,32 @@ impl Render for Panel {
                     _ => {}
                 },
             ))
+    }
+}
+
+#[cfg(test)]
+mod profile_tests {
+    use super::*;
+    use native_ui::{Accent, Density, Material};
+
+    #[test]
+    fn one_shared_look_resolves_each_app_independently() {
+        let saved = "theme=dark\naccent.peek=green\naccent.find=orange\naccent.disk=rose\ndensity=compact\nmaterial=solid";
+        for (tool, accent) in [(Tool::Peek, Accent::Green), (Tool::Find, Accent::Orange), (Tool::Disk, Accent::Rose)] {
+            let profile = appearance(tool, saved, ThemeMode::Light);
+            assert_eq!(profile.mode, ThemeMode::Dark);
+            assert_eq!(profile.accent, accent);
+            assert_eq!(profile.density, Density::Compact);
+            assert_eq!(profile.material, Material::Solid);
+        }
+    }
+
+    #[test]
+    fn old_theme_survives_without_overwriting_other_shared_choices() {
+        let legacy = appearance(Tool::Disk, "accent.disk=teal", ThemeMode::Dark);
+        assert_eq!(legacy.mode, ThemeMode::Dark);
+        assert_eq!(legacy.accent, Accent::Teal);
+        assert_eq!(appearance(Tool::Peek, "system", ThemeMode::Light).mode, ThemeMode::System);
+        assert_eq!(appearance(Tool::Find, "", ThemeMode::Dark).accent, Accent::of_app("find"));
     }
 }
