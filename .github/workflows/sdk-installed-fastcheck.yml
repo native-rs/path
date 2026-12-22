@@ -1,0 +1,75 @@
+name: Recheck the exact packaged SDK candidate on Windows (never publish)
+on:
+  push:
+    branches: ['qa/path-sdk-2.11-installed-0377']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  installed:
+    runs-on: windows-2025
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        gate: [installer, standalone, sidebar]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Fetch and verify this repository's exact existing package
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $r = gh api repos/native-rs/path/actions/runs/50989072407/artifacts | ConvertFrom-Json
+          $a = $r.artifacts | Where-Object { $_.id -eq 17518698605 -and $_.name -ceq 'path-windows-x64' }
+          if ($a.workflow_run.head_sha -cne 'f9faa283d355b48cbce085ee5f62cdaaeeca0c84' -or $a.workflow_run.head_repository_id -ne 1491167192) { throw 'Wrong build parent/repository' }
+          gh api repos/native-rs/path/actions/artifacts/17518698605/zip > package.zip
+          if ($LASTEXITCODE -or (Get-FileHash package.zip).Hash.ToLowerInvariant() -cne '555bdff0f43d0c871a0fef01203d11dfca4656feccd60327365ad03be1aa4522') { throw 'Wrong build artifact bytes' }
+          Expand-Archive package.zip -DestinationPath package
+          $files=@(Get-ChildItem package -Recurse -File)
+          if ($files.Count -ne 2) { throw 'Unexpected installer artifact' }
+          $exe=$files|Where-Object Name -ceq 'Path-Rebuilt-Preview-Setup-0.3.77.exe'
+          $sha=(Get-FileHash $exe.FullName).Hash.ToLowerInvariant()
+          if ((Get-Content -Raw -LiteralPath ($exe.FullName+'.sha256')).TrimEnd() -cne ($sha+'  '+$exe.Name)) { throw 'Incorrect setup receipt' }
+          "VERIFIED_SETUP=$($exe.FullName)" >> $env:GITHUB_ENV
+          Write-Host "Verified .77 canonical-SDK candidate installer $($exe.Length) bytes SHA-256 $sha"
+      - name: Fresh and upgrade window, rollback and old app
+        if: matrix.gate == 'installer'
+        run: ./tools/check-path-install.ps1 -Setup $env:VERIFIED_SETUP -Version 0.3.77 -BaselineVersion 0.3.76
+      - name: Exercise the exact installed app, not an instrumented mock
+        if: matrix.gate != 'installer'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $dest=Join-Path $env:RUNNER_TEMP 'path-verified-package'
+          $p=Start-Process $env:VERIFIED_SETUP -ArgumentList '/silent',("`"/DIR=$dest`"") -PassThru
+          if(!$p.WaitForExit(60000) -or $p.ExitCode){throw 'Install failed'}
+          $exe=Join-Path $dest 'current/Path.exe'
+          try {
+            if ((Get-Item $exe).VersionInfo.ProductVersion -cne '0.3.77') { throw 'Not the packaged app' }
+            if ('${{ matrix.gate }}' -ceq 'sidebar'){
+              & (Join-Path $PSHOME 'pwsh.exe') -NoProfile -File ./tools/check-path-ui.ps1 -Binary $exe -Screenshots "$env:RUNNER_TEMP/path-ui"
+              if ($LASTEXITCODE){throw 'Actual sidebar/integration check failed'}
+            } else {
+              foreach ($n in '0.1.1','0.1.2'){
+                & (Join-Path $PSHOME 'pwsh.exe') -NoProfile -File ./tools/check-path-companion-ui.ps1 -Binary $exe -CompanionVersion $n
+                if ($LASTEXITCODE){throw "Standalone route failed with $n"}
+              }
+            }
+          } finally {
+            $u=Start-Process (Join-Path $dest 'Uninstall.exe') -ArgumentList '/silent' -PassThru
+            if(!$u.WaitForExit(60000) -or $u.ExitCode){throw 'Uninstall failed'}
+          }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: installed-${{ matrix.gate }}
+          path: |
+            ${{ runner.temp }}/path-setup-screenshots/*.png
+            ${{ runner.temp }}/path-ui/*.png
+            ${{ runner.temp }}/path-local-handoff-ui/**/*.png
+          retention-days: 7
+          if-no-files-found: warn
