@@ -5308,11 +5308,9 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             sw("catch-explorer", p, s.catch_explorer_windows, |s, v| s.catch_explorer_windows = v),
         ),
     ]);
-    // The one switch for the jobs that need administrator rights (off by default; crate::admin_helper): Windows asks once when it is
-    // turned on, and again when it is turned off (the helper and its task are removed then). Shown once a feature uses it
-    // (`admin_helper::OFFERED`), or in a debug build, or when it is on already.
+    // A package can omit the helper. Never offer an action that can only fail.
     part_at(out.len(), Sub::Admin);
-    if crate::admin_helper::OFFERED || cfg!(debug_assertions) || crate::admin_helper::ON.load(std::sync::atomic::Ordering::Relaxed) {
+    if crate::admin_helper::available() {
         let on = crate::admin_helper::ON.load(std::sync::atomic::Ordering::Relaxed);
         let busy = crate::admin_helper::busy();
         let mut row = div().child(card(
@@ -5320,7 +5318,7 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             L::ShieldCheck,
             t!("Yönetici izni gereken özellikler"),
             Some(t!("Açınca Windows bir kez yönetici izni sorar; ondan sonra yönetici izni gereken özellikler sormadan çalışır. Kapalıyken rustyfiles hiçbir zaman yönetici izni istemez. Kapatınca yapılan her şey geri alınır.")),
-            switch("admin-helper", p, on, move |window, cx| {
+            named_switch("admin-helper", p, t!("Yönetici izni gereken özellikler"), on, move |window, cx| {
                 if !crate::admin_helper::busy() {
                     crate::admin_helper::toggle(!on, cx);
                 }
@@ -5336,6 +5334,13 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             row = row.child(div().pl(px(56.)).pr_4().pb_3().text_xs().text_color(p.text_tertiary).child(n));
         }
         out.push(row.into_any_element());
+    } else {
+        let msg = match crate::admin_helper::orphan_task() {
+            Some(owned_task) => format!("{} {}", t!("Önceki kurulumun görevi kayıtlı fakat yardımcı program yok. Devre dışı bırakmak için Windows Görev Zamanlayıcı’yı açın:"), owned_task),
+            None => t!("Bu Path sürümünde yönetici yardımcısı yok. Disk kullanımı kullanılabilir.").to_owned(),
+        };
+        out.push(div().id("admin-helper-availability").role(Role::Status).aria_label(msg.clone())
+            .text_sm().text_color(p.text_secondary).child(msg).into_any_element());
     }
     // rustyfiles as the Windows shell from the next sign-in (experimental): the per-user Winlogon Shell value names the guard, which
     // gives Explorer back on its own when the shell cannot run (rf_win::shell_switch). Only an installed copy has the guard.
