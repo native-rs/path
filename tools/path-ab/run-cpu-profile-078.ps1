@@ -1,11 +1,11 @@
 param(
-  [Parameter(Mandatory)][ValidateSet('look','quick','index','click','stacks')][string]$Mode,
+  [Parameter(Mandatory)][ValidateSet('look','quick','index','click','stacks','quick-cache')][string]$Mode,
   [Parameter(Mandatory)][string]$Result
 )
 $ErrorActionPreference='Stop'
 if(!$IsWindows -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
    $env:GITHUB_REPOSITORY -cne 'native-rs/path' -or
-   $env:GITHUB_REF -cne 'refs/heads/qa/path-078-cpu-attribution'){
+   $env:GITHUB_REF -cne 'refs/heads/qa/path-078-cpu-stacks-cache'){
   throw 'Only run the published installer in an isolated hosted Windows desktop.'
 }
 $key='HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\native.Path.Rebuilt.Preview_is1'
