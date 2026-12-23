@@ -1,0 +1,37 @@
+name: Path 0.3.78 warm catalogue and stage stacks
+on:
+  push:
+    branches: [qa/path-078-cpu-stacks-cache]
+permissions:
+  contents: read
+concurrency:
+  group: path-078-cpu-stacks-cache
+  cancel-in-progress: true
+jobs:
+  diagnostic:
+    if: github.repository == 'native-rs/path' && github.ref == 'refs/heads/qa/path-078-cpu-stacks-cache'
+    runs-on: windows-2025
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [quick-cache, stacks]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Separate cold from cached quick-search workload; resolve OS stack samples by stage
+        shell: pwsh
+        env:
+          MODE: ${{ matrix.mode }}
+        run: ./tools/path-ab/run-cpu-profile-078.ps1 -Mode $env:MODE -Result "$pwd/cpu-profile-$env:MODE.json"
+      - name: Upload scoped Path counter and stack evidence; never upload raw host ETL or symbol caches
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: path-078-cache-stages-${{ matrix.mode }}
+          path: |
+            cpu-profile-*.json
+            cpu-stacks-*.txt
+          retention-days: 7
+          if-no-files-found: warn
