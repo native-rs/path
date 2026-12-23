@@ -141,7 +141,7 @@ public static class PathAB {
         var root=AutomationElement.FromHandle(hwnd);
         if(root==null) return null;
         var name=new OrCondition(new PropertyCondition(AutomationElement.NameProperty,stem),
-                                 new PropertyCondition(AutomationElement.NameProperty,stem+".txt"));
+                                 new PropertyCondition(AutomationElement.NameProperty,stem+".txt"),new PropertyCondition(AutomationElement.NameProperty,stem+".png"));
         var type=new OrCondition(new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.ListItem),
                                  new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.DataItem));
         var elements=root.FindAll(TreeScope.Descendants,new AndCondition(name,type));
@@ -172,7 +172,7 @@ public static class PathAB {
         if(root==null) return null;
         string stem="gate"+index.ToString("D6",System.Globalization.CultureInfo.InvariantCulture);
         var names=new OrCondition(new PropertyCondition(AutomationElement.NameProperty,stem),
-                                 new PropertyCondition(AutomationElement.NameProperty,stem+".txt"));
+                                 new PropertyCondition(AutomationElement.NameProperty,stem+".txt"),new PropertyCondition(AutomationElement.NameProperty,stem+".png"));
         var rows=new OrCondition(new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.ListItem),
                                  new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.DataItem));
         RECT client; var origin=new PT();
@@ -201,7 +201,7 @@ public static class PathAB {
         if(root==null) return false;
         string stem="gate"+index.ToString("D6",System.Globalization.CultureInfo.InvariantCulture);
         var names=new OrCondition(new PropertyCondition(AutomationElement.NameProperty,stem),
-                                 new PropertyCondition(AutomationElement.NameProperty,stem+".txt"));
+                                 new PropertyCondition(AutomationElement.NameProperty,stem+".txt"),new PropertyCondition(AutomationElement.NameProperty,stem+".png"));
         var rows=new OrCondition(new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.ListItem),
                                  new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.DataItem));
         foreach(AutomationElement e in root.FindAll(TreeScope.Descendants,new AndCondition(rows,names))) {
@@ -218,7 +218,7 @@ public static class PathAB {
         for(int i=0;i<128;i++) {
             var stem="gate"+i.ToString("D6",System.Globalization.CultureInfo.InvariantCulture);
             tests.Add(new PropertyCondition(AutomationElement.NameProperty,stem));
-            tests.Add(new PropertyCondition(AutomationElement.NameProperty,stem+".txt"));
+            tests.Add(new PropertyCondition(AutomationElement.NameProperty,stem+".txt"),new PropertyCondition(AutomationElement.NameProperty,stem+".png"));
         }
         var type=new OrCondition(new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.ListItem),
                                  new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.DataItem));
@@ -380,6 +380,8 @@ public static class PathAB {
     }
     public static void Enter(IntPtr hwnd) { Send(hwnd,new[]{Key(0x0d,0,0),Key(0x0d,0,2)}); }
     public static void Down(IntPtr hwnd) { Send(hwnd,new[]{Key(0x28,0,1),Key(0x28,0,3)}); }
+    public static void Space(IntPtr hwnd) { Send(hwnd,new[]{Key(0x20,0,0),Key(0x20,0,2)}); }
+    public static void Escape(IntPtr hwnd) { Send(hwnd,new[]{Key(0x1b,0,0),Key(0x1b,0,2)}); }
     public static void PageDown(IntPtr hwnd) { Send(hwnd,new[]{Key(0x22,0,1),Key(0x22,0,3)}); }
 
     [StructLayout(LayoutKind.Sequential)] struct STARTUPINFO {
