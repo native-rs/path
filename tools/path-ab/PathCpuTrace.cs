@@ -16,7 +16,7 @@ public static class PathCpuTrace {
     static extern bool CloseHandle(IntPtr handle);
     [DllImport("kernel32.dll",SetLastError=true)]
     static extern bool GetThreadTimes(IntPtr handle,out FT created,out FT exited,out FT kernel,out FT user);
-    [DllImport("kernel32.dll",CharSet=CharSet.Unicode)]
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode,ExactSpelling=true)]
     static extern int GetThreadDescription(IntPtr handle,out IntPtr description);
     [DllImport("kernel32.dll")]
     static extern IntPtr LocalFree(IntPtr mem);
