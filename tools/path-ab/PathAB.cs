@@ -218,7 +218,8 @@ public static class PathAB {
         for(int i=0;i<128;i++) {
             var stem="gate"+i.ToString("D6",System.Globalization.CultureInfo.InvariantCulture);
             tests.Add(new PropertyCondition(AutomationElement.NameProperty,stem));
-            tests.Add(new PropertyCondition(AutomationElement.NameProperty,stem+".txt"),new PropertyCondition(AutomationElement.NameProperty,stem+".png"));
+            tests.Add(new PropertyCondition(AutomationElement.NameProperty,stem+".txt"));
+            tests.Add(new PropertyCondition(AutomationElement.NameProperty,stem+".png"));
         }
         var type=new OrCondition(new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.ListItem),
                                  new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.DataItem));
