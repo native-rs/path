@@ -1,0 +1,37 @@
+name: Path 0.3.78 CPU attribution (isolated)
+on:
+  push:
+    branches: [qa/path-078-cpu-attribution]
+permissions:
+  contents: read
+concurrency:
+  group: path-078-cpu-attribution
+  cancel-in-progress: true
+jobs:
+  profile:
+    if: github.repository == 'native-rs/path' && github.ref == 'refs/heads/qa/path-078-cpu-attribution'
+    runs-on: windows-2025
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [look, quick, index, click, stacks]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Exact released Path, matched process/thread profile
+        shell: pwsh
+        env:
+          MODE: ${{ matrix.mode }}
+        run: ./tools/path-ab/run-cpu-profile-078.ps1 -Mode $env:MODE -Result "$pwd/cpu-profile-$env:MODE.json"
+      - name: Upload only scoped Path counter and stack evidence; never upload raw host ETL
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: path-078-cpu-${{ matrix.mode }}
+          path: |
+            cpu-profile-*.json
+            cpu-stacks-*.txt
+          retention-days: 7
+          if-no-files-found: warn
