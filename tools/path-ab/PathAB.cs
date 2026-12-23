@@ -364,6 +364,7 @@ public static class PathAB {
             Key(0x36,0,2),Key(0x10,0,2),Key(0x11,0,2)});
     }
     public static void Enter(IntPtr hwnd) { Send(hwnd,new[]{Key(0x0d,0,0),Key(0x0d,0,2)}); }
+    public static void Down(IntPtr hwnd) { Send(hwnd,new[]{Key(0x28,0,1),Key(0x28,0,3)}); }
     public static void PageDown(IntPtr hwnd) { Send(hwnd,new[]{Key(0x22,0,1),Key(0x22,0,3)}); }
 
     [StructLayout(LayoutKind.Sequential)] struct STARTUPINFO {
