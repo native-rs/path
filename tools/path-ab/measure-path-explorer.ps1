@@ -43,7 +43,7 @@ if ($drive.DriveFormat -ne 'NTFS' -or $drive.DriveType -ne 'Fixed') { throw 'Use
 $preferredWidth = 900; $preferredHeight = 650
 $viewportTolerance = 4 # physical pixels, requires exact equal monitor DPI
 $shell = New-Object -ComObject Shell.Application
-$windowSpan = if ($stock) { 60000 } else { 2500 }
+$windowSpan = 2500 # Scroll-method diagnostic only, never compare with 60-second idle run.
 $datasets = if ($stock) { @(10000) } else { @(1000,10000) }
 $expectedHashes = @{
   1000 = '082d3adb7fbbbae757308338a4f521b3f621e9ee403e909f1a7cdc8f0896f013'
@@ -58,7 +58,7 @@ $log = [ordered]@{
   physical_bytes = (Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory
   path = @{ version = '0.3.78'; setup_sha256='a79ec1761f24dcf6ffd45fe1cec8443ea3f485e6cba9e86267785ab2ecd76a60'; directlook_sha256=$ExpectedLookSha256; settings_seed_sha256=$ExpectedSeedSha256; sha256 = (Get-FileHash -LiteralPath $pathBinary).Hash.ToLowerInvariant(); package = 'verified exact installed public setup; scratch IPC and profile; stock settings seed; no shell integrations' }
   explorer = @{ version = (Get-Item -LiteralPath $explorerBinary).VersionInfo.FileVersion; sha256 = (Get-FileHash -LiteralPath $explorerBinary).Hash.ToLowerInvariant() }
-  protocol = @{ profile = $Profile; preferred_client_width = $preferredWidth; preferred_client_height = $preferredHeight; client_tolerance_physical_px = $viewportTolerance; mode = 'Details, text-only; single-pane Path scratch config';
+  protocol = @{ profile = 'scroll-method-only'; shipping_isolated=$stock; preferred_client_width = $preferredWidth; preferred_client_height = $preferredHeight; client_tolerance_physical_px = $viewportTolerance; mode = 'Details, text-only; single-pane Path scratch config';
     isolation = 'Shipping seed keeps background/index/DirectLook defaults; binds index to the fixture and suppresses global hotkey via named scratch instance. Reduced diagnostic disables them.';
     input = 'one filename click (gate000002), actual selection verified via Path UIA / Explorer Shell.SelectedItems; foreground Page Down from verified named selection; forward viewport motion requires moved contiguous file range';
     probe = '20 ms target polling; verification uses accessibility on both apps and Explorer exact shell location with native folder mode or visible Details headers';
@@ -67,7 +67,7 @@ $log = [ordered]@{
     warm = 'same running windows Navigate to fixture again; timing starts at Enter';
     memory = 'Shipping Path tree sampled every second, summed working sets may double-count shared pages. Shared Explorer is owning shell PID, not per-window. No GPU/cache allocation accounting.';
     cpu = 'Path Job Object tree plus owner samples; Explorer owner deltas include background shared work. Navigation phases: tree where applicable, owner otherwise.';
-    idle_interval_ms = $windowSpan }
+    idle_interval_ms = $windowSpan; idle_resource_claim_allowed=$false }
   fixtures = @(); window_checks = @(); viewports = @(); samples = @(); summary = @()
 }
 function Persist { $log | ConvertTo-Json -Depth 9 | Set-Content -LiteralPath $resultPath -Encoding UTF8 }
@@ -466,15 +466,22 @@ show_thumbnails = false
               if ($visible.first -ne 0) { throw 'Scroll trial did not begin at the top of the exact sorted fixture' }
               $target = $visible.items[-1]
               $record['scroll_click_index'] = $target.Index
-              $point=[PathAB]::NameHit($h,$target.Index)
-              if (!$point){throw 'No unambiguous click point for the last visible filename'}
+              $point=[PathAB]::NameHit($h,2)
+              if (!$point){throw 'No unambiguous click point for known visible starting filename'}
               [PathAB]::Click($h,$point)
+              $null=Wait-Proof {Exact-Selection $tool $h $folder 2} 'Could not verify start of keyboard selection sequence' 4
+              for($j=2;$j -lt $target.Index;$j++){
+                [PathAB]::Down($h)
+                $next=$j+1
+                $null=Wait-Proof {Exact-Selection $tool $h $folder $next} "Down failed to select expected row $next" 3
+              }
+              $record['scroll_preparation']='verified physical click row 2 then real Down until last fully visible row'
               $beforeScroll = Wait-Proof {
                 $span = Scroll-Range $h $view
                 if (!$span -or !(Exact-Selection $tool $h $folder $target.Index)) { return $null }
                 return $span
               } 'Could not verify exact selection on the last visible file row' 4
-              if ($beforeScroll.first -gt 1) { throw 'Selecting the last visible row moved too far to validate the original scroll baseline' }
+              if ($beforeScroll.first -gt 1) { throw 'Keyboard preparation moved too far to validate the original scroll baseline' }
               $record['scroll_before'] = Range-Evidence $beforeScroll
               $record['scroll_foreground_before'] = ([PathAB]::GetForegroundWindow() -eq $h)
               $preScroll = Phase-Cpu $job $owner
