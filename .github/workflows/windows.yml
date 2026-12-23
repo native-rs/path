@@ -143,7 +143,7 @@ jobs:
           retention-days: 7
           if-no-files-found: warn
       - name: Check installed Path settings by mouse and keyboard
-        if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.check_ui)
+        if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.check_ui) || github.ref == 'refs/heads/main'
         shell: pwsh
         run: |
           $setup = (Get-Item dist/Path-Rebuilt-Preview-Setup-*.exe).FullName
@@ -179,7 +179,7 @@ jobs:
           if-no-files-found: ignore
 
   refresh-acceptance:
-    if: (github.event_name == 'pull_request' && github.head_ref == 'perf/f5-owned-result-0377') || (github.event_name == 'workflow_dispatch' && inputs.check_ui)
+    if: (github.event_name == 'pull_request' && (github.head_ref == 'perf/f5-owned-result-0377' || startsWith(github.head_ref, 'release/path-'))) || (github.event_name == 'workflow_dispatch' && inputs.check_ui) || github.ref == 'refs/heads/main'
     needs: build
     runs-on: windows-2025
     timeout-minutes: 25
@@ -252,7 +252,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          for pair in 'v0.3.76 old' 'light-v0.3.7 trio'; do
+          for pair in 'v0.3.77 old' 'light-v0.3.7 trio'; do
             read -r tag name <<< "$pair"
             file="$RUNNER_TEMP/$name.json"
             gh api --hostname github.com "repos/native-rs/path/releases/tags/$tag" > "$file"
@@ -262,7 +262,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          export PATH_RC_VERSION=$(cat installer/preview-version.txt) PATH_BASELINE_VERSION=0.3.76
+          export PATH_RC_VERSION=$(cat installer/preview-version.txt) PATH_BASELINE_VERSION=0.3.77
           name="Path-Rebuilt-Preview-Setup-${PATH_RC_VERSION}.exe"
           export PATH_RC_SHA256=$(sha256sum "packaged/$name" | cut -d' ' -f1)
           test "$(cat "packaged/$name.sha256")" = "$PATH_RC_SHA256  $name"
@@ -278,7 +278,7 @@ jobs:
           grep -Fq '1 passed; 0 failed' "$RUNNER_TEMP/hub-selector.log"
 
   preview:
-    needs: [build, update-tests, hub-selector]
+    needs: [build, update-tests, hub-selector, refresh-acceptance]
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:

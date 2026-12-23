@@ -347,6 +347,7 @@ try {
         # An empty/missing custom fixture must not hide the preference, download a tool or be attributed to upstream.
         $env:RUSTYFILES_ADDONS_MANIFEST = Join-Path $profile 'absent-addon-catalog.json'
         Start-UI '--settings=addons/addons'
+        $null = Until 'Custom catalog failure does not display its external URL or file path' { & $message "The custom add-on catalog could not be read. Check its location and permissions, then try again." }
         $null = Until 'Custom catalog provenance visible' { & $message "A custom add-on catalog is in use, not the Native Hub catalog. Downloads are checked against this catalog’s SHA-256." }
         Assert-Toggle $autoAddon 0
         Click-Control $autoAddon
