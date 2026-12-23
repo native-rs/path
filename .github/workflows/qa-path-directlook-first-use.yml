@@ -1,0 +1,28 @@
+name: Path 0.3.78 DirectLook first-use trade-off
+on:
+  push:
+    branches: [qa/path-078-directlook-first-use]
+permissions:
+  contents: read
+concurrency:
+  group: path-078-directlook-first-use
+  cancel-in-progress: true
+jobs:
+  preview:
+    if: github.repository == 'native-rs/path' && github.ref == 'refs/heads/qa/path-078-directlook-first-use'
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Six counterbalanced warm-vs-restarted DirectLook image previews using actual Path Space
+        shell: pwsh
+        run: ./tools/path-ab/run-preview-078.ps1 -Result "$pwd/preview-first-use.json"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: path-078-directlook-first-use
+          path: preview-first-use.json
+          retention-days: 7
+          if-no-files-found: warn
