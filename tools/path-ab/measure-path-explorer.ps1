@@ -17,7 +17,7 @@ $os = Get-CimInstance Win32_OperatingSystem
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -and ($os.ProductType -ne 1 -or [int]$os.BuildNumber -lt 22000)) {
   throw 'An installed local test needs a disposable Windows 11 client, not the user desktop.'
 }
-Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,WindowsBase
+Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,WindowsBase,System.Drawing
 $refs = @([System.Windows.Automation.AutomationElement].Assembly.Location,
   [System.Windows.Automation.ControlType].Assembly.Location,[System.Windows.Rect].Assembly.Location,[Diagnostics.Process].Assembly.Location) | Select-Object -Unique
 Add-Type -TypeDefinition (Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'PathAB.cs')) -ReferencedAssemblies $refs
@@ -429,6 +429,15 @@ show_thumbnails = false
             scroll_status='pending'; scroll_ms=$null; scroll_cpu_ms=$null
           }
           if ($i -ge 0) { $log.samples += $record; Persist }
+          if ($i -eq 0 -and [PathAB]::GetForegroundWindow() -eq $h) {
+            $frame=[PathAB]::ReadViewport($h)
+            $shot=[Drawing.Bitmap]::new($frame.Width,$frame.Height)
+            $g=[Drawing.Graphics]::FromImage($shot)
+            try{
+              $g.CopyFromScreen($frame.Origin.X,$frame.Origin.Y,0,0,$shot.Size)
+              $shot.Save((Join-Path ([IO.Path]::GetDirectoryName($resultPath)) "path-ab-$count-$tool.png"),[Drawing.Imaging.ImageFormat]::Png)
+            }finally{$g.Dispose();$shot.Dispose()}
+          }
           try {
             [PathAB]::Address($h,$anchor); [PathAB]::Enter($h)
             $null = Wait-Proof {
