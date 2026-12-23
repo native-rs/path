@@ -367,15 +367,15 @@ show_thumbnails = false
           $dpi = $view.Dpi
           $null = Wait-Proof { Ready $tool $h $folder $view } 'Exact first data row was not visible, focused and in matched mode'
           $fresh.Stop()
+          $atReady = Snapshot $owner
+          $freshCpu = if ($early.ContainsKey($owner)) { $atReady.cpu_ms-$early[$owner].cpu_ms } else { $atReady.cpu_ms }
+          $freshTreeCpu=if($job){$job.CpuMilliseconds()}else{$freshCpu}
           # Measure the actual first user selection separately, before the idle interval.
           # The expected visible count is explicit; no count inferred from the number on disk.
           $initialRows=Wait-Proof { Scroll-Range $h $view } 'No consecutive visible rows from the exact Details window'
           if ($initialRows.first -ne 0 -or $initialRows.last -lt 2){throw 'Initial visible range is not the top of the sorted fixture'}
           $initialSpan=Range-Evidence $initialRows
           $selectionStatus='not-verified'; $selectionReason=$null; $selectionMs=$null; $selectionCpu=$null
-          $atReady = Snapshot $owner
-          $freshCpu = if ($early.ContainsKey($owner)) { $atReady.cpu_ms-$early[$owner].cpu_ms } else { $atReady.cpu_ms }
-          $freshTreeCpu=if($job){$job.CpuMilliseconds()}else{$freshCpu}
           try {
             if (Exact-Selection $tool $h $folder 2){throw 'Target file was already selected before the first user click'}
             $point=[PathAB]::NameHit($h,2)
@@ -417,7 +417,7 @@ show_thumbnails = false
             client_width=$view.Width; client_height=$view.Height; viewport_fit_ms=$log.viewports[-1].fit_ms;
             explorer_shared_owner_baseline=($tool -eq 'Explorer' -and $early.ContainsKey($owner));
             first_visible_stem='gate000000'; ready_range=$initialSpan; owner_started_utc=$atReady.process_started_utc; fresh_ms=$fresh.Elapsed.TotalMilliseconds; fresh_cpu_ms=$freshCpu; fresh_tree_cpu_ms=$freshTreeCpu;
-            selection_status=$selectionStatus; selection_reason=$selectionReason; first_selection_target='gate000002.txt'; first_selection_ms=$selectionMs; first_selection_cpu_ms=$selectionCpu;
+            selection_status=$selectionStatus; selection_proof=if($tool -eq 'Explorer'){'Shell.SelectedItems exact path'}else{'UIA SelectionItem.IsSelected exact name'}; selection_reason=$selectionReason; first_selection_target='gate000002.txt'; first_selection_ms=$selectionMs; first_selection_cpu_ms=$selectionCpu;
             idle_cpu_ms=$postIdle.cpu_ms-$preIdle.cpu_ms; idle_private_bytes=$postIdle.private_bytes; idle_working_set_bytes=$postIdle.working_set_bytes;
             idle_observations=$idle; idle_peak_private_bytes=($idle.private_bytes | Measure-Object -Maximum).Maximum;
             idle_peak_working_set_bytes=($idle.working_set_bytes | Measure-Object -Maximum).Maximum;
