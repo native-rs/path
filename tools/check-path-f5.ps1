@@ -26,7 +26,7 @@ $hidden=Join-Path $big 'z-hidden.txt'
 [IO.File]::SetAttributes($hidden,[IO.FileAttributes]::Hidden)
 $expectedCount=100003
 $data=[ordered]@{ base_sha=(Get-FileHash $BaselineSetup).Hash; candidate_sha=(Get-FileHash $CandidateSetup).Hash;
-    host=(Get-CimInstance Win32_OperatingSystem).Caption; rows=@(); cases=@(); error=$null }
+    host=(Get-CimInstance Win32_OperatingSystem).Caption; rows=@(); cases=@(); selection_setup=@(); error=$null }
 function Save { $data | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $Report -Encoding UTF8 }
 function WaitFor([scriptblock]$condition,[string]$failure) {
   $t=[Diagnostics.Stopwatch]::StartNew()
@@ -86,8 +86,52 @@ try {
       $null=WaitFor { Row 'sentinel' } 'small sentinel missing'
       Go $big
       $null=WaitFor { (Select-String -LiteralPath $logFile -Pattern "live: listed $expectedCount entries" -Quiet) -and (Row 'gate000000-keep') } 'large directory incomplete'
-      [PathAB]::Click($hwnd,(Row 'gate000000-keep'))
-      $null=WaitFor { [PathAB]::ExactRowSelected($hwnd,'gate000000-keep.txt','gate000000-keep') } 'selection missing'
+      # Acquire selection before the measured operation, using the filename rather than the
+      # full-row center (which can land on a different Details column during initial layout).
+      $name='gate000000-keep'
+      $stableNamePoint={
+        if([PathAB]::GetForegroundWindow() -ne $hwnd -or ![PathAB]::Caption($hwnd).Contains('gate-large')){return}
+        $tree=[System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
+        $q=[System.Windows.Automation.OrCondition]::new(
+          [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty,$name),
+          [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty,($name+'.txt')))
+        $boxes=@(foreach($rowUI in $tree.FindAll([System.Windows.Automation.TreeScope]::Descendants,$q)){
+          $c=$rowUI.Current
+          if(($c.ControlType -eq [System.Windows.Automation.ControlType]::ListItem -or $c.ControlType -eq [System.Windows.Automation.ControlType]::DataItem) -and
+             $c.IsEnabled -and !$c.IsOffscreen -and !$c.BoundingRectangle.IsEmpty){$c.BoundingRectangle}
+        })
+        if ($boxes.Count -ne 1){return}
+        $b=$boxes[0]
+        if ($b.Width -lt 3 -or $b.Height -lt 3){return}
+        $p=[PathAB+PT]::new()
+        $p.X=[int][Math]::Floor($b.Left+[Math]::Min($b.Width/2,48.0*[PathAB]::GetDpiForWindow($hwnd)/96))
+        $p.Y=[int][Math]::Floor($b.Top+$b.Height/2)
+        return $p
+      }
+      $selected=$false
+      for($attempt=1;$attempt -le 3 -and !$selected;$attempt++){
+        $p=WaitFor {
+          $first=& $stableNamePoint
+          if($null -ne $first){
+            Start-Sleep -Milliseconds 250
+            $next=& $stableNamePoint
+            if($null -ne $next -and $first.X -eq $next.X -and $first.Y -eq $next.Y){return $next}
+          }
+        } 'Stable visible filename not found in gate-large'
+        $rec=[ordered]@{arm=$arm; block=$index; attempt=$attempt; x=$p.X; y=$p.Y; selected=$false}
+        $data.selection_setup+=@($rec)
+        [PathAB]::Click($hwnd,$p)
+        $setupClock=[Diagnostics.Stopwatch]::StartNew()
+        $delay=[Math]::Max(1500,([System.Windows.Forms.SystemInformation]::DoubleClickTime + 250))
+        do {
+          try {$selected=[PathAB]::ExactRowSelected($hwnd,($name+'.txt'),$name)} catch [System.Windows.Automation.ElementNotAvailableException] {$selected=$false}
+          if($selected){break}
+          Start-Sleep -Milliseconds 50
+        } while($setupClock.ElapsedMilliseconds -lt $delay)
+        $rec.selected=$selected
+      }
+      if(!$selected){throw "Initial selection missing in $arm, block $index; see selection_setup (no F5 sent)"}
+      # There is deliberately no re-selection or retry after any F5.
       for($sample=1;$sample -le 10;$sample++){
         $old=UpdatedCount; $process=Get-Process -Id $job.Id
         $bytesBefore=$process.PrivateMemorySize64; $peak=$bytesBefore
