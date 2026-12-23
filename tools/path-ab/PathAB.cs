@@ -223,6 +223,20 @@ public static class PathAB {
                                  new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.DataItem));
         return new AndCondition(type,new OrCondition(tests.ToArray()));
     }
+    // The top-level HWND also contains the status bar; an offscreen/partially
+    // clipped final data item can otherwise look like a true additional row.
+    // Require the closest actual list/table viewport to contain the entire row.
+    static bool InFileViewport(AutomationElement e, Rect row) {
+        var parent=TreeWalker.ControlViewWalker.GetParent(e);
+        for(int i=0;parent!=null&&i<16;i++,parent=TreeWalker.ControlViewWalker.GetParent(parent)) {
+            var c=parent.Current;
+            if(c.ControlType==ControlType.List||c.ControlType==ControlType.DataGrid||c.ControlType==ControlType.Table) {
+                var clip=c.BoundingRectangle;
+                return !c.IsOffscreen&&!clip.IsEmpty&&clip.Height>0&&row.Top>=clip.Top&&row.Bottom<=clip.Bottom;
+            }
+        }
+        return false;
+    }
     public static FixtureRow[] VisibleFixtureRows(IntPtr hwnd) {
         var result=new List<FixtureRow>();
         if(GetForegroundWindow()!=hwnd) return result.ToArray();
@@ -234,7 +248,7 @@ public static class PathAB {
             var current=element.Current;
             var bounds=current.BoundingRectangle;
             if(current.IsOffscreen||!current.IsEnabled||bounds.IsEmpty||bounds.Width<1||bounds.Height<1||
-               bounds.Top<origin.Y||bounds.Bottom>origin.Y+client.Bottom) continue;
+               bounds.Top<origin.Y||bounds.Bottom>origin.Y+client.Bottom||!InFileViewport(element,bounds)) continue;
             var name=current.Name;
             int index;
             if(name==null||!name.StartsWith("gate",StringComparison.Ordinal)||
