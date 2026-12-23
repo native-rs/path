@@ -49,7 +49,7 @@ function Read-SdkManifest([string]$File, [bool]$Installed) {
   $m=[Text.Encoding]::UTF8.GetString($bytes,$js,$json)|ConvertFrom-Json
   if ($m.id -cne 'native.path' -or $m.arp -cne 'native.Path.Rebuilt.Preview_is1' -or
       $m.version -cne '0.3.78' -or $m.exe -cne 'current\Path.exe'){throw 'Wrong installer identity'}
-  if ($Installed -and 'current\Path.exe' -notin $m.files){throw 'Installed receipt omits the Path payload'}
+  if ($Installed -and 'current/Path.exe' -notin $m.files){throw 'Installed receipt omits the Path payload'}
   return $m
 }
 $null=Read-SdkManifest $publicFile $false
