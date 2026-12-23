@@ -129,6 +129,7 @@ function Run-Trial([string]$label,[bool]$lookOn,[bool]$quickOn,[bool]$quickOwner
    $null=Wait-Proof {[PathAB]::Focus($h)} 'Path window not foreground'
    $null=Wait-Proof {Ready $h $view} 'First two actual fixture rows are not visible'
    $r.ready_ms=$clock.Elapsed.TotalMilliseconds
+   $r['ui_tid']=[PathAB]::WindowThread($h)
    [PathAB]::SetCursorPos(4,4)|Out-Null
    $nameHit=$null
    if($clickAt -ge 0){
