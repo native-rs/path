@@ -1,0 +1,54 @@
+name: Path 0.3.78 public Hub and SDK receipt
+on:
+  push:
+    branches: [qa/path-078-public-hub-receipt]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  await-release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - name: Require success of exact main publisher and verify the tag and public assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo=native-rs/path
+          expected=5429e676834f120617201d6f87d25fa4f4a63064
+          for i in $(seq 1 88); do
+            run=$(gh api --method GET "repos/$repo/actions/runs/51440500381")
+            jq -e --arg sha "$expected" '.head_sha == $sha and .event == "push" and .head_branch == "main"' <<<"$run" >/dev/null
+            if jq -e '.status == "completed"' <<<"$run" >/dev/null; then
+              jq -e '.conclusion == "success"' <<<"$run" >/dev/null
+              latest=$(gh api --method GET "repos/$repo/releases/latest")
+              jq -e '.draft == false and .prerelease == false and .tag_name == "v0.3.78"' <<<"$latest" >/dev/null
+              test "$(gh api --method GET "repos/$repo/commits/v0.3.78" --jq .sha)" = "$expected"
+              echo "Exact public Latest v0.3.78 found."
+              exit 0
+            fi
+            sleep 30
+          done
+          echo "Timeout waiting for the publisher. No earlier release will be accepted." >&2
+          exit 1
+  public-desktop:
+    needs: await-release
+    if: github.repository == 'native-rs/path' && github.ref == 'refs/heads/qa/path-078-public-hub-receipt'
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify the public EXE/sidecar, install through Hub and validate the installed receipt
+        shell: pwsh
+        run: ./tools/qa-public-hub-path-078.ps1
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: path-public-hub-and-receipt
+          path: public-hub-evidence/
+          if-no-files-found: warn
+          retention-days: 7
