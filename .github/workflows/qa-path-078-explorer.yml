@@ -1,0 +1,51 @@
+name: Installed Path 0.3.78 vs Explorer (verified A/B)
+on:
+  push:
+    branches: [qa/path-078-explorer-ab]
+permissions:
+  contents: read
+concurrency:
+  group: benchmark-path-078-explorer
+  cancel-in-progress: true
+jobs:
+  pilot:
+    if: github.repository == 'native-rs/path' && github.ref == 'refs/heads/qa/path-078-explorer-ab'
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Confirm real windows, installed release, visible count, and actual click selection
+        shell: pwsh
+        run: ./tools/path-ab/run-installed-078.ps1 -Runs 1 -Result "$pwd/path-explorer-ab.json" -Pilot
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: path-078-explorer-pilot
+          path: |
+            path-explorer-ab.json
+            path-ab-*.png
+          retention-days: 7
+          if-no-files-found: warn
+  ten-pairs:
+    needs: pilot
+    if: github.repository == 'native-rs/path' && github.ref == 'refs/heads/qa/path-078-explorer-ab'
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Ten alternating paired trials on the same host with first-minute idle and exact selection
+        shell: pwsh
+        run: ./tools/path-ab/run-installed-078.ps1 -Runs 10 -Result "$pwd/path-explorer-ab.json"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: path-078-explorer-ten-pairs
+          path: |
+            path-explorer-ab.json
+            path-ab-*.png
+          retention-days: 7
+          if-no-files-found: warn
