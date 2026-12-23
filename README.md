@@ -5,12 +5,12 @@
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="media/logo-dark.svg"><img src="media/logo-light.svg" width="24" height="24" alt=""></picture> **Path** — файловый менеджер native. для Windows 11 x64. Открывай папки во вкладках, сравнивай их в двух панелях и просматривай файлы прямо в окне.
 
-**[Скачать полный Path для Windows x64](https://github.com/native-rs/path/releases/latest)** · [Peek, Find и Disk отдельно](https://github.com/native-rs/path/releases/tag/light-v0.3.7) · [Все выпуски](https://github.com/native-rs/path/releases)
+**[Скачать полный Path для Windows x64](https://github.com/native-rs/path/releases/latest)** · [Peek, Find и Disk отдельно](https://github.com/native-rs/path/releases/tag/light-v0.3.8) · [Все выпуски](https://github.com/native-rs/path/releases)
 
 | Что поставить | Что выбрать в Releases |
 |---|---|
 | Полный Path | На странице **Latest** выбери `Path-Rebuilt-Preview-Setup-<версия>.exe`. [Последний выпуск](https://github.com/native-rs/path/releases/latest) обычный; `Preview` сохранено в имени установщика. |
-| Только просмотр, поиск или анализ места | В [общем выпуске Peek, Find и Disk 0.1.2](https://github.com/native-rs/path/releases/tag/light-v0.3.7) возьми EXE с именем нужного инструмента. У каждого своя контрольная сумма. Полного Path в этом наборе нет; устанавливать Path, Shell или два других инструмента не нужно. |
+| Только просмотр, поиск или анализ места | В [общем выпуске Peek, Find и Disk 0.1.3](https://github.com/native-rs/path/releases/tag/light-v0.3.8) возьми EXE с именем нужного инструмента. У каждого своя контрольная сумма. Полного Path в этом наборе нет; устанавливать Path, Shell или два других инструмента не нужно. |
 
 [Эталон и снимки выпуска в Design](https://github.com/native-rs/design/blob/main/docs/released-ui.md#path) · [Чем отличаются линии сборки](PATH-LINES.md) · [Собрать установщик](#локальная-сборка)
 

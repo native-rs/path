@@ -78,7 +78,12 @@ def main():
             re.fullmatch(r"\d+\.\d+\.\d+",m["version"]), "invalid manifest identity")
     src = m["source"]
     is_v012 = m["version"] == "0.1.2" or m["tag"] == "light-v0.3.7"
-    if is_v012:
+    is_v013 = m["version"] == "0.1.3" or m["tag"] == "light-v0.3.8"
+    if is_v013:
+        require((m["tag"], m["version"], src["repository"], src["workflow"]) ==
+                ("light-v0.3.8", "0.1.3", "native-rs/path", ".github/workflows/companion-candidate.yml"),
+                "0.1.3 requires the exact-file Windows companion proof")
+    elif is_v012:
         require((m["tag"], m["version"], src["repository"], src["workflow"]) ==
                 ("light-v0.3.7", "0.1.2", "native-rs/sdk", ".github/workflows/companion-012-final-proof.yml"),
                 "0.1.2 requires the consolidated exact-file Windows proof")
@@ -93,7 +98,14 @@ def main():
             run["head_repository"]["full_name"] == src["repository"] and
             run["event"] in {"push", "workflow_dispatch"} and run["conclusion"] == "success", "wrong/unproven producer run")
     jobs = api(f"{base}/runs/{int(src['run'])}/jobs?per_page=100")["jobs"]
-    if is_v012:
+    if is_v013:
+        required = {"package","exercise-final-files (normal)","exercise-final-files (locked)",
+                    "exercise-final-files (modified)","exercise-final-files (foreign)",
+                    "exercise-current-sdk (normal)","exercise-current-sdk (locked)"}
+        require(run["head_branch"] == "qa/companion-013-final-proof" and
+                len(jobs) == len(required) and {j["name"] for j in jobs if j["conclusion"] == "success"} == required,
+                "0.1.3 requires exact successful legacy/current-SDK, locked/retry, modified, and foreign-file tests")
+    elif is_v012:
         required = {"package", "exercise-final-files (nsis, normal)", "exercise-final-files (nsis, locked)",
                     "exercise-final-files (nsis, modified)", "exercise-final-files (sdk, normal)",
                     "exercise-final-files (sdk, locked)"}
@@ -114,7 +126,7 @@ def main():
     latest = api("repos/native-rs/path/releases/latest")
     require(latest["tag_name"] == m["expected_full_latest"] and not latest["draft"] and not latest["prerelease"],
             "full Path Latest changed; review first")
-    if is_v012:
+    if is_v012 or is_v013:
         require(api(f"repos/native-rs/path/commits/{latest['tag_name']}")["sha"] == m["expected_full_commit"],
                 "full Path Latest target changed; review first")
     require(api(f"repos/native-rs/path/commits/{m['path_commit']}")["sha"] == m["path_commit"], "unknown target")
