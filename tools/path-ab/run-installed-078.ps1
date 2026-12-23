@@ -27,7 +27,7 @@ function Get-Routes {
  $values=@()
  foreach($route in $routes){
    $reg=[Microsoft.Win32.Registry]::CurrentUser.OpenSubKey("Software\Classes\$route")
-   try{$values += @{route=$route;command=if($reg){$reg.GetValue('',$null,'DoNotExpandEnvironmentNames')};delegate=if($reg){$reg.GetValue('DelegateExecute',$null,'DoNotExpandEnvironmentNames')}}}
+   try{$values += [ordered]@{route=$route;command=if($reg){$reg.GetValue('',$null,'DoNotExpandEnvironmentNames')};delegate=if($reg){$reg.GetValue('DelegateExecute',$null,'DoNotExpandEnvironmentNames')}}}
    finally{if($reg){$reg.Dispose()}}
  }
  foreach($view in 'Registry64','Registry32'){
@@ -35,7 +35,7 @@ function Get-Routes {
    try{
      foreach($id in '{DC1C5A9C-E88A-4dde-A5A1-60F82A20AEF7}','{C0B4E2F3-BA21-4773-8DBA-335EC946EB8B}'){
        $reg=$base.OpenSubKey("Software\Classes\CLSID\$id\InprocServer32")
-       try{$values+=@{route="$view $id";command=if($reg){$reg.GetValue('',$null,'DoNotExpandEnvironmentNames')};threading=if($reg){$reg.GetValue('ThreadingModel')}}}
+       try{$values+=[ordered]@{route="$view $id";command=if($reg){$reg.GetValue('',$null,'DoNotExpandEnvironmentNames')};threading=if($reg){$reg.GetValue('ThreadingModel')}}}
        finally{if($reg){$reg.Dispose()}}
      }
    }finally{$base.Dispose()}
