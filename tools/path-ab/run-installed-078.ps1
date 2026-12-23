@@ -6,7 +6,7 @@ param(
 $ErrorActionPreference='Stop'
 if(!$IsWindows -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
    $env:GITHUB_REPOSITORY -cne 'native-rs/path' -or
-   $env:GITHUB_REF -cne 'refs/heads/qa/path-078-explorer-ab'){
+   $env:GITHUB_REF -cne 'refs/heads/qa/path-078-scroll-method'){
   throw 'Only run the published installer in an isolated hosted Windows desktop.'
 }
 $key='HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\native.Path.Rebuilt.Preview_is1'
@@ -64,8 +64,8 @@ powershell.exe -STA -NoLogo -NoProfile -File (Join-Path $PSScriptRoot 'measure-p
 if($LASTEXITCODE){throw "Benchmark failed ($LASTEXITCODE); preserve raw result."}
 if((Get-Routes) -cne $before){throw 'System routes changed during benchmark'}
 $evidence=Get-Content -LiteralPath $Result -Raw | ConvertFrom-Json
-if($Pilot -and @($evidence.samples|Where-Object {$_.selection_status -ne 'verified'}).Count -ne 0){
-  throw 'Actual first-selection confirmation missing in the pilot. Do not start the long run.'
+if($Pilot -and @($evidence.samples|Where-Object {$_.scroll_status -ne 'verified'}).Count -ne 0){
+  throw 'Exact Page Down proof missing in scroll-method pilot. Do not infer motion or start the longer run.'
 }
 # This is a throwaway runner; close only the benchmark windows/Path Job in the
 # driver. Do not kill Explorer, clear NTFS caches, or install anything else.
