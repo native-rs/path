@@ -4,14 +4,14 @@ param(
  [Parameter(Mandatory)][string]$ExpectedBinarySha256,
  [Parameter(Mandatory)][string]$ExpectedLookSha256,
  [Parameter(Mandatory)][string]$ExpectedSeedSha256,
- [Parameter(Mandatory)][ValidateSet('look','quick','index','click','stacks')][string]$Mode,
+ [Parameter(Mandatory)][ValidateSet('look','quick','index','click','stacks','quick-cache')][string]$Mode,
  [Parameter(Mandatory)][string]$Result
 )
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 if($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
    $env:GITHUB_REPOSITORY -cne 'native-rs/path' -or
-   $env:GITHUB_REF -cne 'refs/heads/qa/path-078-cpu-attribution'){throw 'Disposable hosted Windows desktop only'}
+   $env:GITHUB_REF -cne 'refs/heads/qa/path-078-cpu-stacks-cache'){throw 'Disposable hosted Windows desktop only'}
 $binary=(Resolve-Path $PathExe).Path
 $lookExe=Join-Path (Split-Path -Parent $binary) 'directlook.exe'
 if((Get-FileHash $binary).Hash -ine $ExpectedBinarySha256 -or
@@ -92,15 +92,17 @@ name_index = $($indexOn.ToString().ToLowerInvariant())
 "@ | Add-Content -LiteralPath $path -Encoding ASCII
  return $cfg
 }
-function Run-Trial([string]$label,[bool]$lookOn,[bool]$quickOn,[bool]$quickOwner,[bool]$indexOn,[int]$duration,[int]$clickAt,[bool]$measure=$true,[bool]$recordStacks=$false){
+function Run-Trial([string]$label,[bool]$lookOn,[bool]$quickOn,[bool]$quickOwner,[bool]$indexOn,[int]$duration,[int]$clickAt,[bool]$measure=$true,[bool]$recordStacks=$false,[string]$reuseCfg=''){
  $job=$null; $h=[IntPtr]::Zero; $tracing=$false; $xperf=$null; $clock=[Diagnostics.Stopwatch]::StartNew();$buffer=$null
- $cfg=Configure $label $lookOn $quickOn $indexOn
+ $cfg=if($reuseCfg){(Resolve-Path $reuseCfg).Path}else{Configure $label $lookOn $quickOn $indexOn}
+ $cache=Join-Path $cfg 'settings-catalogue.tsv'
+ $cacheBefore=if(Test-Path $cache){(Get-FileHash $cache).Hash}else{$null}
  $instance=(Split-Path -Leaf $cfg)+'-'+[Guid]::NewGuid().ToString('N')
  $vars=@("PATH_CONFIG_DIR=$cfg","RUSTYFILES_CONFIG_DIR=$cfg","RUSTYFILES_INSTANCE=$instance","RUSTYFILES_LOOK_INSTANCE=$instance",
      'RUSTYFILES_INDEX=1',"RUSTYFILES_INDEX_ROOTS=$folder",'RUSTYFILES_NO_DOCK=1','RUSTYFILES_MUTE=1')
  if($quickOwner){$vars+= 'RUSTYFILES_QUICK_HOTKEY=1'}
  $r=[ordered]@{label=$label; directlook=$lookOn; quick_enabled=$quickOn; quick_owner=$quickOwner; index=$indexOn; duration_ready_s=$duration; click_at_s=$clickAt;
-     process_started_ms=$null; ready_ms=$null; click=$null; samples=@(); stack_status='not-requested'; status='running'}
+     process_started_ms=$null; ready_ms=$null; click=$null; samples=@(); cache_before_sha256=$cacheBefore; cache_after_sha256=$null; cache_after_bytes=$null; stack_status='not-requested'; status='running'}
  try {
    if($recordStacks){
      $r.stack_status='xperf unavailable; process and thread counters only'
@@ -171,6 +173,11 @@ function Run-Trial([string]$label,[bool]$lookOn,[bool]$quickOn,[bool]$quickOwner
    $r.quick_warm_thread_seen=($quickThreads.Count -gt 0)
    if($quickOwner -and ($quickOn -ne $r.quick_warm_thread_seen)){throw 'Quick Search warm-up thread did not match explicit toggle'}
    if(!(Ready $h $view)){throw 'Fixture window lost exact viewport during the attribution trial'}
+   if(Test-Path $cache){$r.cache_after_sha256=(Get-FileHash $cache).Hash;$r.cache_after_bytes=(Get-Item $cache).Length}
+   if($Mode -eq 'quick-cache' -and $measure){
+     if(!$r.cache_after_sha256){throw 'Cold catalogue did not persist a checked cache file'}
+     if($reuseCfg -and $r.cache_after_sha256 -cne $cacheBefore){throw 'Warm restart did not retain the exact populated catalogue'}
+   }
    $r.status='complete'
  } catch {$r.status='failed';$r['error']=$_.Exception.Message;throw}
  finally{
@@ -180,11 +187,19 @@ function Run-Trial([string]$label,[bool]$lookOn,[bool]$quickOn,[bool]$quickOwner
      if($LASTEXITCODE -eq 0 -and (Test-Path $merged)){
        $ids=@($r.samples|ForEach-Object{$_.procs}|ForEach-Object{$_.pid}|Sort-Object -Unique)
        if($ids.Count){
-         $out=Join-Path ([IO.Path]::GetDirectoryName($resultPath)) "cpu-stacks-$label.txt"
-         # Do not publish raw system ETL or pretend stripped Rust addresses resolve to source.
-         $null=& $xperf -i $merged -o $out -a stack -pid $ids -event '.*Profile.*' -butterfly 2 2>&1
-         if($LASTEXITCODE -eq 0 -and (Test-Path $out) -and (Get-Item $out).Length -gt 0){$r.stack_status='filtered owned-PID stack report emitted (Rust PDBs unavailable)'}
-         else{$r.stack_status="xperf filtered export failed ($LASTEXITCODE)";if(Test-Path $out){Remove-Item -LiteralPath $out -Force}}
+         # Export both actual trace intervals with Microsoft public OS symbol decoding.
+         # Rust release PDBs are not supplied, don't pretend they resolve.
+         $env:_NT_SYMBOL_PATH="srv*$root\symbols*https://msdl.microsoft.com/download/symbols"
+         $stages=@(@('startup','0s','4s'),@('quick-window','5s','15s'),@('steady','20s','58s'))
+         $exported=@()
+         foreach($span in $stages){
+           $out=Join-Path ([IO.Path]::GetDirectoryName($resultPath)) "cpu-stacks-$label-$($span[0]).txt"
+           $null=& $xperf -i $merged -o $out -symbols -a stack -pid $ids -event '.*Profile.*' -range $span[1] $span[2] -butterfly 2 2>&1
+           if($LASTEXITCODE -eq 0 -and (Test-Path $out) -and (Get-Item $out).Length -gt 0){$exported+= $span[0]}
+           elseif(Test-Path $out){Remove-Item -LiteralPath $out -Force}
+         }
+         $r.stack_status="Filtered stack reports; OS symbol decoding requested, Rust PDBs unavailable. Exported stages: $($exported -join ',')"
+
        }else{$r.stack_status='no owned PID sample; no stack evidence exported'}
      }else{$r.stack_status="xperf finalize failed ($LASTEXITCODE)"}
    }
@@ -226,6 +241,12 @@ try {
          $delay=if($p -eq 'early'){0}else{12}
          Run-Trial "$p$i" $true $true $false $true 17 $delay
        }
+     }
+   }
+   'quick-cache'{
+     for($i=1;$i -le 3;$i++){
+       Run-Trial "cold$i" $true $true $true $true 24 -1
+       Run-Trial "warm$i" $true $true $true $true 24 -1 $true $false (Join-Path $root "cfg-cold$i")
      }
    }
    'stacks'{
